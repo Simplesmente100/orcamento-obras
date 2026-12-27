@@ -1,15 +1,18 @@
 {
   "name": "OrçaObras Pro — Engenharia de Custos e Orçamentação de Obras",
   "short_name": "OrçaObras Pro",
-  "description": "Plataforma profissional de orçamentação de obras, BDI TCU 2622/2013, Curva ABC, BIM/IFC, Gantt CPM, RDO, Compras, Aditivos Lei 14.133/2021 e bases SINAPI/SEINFRA/SICRO/ORSE.",
+  "description": "Plataforma profissional de orçamentação de obras, BDI TCU 2622/2013, Curva ABC, BIM/IFC 3D, Gantt CPM, RDO offline, Compras, Aditivos Lei 14.133/2021 e bases SINAPI/SEINFRA/SICRO/ORSE.",
   "lang": "pt-BR",
-  "start_url": "./?app=1",
+  "start_url": "/orcamento-obras/",
+  "scope": "/orcamento-obras/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#0f172a",
   "theme_color": "#1d4ed8",
+  "categories": ["business", "productivity", "utilities"],
   "icons": [
     {
-      "src": "./favicon.svg",
+      "src": "/orcamento-obras/favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
