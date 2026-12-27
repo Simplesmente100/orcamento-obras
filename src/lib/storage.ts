@@ -1,4 +1,5 @@
-import type { ApiConfig, Budget, CompanySettings, PriceBaseDataset } from "../types";
+import type { ApiConfig, Budget, CompanySettings, PriceBaseDataset, SaasState } from "../types";
+import { createDefaultSaasState } from "./saasEngine";
 
 const KEYS = {
   BUDGETS: "orcaobras_budgets_v1",
@@ -6,6 +7,7 @@ const KEYS = {
   CUSTOM_BASE: "orcaobras_custom_base_v1",
   COMPANY: "orcaobras_company_v1",
   API_CONFIG: "orcaobras_api_config_v1",
+  SAAS_STATE: "orcaobras_saas_state_v1",
 };
 
 const IDB_NAME = "orcaobras_app_state_v1";
@@ -180,4 +182,29 @@ export function loadApiConfig(): ApiConfig {
 
 export function saveApiConfig(config: ApiConfig): void {
   localStorage.setItem(KEYS.API_CONFIG, JSON.stringify(config));
+}
+
+export function loadSaasState(): SaasState {
+  try {
+    const raw = localStorage.getItem(KEYS.SAAS_STATE);
+    if (!raw) return createDefaultSaasState();
+    return { ...createDefaultSaasState(), ...JSON.parse(raw) };
+  } catch {
+    return createDefaultSaasState();
+  }
+}
+
+export function saveSaasState(state: SaasState): void {
+  void idbSet(KEYS.SAAS_STATE, state);
+  try {
+    localStorage.setItem(KEYS.SAAS_STATE, JSON.stringify(state));
+  } catch {
+    // IndexedDB holds the full copy
+  }
+}
+
+export async function loadSaasStateFromIdb(): Promise<SaasState | null> {
+  const fromIdb = await idbGet<SaasState>(KEYS.SAAS_STATE);
+  if (fromIdb) return { ...createDefaultSaasState(), ...fromIdb };
+  return null;
 }

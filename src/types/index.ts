@@ -275,6 +275,9 @@ export interface Budget {
   additives?: ContractAdditive[];
   inccConfig?: InccConfig;
   expenses?: FinancialExpense[];
+  // Fase 4 — Sincronização em Nuvem
+  cloudVersion?: number;
+  cloudSyncedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   notes?: string;
@@ -314,7 +317,10 @@ export type ActiveTab =
   | "financeiro"
   | "bases"
   | "relatorios"
-  | "empresa";
+  | "empresa"
+  | "conta-equipe"
+  | "planos"
+  | "auditoria";
 
 
 // ======================== FASE 3 TYPES ========================
@@ -514,4 +520,115 @@ export interface FinancialExpense {
   amount: string;
   status: ExpenseStatus;
   notes?: string;
+}
+
+
+// ======================== FASE 4 TYPES (SAAS COMERCIAL) ========================
+
+export type UserRole =
+  | "OWNER"
+  | "ADMIN"
+  | "ORCAMENTISTA"
+  | "ENGENHEIRO_OBRA"
+  | "VISUALIZADOR";
+
+export type SaasPermission =
+  | "budget:read"
+  | "budget:write"
+  | "budget:delete"
+  | "rdo:write"
+  | "measurement:write"
+  | "procurement:write"
+  | "finance:write"
+  | "team:manage"
+  | "billing:manage"
+  | "audit:read"
+  | "bases:sync";
+
+export type PlanKey = "FREE" | "PRO" | "EMPRESA";
+export type SubscriptionStatus = "ACTIVE" | "TRIALING" | "PAST_DUE" | "CANCELED";
+export type BillingProvider = "ASAAS" | "STRIPE";
+export type BillingCycle = "MONTHLY" | "ANNUAL";
+export type PaymentMethod = "PIX" | "BOLETO" | "CREDIT_CARD";
+
+export interface PlanDefinition {
+  key: PlanKey;
+  name: string;
+  tagline: string;
+  priceMonthlyBrl: number;
+  priceAnnualBrl: number;
+  maxBudgets: number;
+  maxMembers: number;
+  maxCustomBases: number;
+  auditRetentionDays: number;
+  monthlyAutoBases: boolean;
+  apiAccess: boolean;
+  highlighted?: boolean;
+  features: string[];
+}
+
+export interface TeamMember {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  status: "ACTIVE" | "INVITED";
+  createdAt: string;
+}
+
+export interface CloudSession {
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  email: string;
+  fullName: string;
+  organizationId: string;
+  organizationName: string;
+  role: UserRole;
+  planKey: PlanKey;
+  subscriptionStatus: SubscriptionStatus;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  userEmail: string;
+  userRole: UserRole;
+  action: string;
+  resourceType: string;
+  resourceId?: string | null;
+  details: string;
+  origin: "LOCAL" | "CLOUD";
+}
+
+export interface CloudSyncConflict {
+  budgetId: string;
+  budgetName: string;
+  localVersion: number;
+  cloudVersion: number;
+  localUpdatedAt: string;
+  cloudUpdatedAt: string;
+}
+
+export interface CloudSyncSummary {
+  syncedAt: string;
+  pushedCount: number;
+  pulledCount: number;
+  conflicts: CloudSyncConflict[];
+  mode: "LOCAL" | "CLOUD";
+}
+
+export interface SaasState {
+  localRole: UserRole;
+  localUserEmail: string;
+  localUserName: string;
+  organizationName: string;
+  planKey: PlanKey;
+  subscriptionStatus: SubscriptionStatus;
+  billingProvider: BillingProvider | null;
+  billingCycle: BillingCycle;
+  members: TeamMember[];
+  auditLogs: AuditLogEntry[];
+  cloudSession: CloudSession | null;
+  lastSync: CloudSyncSummary | null;
 }

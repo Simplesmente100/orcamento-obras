@@ -8,28 +8,35 @@ import {
   CalendarRange,
   ClipboardCheck,
   ClipboardList,
+  Cloud,
+  CloudOff,
+  CreditCard,
   Database,
   FileSpreadsheet,
   FolderKanban,
   HardHat,
+  History,
   Layers,
   LayoutDashboard,
+  Lock,
   Menu,
   Percent,
   Printer,
   ShoppingCart,
+  Users,
   Wallet,
   X,
   AlertCircle,
 } from "lucide-react";
 import type { ActiveTab } from "../types";
 import { useApp } from "../context/AppContext";
+import { ROLE_LABELS, SAAS_PLANS } from "../lib/saasEngine";
 
 interface NavItem {
   id: ActiveTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  group: "Principal" | "Engenharia" | "Controle" | "Sistema";
+  group: "Principal" | "Engenharia" | "Controle" | "Sistema" | "SaaS & Conta";
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -50,6 +57,9 @@ const NAV_ITEMS: NavItem[] = [
   { id: "bases", label: "Bases de Dados", icon: Database, group: "Sistema" },
   { id: "relatorios", label: "Relatórios & Edital", icon: Printer, group: "Sistema" },
   { id: "empresa", label: "Empresa", icon: Building2, group: "Sistema" },
+  { id: "conta-equipe", label: "Conta, Nuvem & Equipe", icon: Users, group: "SaaS & Conta" },
+  { id: "planos", label: "Planos & Assinatura", icon: CreditCard, group: "SaaS & Conta" },
+  { id: "auditoria", label: "Trilha de Auditoria", icon: History, group: "SaaS & Conta" },
 ];
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -61,10 +71,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     setActiveBudgetId,
     hasOnlyDemoBases,
     company,
+    saas,
+    currentRole,
+    isCloudMode,
   } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const groups: Array<NavItem["group"]> = ["Principal", "Engenharia", "Controle", "Sistema"];
+  const groups: Array<NavItem["group"]> = [
+    "Principal",
+    "Engenharia",
+    "Controle",
+    "Sistema",
+    "SaaS & Conta",
+  ];
+
+  const activePlan = SAAS_PLANS[saas.cloudSession?.planKey ?? saas.planKey] ?? SAAS_PLANS.FREE;
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-slate-900 text-slate-100">
@@ -77,7 +98,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             OrçaObras <span className="text-brand-400">Pro</span>
           </div>
           <div className="truncate text-[11px] text-slate-400">
-            Engenharia de Custos • Multi-Bases
+            SaaS Engenharia • Multi-Bases
           </div>
         </div>
       </div>
@@ -115,38 +136,42 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         ))}
       </nav>
 
-      <div className="border-t border-slate-800 p-4 text-xs text-slate-400">
-        <div className="truncate font-medium text-slate-200">{company.razaoSocial}</div>
+      <div className="border-t border-slate-800 p-4 text-xs text-slate-400 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate font-medium text-slate-200">{company.razaoSocial}</span>
+          <span className="shrink-0 rounded bg-brand-700/60 px-1.5 py-0.5 text-[10px] font-semibold text-brand-200">
+            {activePlan.name}
+          </span>
+        </div>
         <div className="truncate text-[11px]">{company.cnpj}</div>
       </div>
     </div>
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
-      <aside className="no-print hidden w-64 shrink-0 lg:block sticky top-0 h-screen">
-        {sidebarContent}
+    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      <aside className="no-print hidden w-64 shrink-0 lg:block">
+        <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
       {mobileOpen && (
         <div className="no-print fixed inset-0 z-50 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-slate-900/60"
-            onClick={() => setMobileOpen(false)}
-          />
-          <div className="relative z-10 w-64 max-w-[85vw]">{sidebarContent}</div>
-          <button
-            onClick={() => setMobileOpen(false)}
-            className="fixed right-4 top-4 z-20 rounded-full bg-slate-800 p-2 text-white"
-            aria-label="Fechar menu"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="fixed inset-0 bg-slate-900/60" onClick={() => setMobileOpen(false)} />
+          <div className="relative z-10 w-64 max-w-[80vw]">
+            <button
+              onClick={() => setMobileOpen(false)}
+              className="absolute right-3 top-3 rounded-md p-1 text-slate-400 hover:text-white"
+              aria-label="Fechar menu"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            {sidebarContent}
+          </div>
         </div>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 shadow-sm lg:px-6">
+        <header className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileOpen(true)}
@@ -155,14 +180,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             >
               <Menu className="h-5 w-5" />
             </button>
+
             <div className="flex items-center gap-2 min-w-0">
-              <span className="hidden text-xs font-medium text-slate-500 sm:inline">
-                Orçamento ativo:
-              </span>
+              <span className="hidden text-xs font-medium text-slate-500 sm:inline">Obra ativa:</span>
               <select
                 value={activeBudget.id}
                 onChange={(e) => setActiveBudgetId(e.target.value)}
-                className="max-w-[260px] sm:max-w-[360px] truncate rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-800 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                className="max-w-[240px] sm:max-w-[340px] truncate rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-800 focus:border-brand-500 focus:outline-none"
               >
                 {budgets.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -173,8 +197,22 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <span className="hidden rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700 md:inline">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              onClick={() => setActiveTab("conta-equipe")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium border transition-colors ${
+                isCloudMode
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                  : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
+              }`}
+              title="Abrir Conta, Nuvem & Equipe"
+            >
+              {isCloudMode ? <Cloud className="h-3.5 w-3.5" /> : <CloudOff className="h-3.5 w-3.5" />}
+              <span>{isCloudMode ? "Nuvem Conectada" : "Modo Local"}</span>
+              <span className="hidden sm:inline text-slate-400">•</span>
+              <span className="hidden sm:inline font-semibold">{currentRole}</span>
+            </button>
+            <span className="hidden rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700 xl:inline">
               Base: <strong>{activeBudget.defaultSourceKey.toUpperCase()}</strong> • {activeBudget.defaultRegion}
             </span>
             <span className="rounded-full bg-brand-50 px-2.5 py-1 font-semibold text-brand-700 border border-brand-200">
@@ -182,6 +220,26 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </span>
           </div>
         </header>
+
+        {currentRole === "VISUALIZADOR" && (
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900 lg:px-6">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0 text-indigo-600" />
+              <span>
+                <strong>Perfil {ROLE_LABELS[currentRole]}:</strong> modo somente leitura ativo (RBAC).
+                Criação, edição e exclusão de obras estão bloqueadas.
+              </span>
+            </div>
+            {!isCloudMode && (
+              <button
+                onClick={() => setActiveTab("conta-equipe")}
+                className="rounded-md bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700 transition-colors"
+              >
+                Trocar Papel
+              </button>
+            )}
+          </div>
+        )}
 
         {hasOnlyDemoBases && (
           <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 lg:px-6">

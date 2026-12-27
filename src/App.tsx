@@ -18,6 +18,9 @@ import { FinanceiroView } from "./components/FinanceiroView";
 import { BasesView } from "./components/BasesView";
 import { RelatoriosView } from "./components/RelatoriosView";
 import { EmpresaView } from "./components/EmpresaView";
+import { ContaEquipeView } from "./components/ContaEquipeView";
+import { PlanosView } from "./components/PlanosView";
+import { AuditoriaView } from "./components/AuditoriaView";
 
 const MainRouter: React.FC = () => {
   const { activeTab } = useApp();
@@ -57,6 +60,12 @@ const MainRouter: React.FC = () => {
       return <RelatoriosView />;
     case "empresa":
       return <EmpresaView />;
+    case "conta-equipe":
+      return <ContaEquipeView />;
+    case "planos":
+      return <PlanosView />;
+    case "auditoria":
+      return <AuditoriaView />;
     default:
       return <DashboardView />;
   }

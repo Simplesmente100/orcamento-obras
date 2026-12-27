@@ -34,6 +34,8 @@ export const BudgetsView: React.FC = () => {
     bases,
     company,
     setActiveTab,
+    can,
+    quotaStatus,
   } = useApp();
 
   const [query, setQuery] = useState("");
@@ -61,6 +63,14 @@ export const BudgetsView: React.FC = () => {
   });
 
   const openNewModal = () => {
+    if (!can("budget:write")) {
+      alert("Seu papel RBAC atual não permite criar novas obras.");
+      return;
+    }
+    if (!quotaStatus.canCreateBudget) {
+      alert(`Limite de obras do plano ${quotaStatus.plan.name} atingido (${budgets.length}/${quotaStatus.plan.maxBudgets}). Acesse Planos & Assinatura para fazer upgrade.`);
+      return;
+    }
     const firstBase = bases[0];
     const bdiStd = calculateTcuBdi(createDefaultBdiParams("EDIFICIOS")).bdiPercent.toFixed(2);
     const bdiDiff = calculateTcuBdi(createDefaultBdiParams("FORNECIMENTO_MATERIAIS")).bdiPercent.toFixed(2);
@@ -86,6 +96,10 @@ export const BudgetsView: React.FC = () => {
   };
 
   const openEditModal = (b: Budget) => {
+    if (!can("budget:write")) {
+      alert("Seu papel RBAC atual não permite editar obras.");
+      return;
+    }
     setEditing(b);
     setForm({
       name: b.name,

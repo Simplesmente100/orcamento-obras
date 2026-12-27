@@ -1,0 +1,70 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-orcaobras}
+      POSTGRES_USER: ${POSTGRES_USER:-orcaobras}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orcaobras_dev_pass}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-orcaobras} -d ${POSTGRES_DB:-orcaobras}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
+      ORCAOBRAS_BASES_PG_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
+      ORCAOBRAS_BASES_DIR: /data/bases
+      ORCAOBRAS_JWT_SECRET: ${ORCAOBRAS_JWT_SECRET:-troque-esta-chave-em-producao}
+      ORCAOBRAS_CORS_ORIGINS: ${ORCAOBRAS_CORS_ORIGINS:-http://localhost:8080,https://simplesmente100.github.io}
+      ASAAS_API_KEY: ${ASAAS_API_KEY:-}
+      ASAAS_WEBHOOK_TOKEN: ${ASAAS_WEBHOOK_TOKEN:-troque-token-asaas}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_troque_stripe}
+    volumes:
+      - bases_data:/data/bases
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    profiles: ["worker"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
+      ORCAOBRAS_BASES_PG_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
+      ORCAOBRAS_BASES_DIR: /data/bases
+      ORCAOBRAS_SYNC_SOURCES: sinapi,seinfra_ce,sicro,orse
+    volumes:
+      - bases_data:/data/bases
+    command: ["python", "-m", "worker.sync_bases", "--schedule-monthly", "--day", "10", "--hour", "3", "--sync-sqlite-to-pg"]
+
+volumes:
+  pgdata:
+  bases_data:
