@@ -7,6 +7,8 @@ import {
   ChevronRight,
   ClipboardCopy,
   ClipboardPaste,
+  FileUp,
+  ShieldCheck,
   FileText,
   Filter,
   FolderPlus,
@@ -60,6 +62,7 @@ import { MemoriaCalculoDrawer } from "./MemoriaCalculoDrawer";
 import { DataBaseSwapModal } from "./DataBaseSwapModal";
 import { RevisionsModal } from "./RevisionsModal";
 import { RoundingDiscountModal } from "./RoundingDiscountModal";
+import { ImportPlanilhaModal } from "./ImportPlanilhaModal";
 
 type EditableField = "description" | "unit" | "quantity" | "manualUnitPrice";
 const EDITABLE_FIELDS: EditableField[] = ["description", "unit", "quantity", "manualUnitPrice"];
@@ -74,7 +77,7 @@ const OVERSCAN = 12;
 const CATALOG_PAGE_SIZE = 50;
 
 export const PlanilhaView: React.FC = () => {
-  const { activeBudget, updateBudget, bases } = useApp();
+  const { activeBudget, updateBudget, bases, setActiveTab } = useApp();
 
   // Undo/Redo history scoped per activeBudget.id
   const [history, setHistory] = useState<HistoryState<BudgetStage[]>>(() =>
@@ -186,6 +189,7 @@ export const PlanilhaView: React.FC = () => {
   const [showSwapBaseModal, setShowSwapBaseModal] = useState(false);
   const [showRevisionsModal, setShowRevisionsModal] = useState(false);
   const [showRoundingModal, setShowRoundingModal] = useState(false);
+  const [showImportExcelModal, setShowImportExcelModal] = useState(false);
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [pasteStageId, setPasteStageId] = useState<string>(activeBudget.stages[0]?.id ?? "");
@@ -889,6 +893,24 @@ export const PlanilhaView: React.FC = () => {
           >
             <ClipboardPaste className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Colar Bloco</span>
+          </button>
+
+          <button
+            onClick={() => setShowImportExcelModal(true)}
+            className="flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            title="Importar planilha Excel / CSV (Padrão CAIXA & SINAPI)"
+          >
+            <FileUp className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Importar Excel</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("relatorios")}
+            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            title="Auditoria Pré-Licitação (CAIXA / TCU) e Exportação PDF/Excel"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-brand-600" />
+            <span className="hidden xl:inline">Auditoria Edital</span>
           </button>
         </div>
 

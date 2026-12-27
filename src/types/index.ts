@@ -292,6 +292,7 @@ export type ActiveTab =
   | "dashboard"
   | "orcamentos"
   | "planilha"
+  | "bim"
   | "composicoes"
   | "bdi"
   | "encargos"

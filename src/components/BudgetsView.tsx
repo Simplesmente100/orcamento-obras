@@ -8,6 +8,7 @@ import {
   Search,
   Trash2,
   Upload,
+  FileSpreadsheet,
   X,
 } from "lucide-react";
 import type { Budget, RegimeType } from "../types";
@@ -16,6 +17,7 @@ import { calculateBudget } from "../lib/budgetCalc";
 import { calculateTcuBdi, createDefaultBdiParams, TCU_BDI_PRESETS } from "../lib/bdi";
 import { createEncargosPreset } from "../lib/encargos";
 import { formatBRL, formatNumber } from "../lib/decimal";
+import { ImportPlanilhaModal } from "./ImportPlanilhaModal";
 
 const UFS = ["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"];
 
@@ -36,6 +38,7 @@ export const BudgetsView: React.FC = () => {
 
   const [query, setQuery] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const [importExcelOpen, setImportExcelOpen] = useState(false);
   const [editing, setEditing] = useState<Budget | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -202,6 +205,13 @@ export const BudgetsView: React.FC = () => {
             onChange={handleImportJson}
             className="hidden"
           />
+          <button
+            onClick={() => setImportExcelOpen(true)}
+            className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Importar Excel / CSV
+          </button>
           <button
             onClick={() => fileRef.current?.click()}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
@@ -515,6 +525,7 @@ export const BudgetsView: React.FC = () => {
           </div>
         </div>
       )}
+      <ImportPlanilhaModal open={importExcelOpen} onClose={() => setImportExcelOpen(false)} />
     </div>
   );
 };

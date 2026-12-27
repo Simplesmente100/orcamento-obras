@@ -4,6 +4,7 @@ import { Layout } from "./components/Layout";
 import { DashboardView } from "./components/DashboardView";
 import { BudgetsView } from "./components/BudgetsView";
 import { PlanilhaView } from "./components/PlanilhaView";
+import { BimImportView } from "./components/BimImportView";
 import { ComposicoesView } from "./components/ComposicoesView";
 import { BdiView } from "./components/BdiView";
 import { EncargosView } from "./components/EncargosView";
@@ -24,6 +25,8 @@ const MainRouter: React.FC = () => {
       return <BudgetsView />;
     case "planilha":
       return <PlanilhaView />;
+    case "bim":
+      return <BimImportView />;
     case "composicoes":
       return <ComposicoesView />;
     case "bdi":

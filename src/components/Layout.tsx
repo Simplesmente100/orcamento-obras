@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   BarChart3,
+  Boxes,
   Building2,
   Calculator,
   CalendarRange,
@@ -31,6 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, group: "Principal" },
   { id: "orcamentos", label: "Obras / Orçamentos", icon: FolderKanban, group: "Principal" },
   { id: "planilha", label: "Planilha EAP / WBS", icon: FileSpreadsheet, group: "Engenharia" },
+  { id: "bim", label: "BIM / IFC (QTO)", icon: Boxes, group: "Engenharia" },
   { id: "composicoes", label: "Composições (CPU)", icon: Layers, group: "Engenharia" },
   { id: "bdi", label: "BDI (TCU 2622/2013)", icon: Calculator, group: "Engenharia" },
   { id: "encargos", label: "Encargos Sociais", icon: Percent, group: "Engenharia" },
@@ -38,7 +40,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "cronograma", label: "Cronograma Físico-Fin.", icon: CalendarRange, group: "Controle" },
   { id: "medicoes", label: "Medições de Obra", icon: ClipboardCheck, group: "Controle" },
   { id: "bases", label: "Bases de Dados", icon: Database, group: "Sistema" },
-  { id: "relatorios", label: "Relatórios e Excel", icon: Printer, group: "Sistema" },
+  { id: "relatorios", label: "Relatórios & Edital", icon: Printer, group: "Sistema" },
   { id: "empresa", label: "Empresa", icon: Building2, group: "Sistema" },
 ];
 
