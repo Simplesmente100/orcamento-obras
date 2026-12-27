@@ -16,74 +16,256 @@
   }
 }
 
-/* Global Dark Mode legibility layer for all Fase 1-4 views and tables */
+/* ==========================================================================
+   Global Dark Mode Surface, Badge, Modal & Chart Legibility Layer (Sprint 6A)
+   Covers all Fase 1-5 views, modals, drawers and Recharts charts seamlessly.
+   ========================================================================== */
 .dark body {
   background-color: #020617;
   color: #f1f5f9;
 }
 
-.dark main .bg-white {
+.dark main .bg-white,
+.dark [role="dialog"] .bg-white,
+.dark .fixed .bg-white {
   background-color: #0f172a;
 }
 
-.dark main .bg-slate-50 {
+.dark main .bg-slate-50,
+.dark main .bg-slate-50\/70,
+.dark [role="dialog"] .bg-slate-50,
+.dark .fixed .bg-slate-50 {
   background-color: #111c33;
 }
 
-.dark main .bg-slate-100 {
+.dark main .bg-slate-100,
+.dark [role="dialog"] .bg-slate-100,
+.dark .fixed .bg-slate-100 {
   background-color: #1e293b;
 }
 
+.dark main .bg-slate-200 {
+  background-color: #334155;
+}
+
+/* Semantic tinted surfaces & status banners in dark mode */
+.dark main .bg-blue-50,
+.dark main .bg-sky-50,
+.dark main .bg-brand-50,
+.dark .fixed .bg-blue-50,
+.dark .fixed .bg-brand-50 {
+  background-color: rgba(30, 58, 138, 0.28);
+}
+
+.dark main .bg-blue-100,
+.dark main .bg-brand-100 {
+  background-color: rgba(30, 64, 175, 0.36);
+}
+
+.dark main .bg-emerald-50,
+.dark main .bg-green-50,
+.dark main .bg-teal-50,
+.dark .fixed .bg-emerald-50 {
+  background-color: rgba(6, 78, 59, 0.32);
+}
+
+.dark main .bg-emerald-100,
+.dark main .bg-green-100 {
+  background-color: rgba(6, 95, 70, 0.42);
+}
+
+.dark main .bg-amber-50,
+.dark main .bg-yellow-50,
+.dark main .bg-orange-50,
+.dark .fixed .bg-amber-50 {
+  background-color: rgba(120, 53, 15, 0.32);
+}
+
+.dark main .bg-amber-100,
+.dark main .bg-yellow-100 {
+  background-color: rgba(146, 64, 14, 0.4);
+}
+
+.dark main .bg-red-50,
+.dark main .bg-rose-50,
+.dark .fixed .bg-red-50 {
+  background-color: rgba(127, 29, 29, 0.34);
+}
+
+.dark main .bg-red-100,
+.dark main .bg-rose-100 {
+  background-color: rgba(153, 27, 27, 0.42);
+}
+
+.dark main .bg-indigo-50,
+.dark main .bg-purple-50,
+.dark main .bg-violet-50 {
+  background-color: rgba(49, 46, 129, 0.32);
+}
+
+/* Semantic borders in dark mode */
 .dark main .border-slate-200,
-.dark main .border-slate-300 {
+.dark main .border-slate-300,
+.dark [role="dialog"] .border-slate-200,
+.dark .fixed .border-slate-200,
+.dark .fixed .border-slate-300 {
   border-color: #1e293b;
 }
 
-.dark main .border-slate-100 {
+.dark main .border-slate-100,
+.dark .fixed .border-slate-100 {
   border-color: #172033;
 }
 
+.dark main .border-blue-200,
+.dark main .border-brand-200 {
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.dark main .border-emerald-200,
+.dark main .border-green-200 {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.dark main .border-amber-200,
+.dark main .border-amber-300 {
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.dark main .border-red-200,
+.dark main .border-rose-200 {
+  border-color: rgba(239, 68, 68, 0.38);
+}
+
+.dark main .border-indigo-200,
+.dark main .border-purple-200 {
+  border-color: rgba(129, 140, 248, 0.35);
+}
+
 .dark main .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
-.dark main .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+.dark main .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.dark .fixed .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
   border-color: #1e293b;
 }
 
-.dark main .text-slate-900 {
+/* Text contrast in dark mode */
+.dark main .text-slate-900,
+.dark .fixed .text-slate-900 {
   color: #f8fafc;
 }
 
-.dark main .text-slate-800 {
+.dark main .text-slate-800,
+.dark .fixed .text-slate-800 {
   color: #e2e8f0;
 }
 
-.dark main .text-slate-700 {
+.dark main .text-slate-700,
+.dark .fixed .text-slate-700 {
   color: #cbd5e1;
 }
 
-.dark main .text-slate-600 {
+.dark main .text-slate-600,
+.dark main .text-slate-500,
+.dark .fixed .text-slate-600,
+.dark .fixed .text-slate-500 {
   color: #94a3b8;
 }
 
-.dark main .text-slate-500 {
-  color: #94a3b8;
+.dark main .text-blue-900,
+.dark main .text-blue-800,
+.dark main .text-blue-700,
+.dark main .text-brand-800,
+.dark main .text-brand-700 {
+  color: #93c5fd;
 }
 
+.dark main .text-emerald-900,
+.dark main .text-emerald-800,
+.dark main .text-emerald-700,
+.dark main .text-green-800,
+.dark main .text-green-700 {
+  color: #6ee7b7;
+}
+
+.dark main .text-amber-900,
+.dark main .text-amber-800,
+.dark main .text-amber-700 {
+  color: #fcd34d;
+}
+
+.dark main .text-red-900,
+.dark main .text-red-800,
+.dark main .text-red-700,
+.dark main .text-rose-800 {
+  color: #fca5a5;
+}
+
+.dark main .text-indigo-900,
+.dark main .text-indigo-800,
+.dark main .text-indigo-700,
+.dark main .text-purple-800 {
+  color: #c7d2fe;
+}
+
+/* Inputs, selects & textareas in dark mode */
 .dark main input:not([type="checkbox"]):not([type="radio"]),
 .dark main select,
-.dark main textarea {
+.dark main textarea,
+.dark .fixed input:not([type="checkbox"]):not([type="radio"]),
+.dark .fixed select,
+.dark .fixed textarea {
   background-color: #0b1222;
   border-color: #334155;
   color: #f1f5f9;
 }
 
 .dark main input::placeholder,
-.dark main textarea::placeholder {
+.dark main textarea::placeholder,
+.dark .fixed input::placeholder,
+.dark .fixed textarea::placeholder {
   color: #64748b;
 }
 
 .dark main tr:hover.hover\:bg-slate-50,
-.dark main .hover\:bg-slate-50:hover {
+.dark main .hover\:bg-slate-50:hover,
+.dark main .hover\:bg-slate-50\/70:hover,
+.dark main .hover\:bg-slate-100:hover {
   background-color: #162238;
+}
+
+/* Recharts dark mode axes, grid & tooltips */
+.dark .recharts-cartesian-axis-tick-value {
+  fill: #94a3b8;
+}
+.dark .recharts-cartesian-grid line {
+  stroke: #1e293b;
+}
+.dark .recharts-default-tooltip {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+/* ==========================================================================
+   Mobile & Tablet Table Ergonomics (Sprint 6A)
+   ========================================================================== */
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 768px) {
+  main table th,
+  main table td {
+    white-space: nowrap;
+  }
+  main .overflow-x-auto {
+    scrollbar-width: thin;
+  }
+  main table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
 }
 
 @media print {

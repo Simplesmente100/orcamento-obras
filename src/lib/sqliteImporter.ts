@@ -1,4 +1,4 @@
-import initSqlJs, { type Database } from "sql.js";
+import type { Database } from "sql.js";
 import type {
   BaseComposition,
   BaseItem,
@@ -100,6 +100,7 @@ export async function parseSqliteFile(
   const baseUrl = import.meta.env.BASE_URL || "/";
   const wasmUrl = `${baseUrl.endsWith("/") ? baseUrl : baseUrl + "/"}sql-wasm.wasm`;
 
+  const { default: initSqlJs } = await import("sql.js");
   const SQL = await initSqlJs({
     locateFile: () => wasmUrl,
   });

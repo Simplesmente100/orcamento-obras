@@ -108,51 +108,67 @@ describe("Fase 2 — Importação de Planilhas Excel / CSV (CAIXA & SINAPI)", ()
 });
 
 describe("Fase 2 — Exportação Excel (.xlsx) com Fórmulas Nativas (CAIXA / TCU)", () => {
-  it("gera fórmulas nativas (.f) em Sintético, BDI TCU, Encargos, Curva ABC, Cronograma e Capa", () => {
+  it("gera fórmulas nativas em Sintético, BDI TCU, Encargos, Curva ABC, Cronograma e Capa via ExcelJS", async () => {
     const budget = createDemoBudget();
-    const wb = buildBudgetWorkbook(budget, DEMO_BASES, DEMO_COMPANY, {
+    const wb = await buildBudgetWorkbook(budget, DEMO_BASES, DEMO_COMPANY, {
       mode: "LICITACAO_CAIXA",
     });
 
-    expect(wb.SheetNames).toContain("Capa e Resumo");
-    expect(wb.SheetNames).toContain("Sintético");
-    expect(wb.SheetNames).toContain("Analítico (CPU)");
-    expect(wb.SheetNames).toContain("BDI (TCU)");
-    expect(wb.SheetNames).toContain("Encargos Sociais");
-    expect(wb.SheetNames).toContain("Curva ABC Insumos");
-    expect(wb.SheetNames).toContain("Cronograma");
+    const sheetNames = wb.worksheets.map((ws) => ws.name);
+    expect(sheetNames).toContain("Capa e Resumo");
+    expect(sheetNames).toContain("Sintético");
+    expect(sheetNames).toContain("Analítico (CPU)");
+    expect(sheetNames).toContain("BDI (TCU)");
+    expect(sheetNames).toContain("Encargos Sociais");
+    expect(sheetNames).toContain("Curva ABC Insumos");
+    expect(sheetNames).toContain("Cronograma");
+
+    const getFormula = (ws: { getCell: (addr: string) => { value: unknown } } | undefined, addr: string): string | undefined => {
+      const val = ws?.getCell(addr).value;
+      if (val && typeof val === "object" && "formula" in val) {
+        return String((val as { formula: string }).formula);
+      }
+      return undefined;
+    };
+
+    const collectFormulas = (ws: { eachRow: (cb: (row: { eachCell: (cb2: (cell: { value: unknown }) => void) => void }) => void) => void } | undefined): string[] => {
+      const out: string[] = [];
+      ws?.eachRow((row) => {
+        row.eachCell((cell) => {
+          const val = cell.value;
+          if (val && typeof val === "object" && "formula" in val) {
+            out.push(String((val as { formula: string }).formula));
+          }
+        });
+      });
+      return out;
+    };
 
     // Verify BDI TCU official formula
-    const wsBdi = wb.Sheets["BDI (TCU)"];
-    expect(wsBdi["C14"]?.f).toBe("SUM(C10:C13)");
-    expect(wsBdi["C15"]?.f).toContain("(((1+C5+C6+C7)*(1+C8)*(1+C9))/(1-C14))-1");
+    const wsBdi = wb.getWorksheet("BDI (TCU)");
+    expect(getFormula(wsBdi, "C14")).toBe("SUM(C10:C13)");
+    expect(getFormula(wsBdi, "C15")).toContain("(((1+C5+C6+C7)*(1+C8)*(1+C9))/(1-C14))-1");
 
     // Verify cross-sheet links on Capa e Resumo
-    const wsCapa = wb.Sheets["Capa e Resumo"];
-    expect(wsCapa["B11"]?.f).toMatch(/^'Sintético'!N\d+$/);
-    expect(wsCapa["B13"]?.f).toMatch(/^'Sintético'!O\d+$/);
-    expect(wsCapa["B12"]?.f).toBe("B13-B11");
+    const wsCapa = wb.getWorksheet("Capa e Resumo");
+    expect(getFormula(wsCapa, "B11")).toMatch(/^'Sintético'!N\d+$/);
+    expect(getFormula(wsCapa, "B13")).toMatch(/^'Sintético'!O\d+$/);
+    expect(getFormula(wsCapa, "B12")).toBe("B13-B11");
 
     // Verify Sintético has ROUND and SUM formulas
-    const wsSint = wb.Sheets["Sintético"];
-    const sintFormulas = Object.values(wsSint)
-      .filter((c): c is { f: string } => Boolean(c && typeof c === "object" && "f" in c && c.f))
-      .map((c) => c.f);
+    const wsSint = wb.getWorksheet("Sintético");
+    const sintFormulas = collectFormulas(wsSint);
     expect(sintFormulas.some((f) => f.startsWith("ROUND("))).toBe(true);
     expect(sintFormulas.some((f) => f.startsWith("SUM("))).toBe(true);
 
     // Verify Curva ABC has cumulative percentage and Classe A/B/C formulas
-    const wsAbc = wb.Sheets["Curva ABC Insumos"];
-    const abcFormulas = Object.values(wsAbc)
-      .filter((c): c is { f: string } => Boolean(c && typeof c === "object" && "f" in c && c.f))
-      .map((c) => c.f);
-    expect(abcFormulas.some((f) => f.includes('IF(J'))).toBe(true);
+    const wsAbc = wb.getWorksheet("Curva ABC Insumos");
+    const abcFormulas = collectFormulas(wsAbc);
+    expect(abcFormulas.some((f) => f.includes("IF(J"))).toBe(true);
 
     // Verify Cronograma has monthly ROUND & SUM formulas
-    const wsSched = wb.Sheets["Cronograma"];
-    const schedFormulas = Object.values(wsSched)
-      .filter((c): c is { f: string } => Boolean(c && typeof c === "object" && "f" in c && c.f))
-      .map((c) => c.f);
+    const wsSched = wb.getWorksheet("Cronograma");
+    const schedFormulas = collectFormulas(wsSched);
     expect(schedFormulas.some((f) => f.startsWith("ROUND($C"))).toBe(true);
     expect(schedFormulas.some((f) => f.startsWith("SUM("))).toBe(true);
   });

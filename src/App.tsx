@@ -1,31 +1,50 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import type { ActiveTab } from "./types";
 import { AppProvider, useApp } from "./context/AppContext";
 import { Layout } from "./components/Layout";
-import { LandingView } from "./components/LandingView";
-import { OnboardingWizard } from "./components/OnboardingWizard";
 import { OnboardingChecklist } from "./components/OnboardingChecklist";
-import { HelpShortcutsModal } from "./components/HelpShortcutsModal";
 import { DashboardView } from "./components/DashboardView";
-import { BudgetsView } from "./components/BudgetsView";
-import { PlanilhaView } from "./components/PlanilhaView";
-import { BimImportView } from "./components/BimImportView";
-import { ComposicoesView } from "./components/ComposicoesView";
-import { BdiView } from "./components/BdiView";
-import { EncargosView } from "./components/EncargosView";
-import { CurvaAbcView } from "./components/CurvaAbcView";
-import { CronogramaView } from "./components/CronogramaView";
-import { MedicoesView } from "./components/MedicoesView";
-import { GanttView } from "./components/GanttView";
-import { RdoView } from "./components/RdoView";
-import { ComprasView } from "./components/ComprasView";
-import { FinanceiroView } from "./components/FinanceiroView";
-import { BasesView } from "./components/BasesView";
-import { RelatoriosView } from "./components/RelatoriosView";
-import { EmpresaView } from "./components/EmpresaView";
-import { ContaEquipeView } from "./components/ContaEquipeView";
-import { PlanosView } from "./components/PlanosView";
-import { AuditoriaView } from "./components/AuditoriaView";
+
+const LandingView = lazy(() => import("./components/LandingView").then((m) => ({ default: m.LandingView })));
+const OnboardingWizard = lazy(() => import("./components/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard })));
+const HelpShortcutsModal = lazy(() => import("./components/HelpShortcutsModal").then((m) => ({ default: m.HelpShortcutsModal })));
+const BudgetsView = lazy(() => import("./components/BudgetsView").then((m) => ({ default: m.BudgetsView })));
+const PlanilhaView = lazy(() => import("./components/PlanilhaView").then((m) => ({ default: m.PlanilhaView })));
+const BimImportView = lazy(() => import("./components/BimImportView").then((m) => ({ default: m.BimImportView })));
+const ComposicoesView = lazy(() => import("./components/ComposicoesView").then((m) => ({ default: m.ComposicoesView })));
+const BdiView = lazy(() => import("./components/BdiView").then((m) => ({ default: m.BdiView })));
+const EncargosView = lazy(() => import("./components/EncargosView").then((m) => ({ default: m.EncargosView })));
+const CurvaAbcView = lazy(() => import("./components/CurvaAbcView").then((m) => ({ default: m.CurvaAbcView })));
+const CronogramaView = lazy(() => import("./components/CronogramaView").then((m) => ({ default: m.CronogramaView })));
+const MedicoesView = lazy(() => import("./components/MedicoesView").then((m) => ({ default: m.MedicoesView })));
+const GanttView = lazy(() => import("./components/GanttView").then((m) => ({ default: m.GanttView })));
+const RdoView = lazy(() => import("./components/RdoView").then((m) => ({ default: m.RdoView })));
+const ComprasView = lazy(() => import("./components/ComprasView").then((m) => ({ default: m.ComprasView })));
+const FinanceiroView = lazy(() => import("./components/FinanceiroView").then((m) => ({ default: m.FinanceiroView })));
+const BasesView = lazy(() => import("./components/BasesView").then((m) => ({ default: m.BasesView })));
+const RelatoriosView = lazy(() => import("./components/RelatoriosView").then((m) => ({ default: m.RelatoriosView })));
+const EmpresaView = lazy(() => import("./components/EmpresaView").then((m) => ({ default: m.EmpresaView })));
+const ContaEquipeView = lazy(() => import("./components/ContaEquipeView").then((m) => ({ default: m.ContaEquipeView })));
+const PlanosView = lazy(() => import("./components/PlanosView").then((m) => ({ default: m.PlanosView })));
+const AuditoriaView = lazy(() => import("./components/AuditoriaView").then((m) => ({ default: m.AuditoriaView })));
+
+const ViewSkeleton: React.FC = () => (
+  <div className="animate-pulse space-y-4 p-2">
+    <div className="flex items-center justify-between">
+      <div className="space-y-2">
+        <div className="h-6 w-56 rounded-lg bg-slate-200 dark:bg-slate-800" />
+        <div className="h-3.5 w-80 rounded bg-slate-200/70 dark:bg-slate-800/70" />
+      </div>
+      <div className="h-9 w-36 rounded-lg bg-slate-200 dark:bg-slate-800" />
+    </div>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} className="h-24 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
+      ))}
+    </div>
+    <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
+  </div>
+);
 import {
   applyThemeToDocument,
   cycleTheme,
@@ -198,11 +217,11 @@ const AppShell: React.FC = () => {
 
   if (surface === "landing") {
     return (
-      <LandingView
+      <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando OrçaObras Pro...</div>}><LandingView
         onEnterApp={handleEnterApp}
         themeMode={themeMode}
         onCycleTheme={handleCycleTheme}
-      />
+      /></Suspense>
     );
   }
 
@@ -282,16 +301,16 @@ const AppShell: React.FC = () => {
         onOpenHelp={() => setHelpOpen(true)}
         onGoToLanding={handleGoToLanding}
       >
-        {renderActiveView()}
+        <Suspense fallback={<ViewSkeleton />}>{renderActiveView()}</Suspense>
       </Layout>
 
-      <OnboardingWizard
+      {wizardOpen && <Suspense fallback={null}><OnboardingWizard
         open={wizardOpen}
         onComplete={handleCompleteWizard}
         onSkip={handleSkipWizard}
-      />
+      /></Suspense>}
 
-      <HelpShortcutsModal
+      {helpOpen && <Suspense fallback={null}><HelpShortcutsModal
         open={helpOpen}
         onClose={() => setHelpOpen(false)}
         onReopenOnboarding={() => setWizardOpen(true)}
@@ -304,7 +323,7 @@ const AppShell: React.FC = () => {
           setActiveTab("dashboard");
         }}
         onGoToLanding={handleGoToLanding}
-      />
+      /></Suspense>}
     </>
   );
 };

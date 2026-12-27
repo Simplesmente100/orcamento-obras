@@ -1,4 +1,3 @@
-import * as XLSX from "xlsx";
 import { d } from "./decimal";
 import { parseDecimalValue } from "./excelImporter";
 import type { MemoryLine } from "../types";
@@ -445,10 +444,11 @@ export function parseIfcContent(content: string, fileName = "modelo.ifc"): IfcPa
 }
 
 /** Parses Revit / Navisworks / QTO tabular spreadsheet (.xlsx / .csv) into BimQuantityGroup[] */
-export function parseQtoSpreadsheet(
+export async function parseQtoSpreadsheet(
   data: ArrayBuffer | Uint8Array,
   fileName: string
-): IfcParseResult {
+): Promise<IfcParseResult> {
+  const XLSX = await import("xlsx");
   const wb = XLSX.read(data, { type: "array", raw: true });
   const sheet = wb.Sheets[wb.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json<(string | number | null)[]>(sheet, {
@@ -660,4 +660,282 @@ DATA;
 #99=IFCRELCONTAINEDINSPATIALSTRUCTURE('RS2',$,$,$,(#80,#81,#90,#95),#11);
 ENDSEC;
 END-ISO-10303-21;`;
+}
+
+
+// =========================================================================
+// 3D Lightweight BIM Geometry & Projection Helpers (Sprint 6A)
+// =========================================================================
+
+export interface Bim3dBounds {
+  x: number;
+  y: number;
+  z: number; // vertical elevation (meters)
+  dx: number;
+  dy: number;
+  dz: number;
+}
+
+export interface Bim3dElement {
+  id: string;
+  groupKey: string;
+  ifcClass: string;
+  classLabel: string;
+  name: string;
+  typeName: string;
+  storeyName: string;
+  storeyElevation: number;
+  bounds: Bim3dBounds;
+  color: string;
+  areaM2: string;
+  volumeM3: string;
+  lengthM: string;
+}
+
+export interface Bim3dScene {
+  elements: Bim3dElement[];
+  storeys: string[];
+  classes: Array<{ ifcClass: string; label: string; color: string; count: number }>;
+  center: { x: number; y: number; z: number };
+  radius: number;
+}
+
+export const IFC_CLASS_COLORS: Record<string, string> = {
+  IFCWALL: "#e2e8f0",
+  IFCWALLSTANDARDCASE: "#cbd5e1",
+  IFCSLAB: "#94a3b8",
+  IFCCOLUMN: "#3b82f6",
+  IFCBEAM: "#6366f1",
+  IFCFOOTING: "#78716c",
+  IFCPILE: "#57534e",
+  IFCDOOR: "#d97706",
+  IFCWINDOW: "#38bdf8",
+  IFCROOF: "#dc2626",
+  IFCSTAIR: "#8b5cf6",
+  IFCSTAIRFLIGHT: "#8b5cf6",
+  IFCRAILING: "#14b8a6",
+  IFCCOVERING: "#f59e0b",
+  IFCCURTAINWALL: "#0ea5e9",
+  IFCFLOWSEGMENT: "#10b981",
+};
+
+export function getStoreyElevation(storeyName: string, index: number): number {
+  const lower = storeyName.toLowerCase();
+  if (lower.includes("infra") || lower.includes("funda") || lower.includes("subsolo")) return -1.2;
+  if (lower.includes("térreo") || lower.includes("terreo") || lower.startsWith("01")) return 0.0;
+  if (lower.includes("superior") || lower.includes("2º") || lower.startsWith("02")) return 3.0;
+  if (lower.includes("cobertura") || lower.includes("telhado") || lower.startsWith("03")) return 6.0;
+  return index * 3.0;
+}
+
+/**
+ * Generates a deterministic, architecturally coherent 3D scene from any parsed IFC/QTO result
+ * so both full STEP models and simplified QTO models render cleanly in the interactive 3D canvas.
+ */
+export function buildIfc3dScene(parsed: IfcParseResult): Bim3dScene {
+  const elements: Bim3dElement[] = [];
+  const storeyList = parsed.storeys.length > 0 ? parsed.storeys : ["01 - Térreo"];
+  const storeyElevMap = new Map<string, number>();
+  storeyList.forEach((st, idx) => {
+    storeyElevMap.set(st, getStoreyElevation(st, idx));
+  });
+
+  // Footprint dimensions (meters) derived from slab area if present
+  const slabGroup = parsed.groups.find((g) => g.ifcClass === "IFCSLAB");
+  const slabArea = slabGroup ? Math.max(40, Math.min(350, Number(slabGroup.totalAreaM2) || 96)) : 96;
+  const footW = Math.sqrt(slabArea * 1.35); // ~11.4m
+  const footD = slabArea / footW; // ~8.4m
+  const halfW = footW / 2;
+  const halfD = footD / 2;
+
+  const classCounts = new Map<string, { label: string; color: string; count: number }>();
+
+  for (const group of parsed.groups) {
+    const zBase = storeyElevMap.get(group.storeyName) ?? 0;
+    const color = IFC_CLASS_COLORS[group.ifcClass] ?? "#64748b";
+    const items = group.elements.length > 0 ? group.elements : [
+      {
+        stepId: 0,
+        globalId: group.groupKey,
+        ifcClass: group.ifcClass,
+        name: group.typeName,
+        objectType: group.typeName,
+        storeyName: group.storeyName,
+        areaM2: group.totalAreaM2,
+        volumeM3: group.totalVolumeM3,
+        lengthM: group.totalLengthM,
+      },
+    ];
+
+    const n = items.length;
+    const clsEntry = classCounts.get(group.ifcClass) ?? {
+      label: group.classLabel,
+      color,
+      count: 0,
+    };
+    clsEntry.count += n;
+    classCounts.set(group.ifcClass, clsEntry);
+
+    items.forEach((el, idx) => {
+      let bounds: Bim3dBounds;
+      const cls = group.ifcClass;
+
+      if (cls === "IFCFOOTING" || cls === "IFCPILE") {
+        // Arrange footings at structural perimeter corners/grid
+        const cols = Math.max(2, Math.ceil(Math.sqrt(n)));
+        const rows = Math.max(2, Math.ceil(n / cols));
+        const cx = idx % cols;
+        const cy = Math.floor(idx / cols);
+        const px = -halfW + 0.8 + (cols > 1 ? (cx / (cols - 1)) * (footW - 1.6) : 0);
+        const py = -halfD + 0.8 + (rows > 1 ? (cy / (rows - 1)) * (footD - 1.6) : 0);
+        bounds = { x: px - 0.6, y: py - 0.6, z: zBase, dx: 1.2, dy: 1.2, dz: 0.55 };
+      } else if (cls === "IFCSLAB") {
+        const inset = zBase > 1 ? 0.15 : 0;
+        bounds = {
+          x: -halfW + inset,
+          y: -halfD + inset,
+          z: zBase - 0.16,
+          dx: footW - inset * 2,
+          dy: footD - inset * 2,
+          dz: 0.18,
+        };
+      } else if (cls === "IFCWALL" || cls === "IFCWALLSTANDARDCASE" || cls === "IFCCURTAINWALL") {
+        const wallH = 2.82;
+        const thick = 0.18;
+        const slot = idx % 4;
+        if (slot === 0) {
+          // North perimeter wall
+          bounds = { x: -halfW, y: -halfD, z: zBase, dx: footW, dy: thick, dz: wallH };
+        } else if (slot === 1) {
+          // South perimeter wall
+          bounds = { x: -halfW, y: halfD - thick, z: zBase, dx: footW, dy: thick, dz: wallH };
+        } else if (slot === 2) {
+          // East perimeter wall
+          bounds = { x: halfW - thick, y: -halfD + thick, z: zBase, dx: thick, dy: footD - thick * 2, dz: wallH };
+        } else {
+          // Interior partition wall
+          const offset = ((Math.floor(idx / 4) % 3) - 0.3) * (footW * 0.22);
+          bounds = { x: offset, y: -halfD + thick, z: zBase, dx: thick, dy: footD - thick * 2, dz: wallH };
+        }
+      } else if (cls === "IFCCOLUMN") {
+        const cols = Math.max(2, Math.ceil(Math.sqrt(n)));
+        const rows = Math.max(2, Math.ceil(n / cols));
+        const cx = idx % cols;
+        const cy = Math.floor(idx / cols);
+        const px = -halfW + 0.25 + (cols > 1 ? (cx / (cols - 1)) * (footW - 0.5) : 0);
+        const py = -halfD + 0.25 + (rows > 1 ? (cy / (rows - 1)) * (footD - 0.5) : 0);
+        bounds = { x: px - 0.16, y: py - 0.16, z: zBase, dx: 0.32, dy: 0.32, dz: 2.95 };
+      } else if (cls === "IFCBEAM") {
+        const spanY = -halfD + 0.25 + ((idx + 1) / (n + 1)) * (footD - 0.5);
+        bounds = { x: -halfW + 0.1, y: spanY - 0.1, z: zBase + 2.55, dx: footW - 0.2, dy: 0.2, dz: 0.42 };
+      } else if (cls === "IFCDOOR") {
+        const spacing = (footW - 2.4) / Math.max(1, n);
+        const px = -halfW + 1.2 + idx * spacing;
+        bounds = { x: px, y: halfD - 0.24, z: zBase, dx: 0.9, dy: 0.28, dz: 2.15 };
+      } else if (cls === "IFCWINDOW") {
+        const spacing = (footW - 3.0) / Math.max(1, n);
+        const px = -halfW + 1.5 + idx * spacing;
+        bounds = { x: px, y: -halfD - 0.04, z: zBase + 1.05, dx: 1.55, dy: 0.28, dz: 1.25 };
+      } else if (cls === "IFCROOF") {
+        bounds = {
+          x: -halfW - 0.45,
+          y: -halfD - 0.45,
+          z: zBase + 2.85,
+          dx: footW + 0.9,
+          dy: footD + 0.9,
+          dz: 0.55,
+        };
+      } else {
+        const px = -halfW + 1 + (idx % 4) * 2.2;
+        const py = -halfD + 1 + Math.floor(idx / 4) * 2.2;
+        bounds = { x: px, y: py, z: zBase, dx: 1.4, dy: 1.4, dz: 1.2 };
+      }
+
+      elements.push({
+        id: `${group.groupKey}::${idx}`,
+        groupKey: group.groupKey,
+        ifcClass: group.ifcClass,
+        classLabel: group.classLabel,
+        name: el.name || group.typeName,
+        typeName: group.typeName,
+        storeyName: group.storeyName,
+        storeyElevation: zBase,
+        bounds,
+        color,
+        areaM2: Number(el.areaM2 || 0) > 0 ? Number(el.areaM2).toFixed(2) : group.totalAreaM2,
+        volumeM3: Number(el.volumeM3 || 0) > 0 ? Number(el.volumeM3).toFixed(3) : group.totalVolumeM3,
+        lengthM: Number(el.lengthM || 0) > 0 ? Number(el.lengthM).toFixed(2) : group.totalLengthM,
+      });
+    });
+  }
+
+  // Compute scene center & bounding radius
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const el of elements) {
+    minX = Math.min(minX, el.bounds.x);
+    maxX = Math.max(maxX, el.bounds.x + el.bounds.dx);
+    minY = Math.min(minY, el.bounds.y);
+    maxY = Math.max(maxY, el.bounds.y + el.bounds.dy);
+    minZ = Math.min(minZ, el.bounds.z);
+    maxZ = Math.max(maxZ, el.bounds.z + el.bounds.dz);
+  }
+  if (!Number.isFinite(minX)) {
+    minX = -5; maxX = 5; minY = -4; maxY = 4; minZ = 0; maxZ = 6;
+  }
+
+  const center = { x: (minX + maxX) / 2, y: (minY + maxY) / 2, z: (minZ + maxZ) / 2 };
+  const radius = Math.max(
+    4,
+    Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2
+  );
+
+  return {
+    elements,
+    storeys: storeyList,
+    classes: Array.from(classCounts.entries()).map(([ifcClass, info]) => ({
+      ifcClass,
+      ...info,
+    })),
+    center,
+    radius,
+  };
+}
+
+export interface ProjectedPoint {
+  sx: number;
+  sy: number;
+  depth: number;
+}
+
+/**
+ * Pure 3D orthographic/isometric orbit projection helper (yaw & pitch in radians).
+ */
+export function project3dPoint(
+  point: { x: number; y: number; z: number },
+  center: { x: number; y: number; z: number },
+  yaw: number,
+  pitch: number,
+  scale: number,
+  viewportW: number,
+  viewportH: number
+): ProjectedPoint {
+  const px = point.x - center.x;
+  const py = point.y - center.y;
+  const pz = point.z - center.z;
+
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const rx = px * cosY - py * sinY;
+  const ry = px * sinY + py * cosY;
+
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+  const ry2 = ry * cosP - pz * sinP;
+  const rz2 = ry * sinP + pz * cosP;
+
+  return {
+    sx: viewportW / 2 + rx * scale,
+    sy: viewportH / 2 - rz2 * scale,
+    depth: ry2,
+  };
 }

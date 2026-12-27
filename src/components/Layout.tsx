@@ -13,6 +13,7 @@ import {
   CloudOff,
   CreditCard,
   Database,
+  Download,
   FileSpreadsheet,
   FolderKanban,
   Globe,
@@ -30,6 +31,8 @@ import {
   Sun,
   Users,
   Wallet,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import type { ActiveTab } from "../types";
@@ -38,6 +41,7 @@ import { ROLE_LABELS, SAAS_PLANS } from "../lib/saasEngine";
 import type { ThemeMode } from "../lib/theme";
 import { getThemeLabel } from "../lib/theme";
 import { BrandLogo } from "./BrandLogo";
+import { getNetworkStatusMeta, usePwaStatus } from "../lib/pwa";
 
 interface NavItem {
   id: ActiveTab;
@@ -97,6 +101,8 @@ export const Layout: React.FC<LayoutProps> = ({
     isCloudMode,
   } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const pwa = usePwaStatus();
+  const netMeta = getNetworkStatusMeta(pwa.isOnline);
 
   const groups: Array<NavItem["group"]> = [
     "Principal",
@@ -246,6 +252,28 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium border ${
+                pwa.isOnline
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                  : "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700"
+              }`}
+              title={netMeta.description}
+            >
+              {pwa.isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{netMeta.shortLabel}</span>
+            </span>
+
+            {pwa.canInstall && (
+              <button
+                onClick={() => void pwa.installApp()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-brand-600 px-2.5 py-1 font-semibold text-white hover:bg-brand-700 transition-colors shadow-sm"
+                title="Instalar OrçaObras Pro como aplicativo (PWA Offline)"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Instalar App</span>
+              </button>
+            )}
             <button
               onClick={() => setActiveTab("conta-equipe")}
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium border transition-colors ${
@@ -288,6 +316,17 @@ export const Layout: React.FC<LayoutProps> = ({
             </button>
           </div>
         </header>
+
+        {!pwa.isOnline && (
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 lg:px-6">
+            <div className="flex items-center gap-2">
+              <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                <strong>Modo Offline Ativo:</strong> você está sem internet no canteiro. Planilhas, Medições e RDO continuam funcionando e salvando automaticamente no IndexedDB local.
+              </span>
+            </div>
+          </div>
+        )}
 
         {currentRole === "VISUALIZADOR" && (
           <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/60 dark:text-indigo-200 lg:px-6">

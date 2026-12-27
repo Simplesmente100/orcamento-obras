@@ -20,12 +20,15 @@ import {
 } from "../lib/ifcParser";
 import { calculateBudget } from "../lib/budgetCalc";
 import { d, formatNumber } from "../lib/decimal";
+import { Ifc3dPreview } from "./Ifc3dPreview";
 import type { BudgetLineItem, BudgetStage } from "../types";
 
 export const BimImportView: React.FC = () => {
   const { activeBudget, updateBudget, setActiveTab } = useApp();
   const [parsed, setParsed] = useState<IfcParseResult | null>(null);
   const [storeyFilter, setStoreyFilter] = useState<string>("ALL");
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  const [show3d, setShow3d] = useState<boolean>(true);
   const [selectedMetrics, setSelectedMetrics] = useState<
     Record<string, "area" | "volume" | "length" | "count">
   >({});
@@ -94,7 +97,7 @@ export const BimImportView: React.FC = () => {
         setLinkedKeys({});
       } else {
         const buf = await file.arrayBuffer();
-        const res = parseQtoSpreadsheet(buf, file.name);
+        const res = await parseQtoSpreadsheet(buf, file.name);
         setParsed(res);
         setStoreyFilter("ALL");
         setLinkedKeys({});
@@ -275,6 +278,31 @@ export const BimImportView: React.FC = () => {
             </div>
           </div>
 
+          {/* Interactive 3D BIM Preview */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Visualização Espacial 3D
+              </span>
+              <button
+                onClick={() => setShow3d((v) => !v)}
+                className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+              >
+                {show3d ? "Ocultar 3D" : "Mostrar Visualizador 3D"}
+              </button>
+            </div>
+            {show3d && (
+              <Ifc3dPreview
+                parsed={parsed}
+                storeyFilter={storeyFilter}
+                onChangeStoreyFilter={setStoreyFilter}
+                linkedKeys={linkedKeys}
+                selectedGroupKey={selectedGroupKey}
+                onSelectGroupKey={setSelectedGroupKey}
+              />
+            )}
+          </div>
+
           {/* Storey filter */}
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600">
@@ -325,7 +353,15 @@ export const BimImportView: React.FC = () => {
                   const metric = defaultMetricFor(g);
                   const { val, unit } = metricValue(g, metric);
                   return (
-                    <tr key={g.groupKey} className="hover:bg-slate-50/70">
+                    <tr
+                      key={g.groupKey}
+                      onClick={() => setSelectedGroupKey(g.groupKey)}
+                      className={`cursor-pointer transition-colors ${
+                        selectedGroupKey === g.groupKey
+                          ? "bg-amber-50/80 dark:bg-amber-950/30 ring-1 ring-inset ring-amber-400"
+                          : "hover:bg-slate-50/70 dark:hover:bg-slate-800/60"
+                      }`}
+                    >
                       <td className="px-3 py-2.5">
                         <div className="font-semibold text-slate-800">{g.storeyName}</div>
                         <div className="text-[11px] text-slate-500">

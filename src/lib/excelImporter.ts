@@ -1,4 +1,3 @@
-import * as XLSX from "xlsx";
 import { d, tryDecimal } from "./decimal";
 import { normalizePriceStatus } from "./priceStatus";
 import type {
@@ -112,10 +111,11 @@ export function parseDecimalValue(raw: unknown): string | null {
   return parsed ? parsed.toString() : null;
 }
 
-export function parseSpreadsheetBuffer(
+export async function parseSpreadsheetBuffer(
   data: ArrayBuffer | Uint8Array,
   fileName: string
-): ParsedWorkbookData {
+): Promise<ParsedWorkbookData> {
+  const XLSX = await import("xlsx");
   const wb = XLSX.read(data, { type: "array", raw: true });
   const sheets: Record<string, (string | number | null)[][]> = {};
   for (const name of wb.SheetNames) {

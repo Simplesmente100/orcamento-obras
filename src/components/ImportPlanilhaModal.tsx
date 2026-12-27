@@ -97,7 +97,7 @@ export const ImportPlanilhaModal: React.FC<ImportPlanilhaModalProps> = ({
     setSuccessMsg(null);
     try {
       const buf = await file.arrayBuffer();
-      const parsed = parseSpreadsheetBuffer(buf, file.name);
+      const parsed = await parseSpreadsheetBuffer(buf, file.name);
       if (parsed.sheetNames.length === 0) {
         setError("O arquivo não contém abas legíveis.");
         return;
