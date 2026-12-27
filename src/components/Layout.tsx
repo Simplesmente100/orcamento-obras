@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  AlertCircle,
   BarChart3,
   Boxes,
   Building2,
@@ -14,23 +15,29 @@ import {
   Database,
   FileSpreadsheet,
   FolderKanban,
-  HardHat,
+  Globe,
+  HelpCircle,
   History,
   Layers,
   LayoutDashboard,
   Lock,
   Menu,
+  Monitor,
+  Moon,
   Percent,
   Printer,
   ShoppingCart,
+  Sun,
   Users,
   Wallet,
   X,
-  AlertCircle,
 } from "lucide-react";
 import type { ActiveTab } from "../types";
 import { useApp } from "../context/AppContext";
 import { ROLE_LABELS, SAAS_PLANS } from "../lib/saasEngine";
+import type { ThemeMode } from "../lib/theme";
+import { getThemeLabel } from "../lib/theme";
+import { BrandLogo } from "./BrandLogo";
 
 interface NavItem {
   id: ActiveTab;
@@ -48,21 +55,35 @@ const NAV_ITEMS: NavItem[] = [
   { id: "bdi", label: "BDI (TCU 2622/2013)", icon: Calculator, group: "Engenharia" },
   { id: "encargos", label: "Encargos Sociais", icon: Percent, group: "Engenharia" },
   { id: "curva-abc", label: "Curva ABC", icon: BarChart3, group: "Controle" },
-  { id: "cronograma", label: "Cronograma Físico-Fin.", icon: CalendarRange, group: "Controle" },
-  { id: "gantt", label: "Gantt & Caminho Crítico", icon: CalendarClock, group: "Controle" },
-  { id: "medicoes", label: "Medições, Aditivos & INCC", icon: ClipboardCheck, group: "Controle" },
+  { id: "cronograma", label: "Cronograma (Curva S)", icon: CalendarClock, group: "Controle" },
+  { id: "gantt", label: "Gantt / Caminho Crítico", icon: CalendarRange, group: "Controle" },
+  { id: "medicoes", label: "Medições & Aditivos", icon: ClipboardCheck, group: "Controle" },
   { id: "rdo", label: "Diário de Obra (RDO)", icon: ClipboardList, group: "Controle" },
   { id: "compras", label: "Compras & Cotações", icon: ShoppingCart, group: "Controle" },
   { id: "financeiro", label: "Financeiro da Obra", icon: Wallet, group: "Controle" },
   { id: "bases", label: "Bases de Dados", icon: Database, group: "Sistema" },
-  { id: "relatorios", label: "Relatórios & Edital", icon: Printer, group: "Sistema" },
-  { id: "empresa", label: "Empresa", icon: Building2, group: "Sistema" },
+  { id: "relatorios", label: "Relatórios / Exportar", icon: Printer, group: "Sistema" },
+  { id: "empresa", label: "Empresa & API", icon: Building2, group: "Sistema" },
   { id: "conta-equipe", label: "Conta, Nuvem & Equipe", icon: Users, group: "SaaS & Conta" },
   { id: "planos", label: "Planos & Assinatura", icon: CreditCard, group: "SaaS & Conta" },
   { id: "auditoria", label: "Trilha de Auditoria", icon: History, group: "SaaS & Conta" },
 ];
 
-export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+interface LayoutProps {
+  children: React.ReactNode;
+  themeMode: ThemeMode;
+  onCycleTheme: () => void;
+  onOpenHelp: () => void;
+  onGoToLanding: () => void;
+}
+
+export const Layout: React.FC<LayoutProps> = ({
+  children,
+  themeMode,
+  onCycleTheme,
+  onOpenHelp,
+  onGoToLanding,
+}) => {
   const {
     activeTab,
     setActiveTab,
@@ -86,21 +107,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   ];
 
   const activePlan = SAAS_PLANS[saas.cloudSession?.planKey ?? saas.planKey] ?? SAAS_PLANS.FREE;
+  const ThemeIcon = themeMode === "dark" ? Moon : themeMode === "system" ? Monitor : Sun;
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-slate-900 text-slate-100">
-      <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-4">
-        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-white shadow-sm">
-          <HardHat className="h-5 w-5" />
-        </div>
-        <div className="min-w-0">
-          <div className="truncate text-base font-bold tracking-tight text-white">
-            OrçaObras <span className="text-brand-400">Pro</span>
-          </div>
-          <div className="truncate text-[11px] text-slate-400">
-            SaaS Engenharia • Multi-Bases
-          </div>
-        </div>
+      <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-4">
+        <BrandLogo variant="dark" size="md" showSubtitle subtitle="SaaS Engenharia • Multi-Bases" />
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
@@ -136,6 +148,37 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         ))}
       </nav>
 
+      {/* Sidebar quick footer links */}
+      <div className="border-t border-slate-800 px-3 py-2.5 flex items-center gap-1.5">
+        <button
+          onClick={() => {
+            setMobileOpen(false);
+            onGoToLanding();
+          }}
+          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-800/80 px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 hover:text-white transition-colors"
+          title="Voltar para a Landing Page comercial"
+        >
+          <Globe className="h-3.5 w-3.5 text-amber-400" />
+          <span>Site / Início</span>
+        </button>
+        <button
+          onClick={onOpenHelp}
+          className="flex items-center justify-center rounded-lg bg-slate-800/80 p-2 text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+          title="Central de Ajuda & Atalhos (?)"
+          aria-label="Abrir ajuda e atalhos"
+        >
+          <HelpCircle className="h-4 w-4" />
+        </button>
+        <button
+          onClick={onCycleTheme}
+          className="flex items-center justify-center rounded-lg bg-slate-800/80 p-2 text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+          title={`Alternar tema (${getThemeLabel(themeMode)})`}
+          aria-label="Alternar tema"
+        >
+          <ThemeIcon className="h-4 w-4" />
+        </button>
+      </div>
+
       <div className="border-t border-slate-800 p-4 text-xs text-slate-400 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="truncate font-medium text-slate-200">{company.razaoSocial}</span>
@@ -149,18 +192,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <aside className="no-print hidden w-64 shrink-0 lg:block">
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
       {mobileOpen && (
         <div className="no-print fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-slate-900/60" onClick={() => setMobileOpen(false)} />
-          <div className="relative z-10 w-64 max-w-[80vw]">
+          <div
+            className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs"
+            onClick={() => setMobileOpen(false)}
+          />
+          <div className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col shadow-2xl">
             <button
               onClick={() => setMobileOpen(false)}
-              className="absolute right-3 top-3 rounded-md p-1 text-slate-400 hover:text-white"
+              className="absolute right-3 top-3.5 z-20 rounded-md bg-slate-800/90 p-1.5 text-slate-300 hover:text-white"
               aria-label="Fechar menu"
             >
               <X className="h-5 w-5" />
@@ -171,22 +217,24 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:px-6">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95 sm:px-4 lg:px-6">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               onClick={() => setMobileOpen(true)}
-              className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
+              className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 lg:hidden"
               aria-label="Abrir menu"
             >
               <Menu className="h-5 w-5" />
             </button>
 
             <div className="flex items-center gap-2 min-w-0">
-              <span className="hidden text-xs font-medium text-slate-500 sm:inline">Obra ativa:</span>
+              <span className="hidden text-xs font-medium text-slate-500 dark:text-slate-400 sm:inline">
+                Obra ativa:
+              </span>
               <select
                 value={activeBudget.id}
                 onChange={(e) => setActiveBudgetId(e.target.value)}
-                className="max-w-[240px] sm:max-w-[340px] truncate rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-800 focus:border-brand-500 focus:outline-none"
+                className="max-w-[180px] sm:max-w-[300px] md:max-w-[340px] truncate rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-slate-800 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
                 {budgets.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -197,34 +245,54 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
             <button
               onClick={() => setActiveTab("conta-equipe")}
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium border transition-colors ${
                 isCloudMode
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
-                  : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                  : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700"
               }`}
               title="Abrir Conta, Nuvem & Equipe"
             >
               {isCloudMode ? <Cloud className="h-3.5 w-3.5" /> : <CloudOff className="h-3.5 w-3.5" />}
-              <span>{isCloudMode ? "Nuvem Conectada" : "Modo Local"}</span>
-              <span className="hidden sm:inline text-slate-400">•</span>
-              <span className="hidden sm:inline font-semibold">{currentRole}</span>
+              <span className="hidden xs:inline sm:inline">{isCloudMode ? "Nuvem" : "Local"}</span>
+              <span className="hidden md:inline text-slate-400">•</span>
+              <span className="hidden md:inline font-semibold">{currentRole}</span>
             </button>
-            <span className="hidden rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700 xl:inline">
+
+            <span className="hidden rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300 xl:inline">
               Base: <strong>{activeBudget.defaultSourceKey.toUpperCase()}</strong> • {activeBudget.defaultRegion}
             </span>
-            <span className="rounded-full bg-brand-50 px-2.5 py-1 font-semibold text-brand-700 border border-brand-200">
+
+            <span className="hidden sm:inline rounded-full bg-brand-50 px-2.5 py-1 font-mono font-semibold tabular-nums text-brand-700 border border-brand-200 dark:bg-brand-950 dark:text-brand-300 dark:border-brand-800">
               BDI {activeBudget.bdiPadrao}%
             </span>
+
+            <button
+              onClick={onCycleTheme}
+              title={`Tema: ${getThemeLabel(themeMode)} (clique para alternar)`}
+              aria-label="Alternar tema claro ou escuro"
+              className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors"
+            >
+              <ThemeIcon className="h-4 w-4" />
+            </button>
+
+            <button
+              onClick={onOpenHelp}
+              title="Central de Ajuda & Atalhos (?)"
+              aria-label="Abrir Central de Ajuda"
+              className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
           </div>
         </header>
 
         {currentRole === "VISUALIZADOR" && (
-          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900 lg:px-6">
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/60 dark:text-indigo-200 lg:px-6">
             <div className="flex items-center gap-2">
-              <Lock className="h-4 w-4 shrink-0 text-indigo-600" />
+              <Lock className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
               <span>
                 <strong>Perfil {ROLE_LABELS[currentRole]}:</strong> modo somente leitura ativo (RBAC).
                 Criação, edição e exclusão de obras estão bloqueadas.
@@ -242,9 +310,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         )}
 
         {hasOnlyDemoBases && (
-          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 lg:px-6">
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 lg:px-6">
             <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>
                 <strong>Modo Demonstração:</strong> utilizando bases ilustrativas SINAPI e SEINFRA/CE.
                 Importe seus bancos <code>.sqlite</code> gerados pelo <code>extrator_multi_bases_v1_1</code> para usar preços oficiais.

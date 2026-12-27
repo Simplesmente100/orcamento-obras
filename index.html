@@ -3,10 +3,45 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OrçaObras Pro — Orçamentação de Obras e Engenharia de Custos</title>
+    <title>OrçaObras Pro — Plataforma Profissional de Orçamentação de Obras e Licitações</title>
+    <meta
+      name="description"
+      content="Orçamentação de obras com precisão decimal, bases oficiais SINAPI, SEINFRA, SICRO e ORSE, BDI TCU 2622/2013, BIM/IFC, Gantt CPM, Diário de Obra (RDO), Compras e Pacote Licitação CAIXA."
+    />
+    <meta name="theme-color" content="#1d4ed8" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:title" content="OrçaObras Pro — Engenharia de Custos e Orçamentação de Obras" />
+    <meta
+      property="og:description"
+      content="Planilha EAP estilo Excel, Memória de Cálculo, Curva ABC, BDI TCU 2622/2013, BIM/IFC, Gantt CPM, RDO, Compras, Aditivos Lei 14.133/2021 e importação direta de bases oficiais SQLite."
+    />
+    <meta property="og:url" content="https://simplesmente100.github.io/orcamento-obras/" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("orcaobras_theme_v1");
+          var prefersDark =
+            window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var isDark = stored === "dark" || (stored !== "light" && stored === "system" && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add("dark");
+          } else {
+            document.documentElement.classList.remove("dark");
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased">
+  <body class="bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
