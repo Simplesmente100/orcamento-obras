@@ -1,242 +1,311 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowRightLeft,
+  Calculator,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  FileText,
+  Filter,
   FolderPlus,
+  History,
+  Layers,
   Plus,
+  Redo2,
+  RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
+  Undo2,
   X,
-  Download,
 } from "lucide-react";
-import type { BudgetLineItem, BudgetStage, ItemKind, RegimeType } from "../types";
 import { useApp } from "../context/AppContext";
-import { calculateBudget, type ComputedStage } from "../lib/budgetCalc";
-import { formatBRL, formatNumber, normSearch } from "../lib/decimal";
+import type {
+  Budget,
+  BudgetLineItem,
+  BudgetStage,
+  ItemKind,
+  MemoryLine,
+  PriceStatus,
+  RegimeType,
+} from "../types";
+import {
+  calculateBudget,
+  ComputedLineItem,
+  ComputedStage,
+  getBudgetRounding,
+} from "../lib/budgetCalc";
+import {
+  d,
+  Decimal,
+  formatBRL,
+  formatNumber,
+  formatPercent,
+  normSearch,
+  tryDecimal,
+} from "../lib/decimal";
 import { normalizePriceStatus } from "../lib/priceStatus";
-import { exportBudgetToExcel } from "../lib/exportExcel";
+import {
+  createHistoryState,
+  HistoryState,
+  pushHistory,
+  redoHistory,
+  undoHistory,
+} from "../lib/revisions";
+import { swapItemSource } from "../lib/databaseSwap";
 import { PriceDisplay } from "./PriceDisplay";
+import { MemoriaCalculoDrawer } from "./MemoriaCalculoDrawer";
+import { DataBaseSwapModal } from "./DataBaseSwapModal";
+import { RevisionsModal } from "./RevisionsModal";
+import { RoundingDiscountModal } from "./RoundingDiscountModal";
+
+type EditableField = "description" | "unit" | "quantity" | "manualUnitPrice";
+const EDITABLE_FIELDS: EditableField[] = ["description", "unit", "quantity", "manualUnitPrice"];
+
+type FlatRow =
+  | { type: "stage"; computed: ComputedStage }
+  | { type: "item"; computed: ComputedLineItem; stage: BudgetStage };
+
+const VIRTUAL_THRESHOLD = 100;
+const ROW_HEIGHT = 44;
+const OVERSCAN = 12;
+const CATALOG_PAGE_SIZE = 50;
 
 export const PlanilhaView: React.FC = () => {
-  const { activeBudget, updateBudget, bases, company } = useApp();
-  const summary = useMemo(() => calculateBudget(activeBudget), [activeBudget]);
+  const { activeBudget, updateBudget, bases } = useApp();
 
-  // Add Stage state
+  // Undo/Redo history scoped per activeBudget.id
+  const [history, setHistory] = useState<HistoryState<BudgetStage[]>>(() =>
+    createHistoryState(activeBudget.stages, 50)
+  );
+  const lastBudgetIdRef = useRef<string>(activeBudget.id);
+
+  useEffect(() => {
+    if (lastBudgetIdRef.current !== activeBudget.id) {
+      lastBudgetIdRef.current = activeBudget.id;
+      setHistory(createHistoryState(activeBudget.stages, 50));
+      setSelectedIds(new Set());
+      setEditingCell(null);
+    }
+  }, [activeBudget.id, activeBudget.stages]);
+
+  const commitStages = useCallback(
+    (nextStages: BudgetStage[]) => {
+      setHistory((prev) => pushHistory(prev, nextStages));
+      updateBudget({ ...activeBudget, stages: nextStages });
+    },
+    [activeBudget, updateBudget]
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistory((prev) => {
+      if (prev.past.length === 0) return prev;
+      const next = undoHistory(prev);
+      updateBudget({ ...activeBudget, stages: next.present });
+      return next;
+    });
+  }, [activeBudget, updateBudget]);
+
+  const handleRedo = useCallback(() => {
+    setHistory((prev) => {
+      if (prev.future.length === 0) return prev;
+      const next = redoHistory(prev);
+      updateBudget({ ...activeBudget, stages: next.present });
+      return next;
+    });
+  }, [activeBudget, updateBudget]);
+
+  // Global keyboard shortcuts for Undo/Redo
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
+      if (isInput) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))
+      ) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  const summary = useMemo(() => calculateBudget(activeBudget), [activeBudget]);
+  const rounding = useMemo(() => getBudgetRounding(activeBudget), [activeBudget]);
+
+  // UI state
+  const [collapsedStages, setCollapsedStages] = useState<Set<string>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [quickFilter, setQuickFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "MISSING" | "MEMORY">("ALL");
+  const [denseMode, setDenseMode] = useState(true);
+
+  // Inline editing state
+  const [editingCell, setEditingCell] = useState<{
+    stageId: string;
+    itemId: string;
+    field: EditableField;
+    value: string;
+  } | null>(null);
+
+  // Stage modal
+  const [showStageModal, setShowStageModal] = useState(false);
   const [newStageName, setNewStageName] = useState("");
   const [newStageParentId, setNewStageParentId] = useState<string>("");
 
-  // Search & Insert Modal state
-  const [pickerStageId, setPickerStageId] = useState<string | null>(null);
-  const [pickerKind, setPickerKind] = useState<ItemKind>("COMPOSICAO");
-  const [pickerSourceKey, setPickerSourceKey] = useState<string>(activeBudget.defaultSourceKey);
-  const [pickerRefKey, setPickerRefKey] = useState<string>(activeBudget.defaultReferenceKey);
-  const [pickerRegion, setPickerRegion] = useState<string>(activeBudget.defaultRegion);
-  const [pickerRegime, setPickerRegime] = useState<RegimeType>(activeBudget.defaultRegime);
-  const [pickerQuery, setPickerQuery] = useState("");
+  // Catalog search modal (used both for inserting AND for swapping source of an existing item)
+  const [catalogModal, setCatalogModal] = useState<{
+    mode: "insert" | "swap";
+    stageId: string;
+    swapItemId?: string;
+  } | null>(null);
+  const [searchBaseKey, setSearchBaseKey] = useState(activeBudget.defaultSourceKey);
+  const [searchRefKey, setSearchRefKey] = useState(activeBudget.defaultReferenceKey);
+  const [searchRegion, setSearchRegion] = useState(activeBudget.defaultRegion);
+  const [searchRegime, setSearchRegime] = useState<RegimeType>(activeBudget.defaultRegime);
+  const [searchKind, setSearchKind] = useState<ItemKind>("COMPOSICAO");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [catalogPage, setCatalogPage] = useState(1);
 
-  const selectedBase = useMemo(
-    () => bases.find((b) => b.source_key === pickerSourceKey) ?? bases[0],
-    [bases, pickerSourceKey]
-  );
+  // Drawers & Modals
+  const [memoryTarget, setMemoryTarget] = useState<{
+    stageId: string;
+    item: BudgetLineItem;
+    itemCodePath: string;
+  } | null>(null);
+  const [showSwapBaseModal, setShowSwapBaseModal] = useState(false);
+  const [showRevisionsModal, setShowRevisionsModal] = useState(false);
+  const [showRoundingModal, setShowRoundingModal] = useState(false);
+  const [showPasteModal, setShowPasteModal] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [pasteStageId, setPasteStageId] = useState<string>(activeBudget.stages[0]?.id ?? "");
+  const [batchMoveStageId, setBatchMoveStageId] = useState<string>("");
+  const [toast, setToast] = useState<string | null>(null);
 
-  const openPicker = (stageId: string) => {
-    const defBase = bases.find((b) => b.source_key === activeBudget.defaultSourceKey) ?? bases[0];
-    setPickerStageId(stageId);
-    setPickerSourceKey(defBase?.source_key ?? "sinapi");
-    setPickerRefKey(defBase?.references[0]?.reference_key ?? "");
-    setPickerRegion(
-      defBase?.regions.includes(activeBudget.defaultRegion)
-        ? activeBudget.defaultRegion
-        : defBase?.regions[0] ?? "CE"
-    );
-    setPickerRegime(activeBudget.defaultRegime);
-    setPickerQuery("");
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   };
 
-  const searchResults = useMemo(() => {
-    if (!selectedBase) return [];
-    const q = normSearch(pickerQuery);
-    if (pickerKind === "COMPOSICAO") {
-      return selectedBase.compositions
-        .filter((c) => !pickerRefKey || c.reference_key === pickerRefKey)
-        .filter(
-          (c) =>
-            !q ||
-            c.code.toUpperCase().includes(q) ||
-            c.description_norm.includes(q)
-        )
-        .slice(0, 60)
-        .map((c) => {
-          const priceRow = selectedBase.composition_prices.find(
-            (p) =>
-              p.code === c.code &&
-              p.reference_key === c.reference_key &&
-              p.region === pickerRegion &&
-              p.regime === pickerRegime
+  // Virtualization scroll container
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(560);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      setViewportHeight(el.clientHeight || 560);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Flatten visible rows respecting stage collapse & quick filter
+  const flatRows = useMemo<FlatRow[]>(() => {
+    const q = normSearch(quickFilter);
+    const rows: FlatRow[] = [];
+
+    function walk(nodes: ComputedStage[]) {
+      for (const st of nodes) {
+        const isCollapsed = collapsedStages.has(st.stage.id);
+
+        const matchingItems = st.items.filter((ci) => {
+          if (statusFilter === "MISSING" && ci.effectiveUnitPrice !== null) return false;
+          if (statusFilter === "MEMORY" && (!ci.item.memoryLines || ci.item.memoryLines.length === 0)) {
+            return false;
+          }
+          if (!q) return true;
+          return (
+            normSearch(ci.item.code).includes(q) ||
+            normSearch(ci.item.description).includes(q) ||
+            normSearch(ci.item.source_key).includes(q)
           );
-          return {
-            kind: "COMPOSICAO" as const,
-            code: c.code,
-            description: c.description,
-            unit: c.unit,
-            category: c.category ?? "SERVICO",
-            reference_key: c.reference_key,
-            unit_price: priceRow?.base_unit_cost ?? null,
-            price_status: normalizePriceStatus(
-              priceRow?.price_status ?? "MISSING",
-              priceRow?.base_unit_cost ?? null
-            ),
-          };
         });
-    } else {
-      return selectedBase.items
-        .filter((it) => !pickerRefKey || it.reference_key === pickerRefKey)
-        .filter(
-          (it) =>
-            !q ||
-            it.code.toUpperCase().includes(q) ||
-            it.description_norm.includes(q)
-        )
-        .slice(0, 60)
-        .map((it) => {
-          const priceRow = selectedBase.item_prices.find(
-            (p) =>
-              p.code === it.code &&
-              p.reference_key === it.reference_key &&
-              p.region === pickerRegion &&
-              p.regime === pickerRegime
-          );
-          return {
-            kind: "INSUMO" as const,
-            code: it.code,
-            description: it.description,
-            unit: it.unit,
-            category: it.category ?? "MATERIAL",
-            reference_key: it.reference_key,
-            unit_price: priceRow?.unit_price ?? null,
-            price_status: normalizePriceStatus(
-              priceRow?.price_status ?? "MISSING",
-              priceRow?.unit_price ?? null
-            ),
-          };
-        });
+
+        const hasFilter = q.length > 0 || statusFilter !== "ALL";
+        if (hasFilter && matchingItems.length === 0 && st.children.length === 0) {
+          continue;
+        }
+
+        rows.push({ type: "stage", computed: st });
+        if (!isCollapsed) {
+          for (const ci of matchingItems) {
+            rows.push({ type: "item", computed: ci, stage: st.stage });
+          }
+          walk(st.children);
+        }
+      }
     }
-  }, [selectedBase, pickerKind, pickerRefKey, pickerRegion, pickerRegime, pickerQuery]);
+
+    walk(summary.stagesTree);
+    return rows;
+  }, [summary.stagesTree, collapsedStages, quickFilter, statusFilter]);
+
+  const itemRowsOnly = useMemo(
+    () => flatRows.filter((r): r is Extract<FlatRow, { type: "item" }> => r.type === "item"),
+    [flatRows]
+  );
+
+  const useVirtual = flatRows.length > VIRTUAL_THRESHOLD;
+  const startIdx = useVirtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN) : 0;
+  const endIdx = useVirtual
+    ? Math.min(flatRows.length, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN)
+    : flatRows.length;
+  const visibleRows = useVirtual ? flatRows.slice(startIdx, endIdx) : flatRows;
+  const topSpacerHeight = useVirtual ? startIdx * ROW_HEIGHT : 0;
+  const bottomSpacerHeight = useVirtual ? Math.max(0, (flatRows.length - endIdx) * ROW_HEIGHT) : 0;
+
+  // Stage actions
+  const toggleStageCollapse = (stageId: string) => {
+    setCollapsedStages((prev) => {
+      const next = new Set(prev);
+      if (next.has(stageId)) next.delete(stageId);
+      else next.add(stageId);
+      return next;
+    });
+  };
+
+  const toggleAllStages = () => {
+    if (collapsedStages.size > 0) {
+      setCollapsedStages(new Set());
+    } else {
+      setCollapsedStages(new Set(activeBudget.stages.map((s) => s.id)));
+    }
+  };
 
   const handleAddStage = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newStageName.trim()) return;
     const parentId = newStageParentId || null;
-    const siblings = activeBudget.stages.filter((s) => (s.parentId ?? null) === parentId);
-    const nextOrder = siblings.length > 0 ? Math.max(...siblings.map((s) => s.order)) + 1 : 1;
-    const newStage: BudgetStage = {
+    const siblings = activeBudget.stages.filter((s) => s.parentId === parentId);
+    const nextStage: BudgetStage = {
       id: `st-${Date.now()}`,
       parentId,
       name: newStageName.trim(),
-      order: nextOrder,
+      order: siblings.length + 1,
       items: [],
     };
-    updateBudget({
-      ...activeBudget,
-      stages: [...activeBudget.stages, newStage],
-    });
+    commitStages([...activeBudget.stages, nextStage]);
     setNewStageName("");
+    setNewStageParentId("");
+    setShowStageModal(false);
+    showToast(`Etapa "${nextStage.name}" criada.`);
   };
 
-  const handleInsertItem = (row: (typeof searchResults)[number]) => {
-    if (!pickerStageId || !selectedBase) return;
-    const newItem: BudgetLineItem = {
-      id: `it-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      kind: row.kind,
-      source_key: selectedBase.source_key,
-      reference_key: row.reference_key,
-      region: pickerRegion,
-      regime: pickerRegime,
-      code: String(row.code),
-      description: row.description,
-      unit: row.unit,
-      quantity: "1.00",
-      baseUnitPrice: row.unit_price,
-      priceStatus: row.price_status,
-      manualUnitPrice: null,
-      useDifferentiatedBdi: false,
-      category: row.category,
-    };
-    updateBudget({
-      ...activeBudget,
-      stages: activeBudget.stages.map((st) =>
-        st.id === pickerStageId ? { ...st, items: [...st.items, newItem] } : st
-      ),
-    });
-  };
-
-  const updateItemField = (
-    stageId: string,
-    itemId: string,
-    patch: Partial<BudgetLineItem>
-  ) => {
-    updateBudget({
-      ...activeBudget,
-      stages: activeBudget.stages.map((st) =>
-        st.id === stageId
-          ? {
-              ...st,
-              items: st.items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
-            }
-          : st
-      ),
-    });
-  };
-
-  const moveItem = (stageId: string, itemId: string, dir: -1 | 1) => {
-    updateBudget({
-      ...activeBudget,
-      stages: activeBudget.stages.map((st) => {
-        if (st.id !== stageId) return st;
-        const idx = st.items.findIndex((it) => it.id === itemId);
-        const target = idx + dir;
-        if (idx < 0 || target < 0 || target >= st.items.length) return st;
-        const copy = [...st.items];
-        [copy[idx], copy[target]] = [copy[target], copy[idx]];
-        return { ...st, items: copy };
-      }),
-    });
-  };
-
-  const removeItem = (stageId: string, itemId: string) => {
-    updateBudget({
-      ...activeBudget,
-      stages: activeBudget.stages.map((st) =>
-        st.id === stageId
-          ? { ...st, items: st.items.filter((it) => it.id !== itemId) }
-          : st
-      ),
-    });
-  };
-
-  const moveStage = (stageId: string, dir: -1 | 1) => {
-    const targetStage = activeBudget.stages.find((s) => s.id === stageId);
-    if (!targetStage) return;
-    const siblings = activeBudget.stages
-      .filter((s) => (s.parentId ?? null) === (targetStage.parentId ?? null))
-      .sort((a, b) => a.order - b.order);
-    const idx = siblings.findIndex((s) => s.id === stageId);
-    const swapIdx = idx + dir;
-    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return;
-    const a = siblings[idx];
-    const b = siblings[swapIdx];
-    updateBudget({
-      ...activeBudget,
-      stages: activeBudget.stages.map((s) => {
-        if (s.id === a.id) return { ...s, order: b.order };
-        if (s.id === b.id) return { ...s, order: a.order };
-        return s;
-      }),
-    });
-  };
-
-  const removeStage = (stageId: string) => {
-    if (!confirm("Remover esta etapa e todos os seus itens e subetapas?")) return;
+  const handleDeleteStage = (stageId: string, name: string) => {
+    if (!window.confirm(`Excluir a etapa "${name}" e todos os seus itens e subetapas?`)) return;
     const toRemove = new Set<string>([stageId]);
     let added = true;
     while (added) {
@@ -248,432 +317,1455 @@ export const PlanilhaView: React.FC = () => {
         }
       }
     }
-    updateBudget({
-      ...activeBudget,
-      stages: activeBudget.stages.filter((s) => !toRemove.has(s.id)),
+    commitStages(activeBudget.stages.filter((s) => !toRemove.has(s.id)));
+    showToast(`Etapa "${name}" removida (Ctrl+Z para desfazer).`);
+  };
+
+  // Inline item update
+  const updateItemField = (
+    stageId: string,
+    itemId: string,
+    patch: Partial<BudgetLineItem>
+  ) => {
+    const nextStages = activeBudget.stages.map((st) =>
+      st.id === stageId
+        ? {
+            ...st,
+            items: st.items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
+          }
+        : st
+    );
+    commitStages(nextStages);
+  };
+
+  const startEdit = (stageId: string, item: BudgetLineItem, field: EditableField) => {
+    let initial = "";
+    if (field === "description") initial = item.description;
+    else if (field === "unit") initial = item.unit;
+    else if (field === "quantity") initial = item.quantity;
+    else if (field === "manualUnitPrice") initial = item.manualUnitPrice ?? item.baseUnitPrice ?? "";
+    setEditingCell({ stageId, itemId: item.id, field, value: initial });
+  };
+
+  const commitInlineEdit = (moveDir?: "down" | "up" | "next" | "prev") => {
+    if (!editingCell) return;
+    const { stageId, itemId, field, value } = editingCell;
+    const trimmed = value.trim();
+
+    if (field === "description" && trimmed) {
+      updateItemField(stageId, itemId, { description: trimmed });
+    } else if (field === "unit" && trimmed) {
+      updateItemField(stageId, itemId, { unit: trimmed.toUpperCase() });
+    } else if (field === "quantity") {
+      const dec = tryDecimal(trimmed);
+      if (dec !== null && dec.gte(0)) {
+        updateItemField(stageId, itemId, { quantity: dec.toFixed(Math.min(rounding.quantityDecimals, 4)) });
+      }
+    } else if (field === "manualUnitPrice") {
+      if (trimmed === "") {
+        updateItemField(stageId, itemId, { manualUnitPrice: null });
+      } else {
+        const dec = tryDecimal(trimmed);
+        if (dec !== null && dec.gte(0)) {
+          updateItemField(stageId, itemId, { manualUnitPrice: dec.toFixed(rounding.unitPriceDecimals) });
+        }
+      }
+    }
+
+    if (!moveDir) {
+      setEditingCell(null);
+      return;
+    }
+
+    const rowIdx = itemRowsOnly.findIndex((r) => r.computed.item.id === itemId);
+    const fieldIdx = EDITABLE_FIELDS.indexOf(field);
+
+    if (moveDir === "down" || moveDir === "up") {
+      const nextRowIdx = moveDir === "down" ? rowIdx + 1 : rowIdx - 1;
+      if (nextRowIdx >= 0 && nextRowIdx < itemRowsOnly.length) {
+        const targetRow = itemRowsOnly[nextRowIdx];
+        startEdit(targetRow.stage.id, targetRow.computed.item, field);
+        return;
+      }
+    } else if (moveDir === "next" || moveDir === "prev") {
+      let nextFieldIdx = moveDir === "next" ? fieldIdx + 1 : fieldIdx - 1;
+      let nextRowIdx = rowIdx;
+      if (nextFieldIdx >= EDITABLE_FIELDS.length) {
+        nextFieldIdx = 0;
+        nextRowIdx += 1;
+      } else if (nextFieldIdx < 0) {
+        nextFieldIdx = EDITABLE_FIELDS.length - 1;
+        nextRowIdx -= 1;
+      }
+      if (nextRowIdx >= 0 && nextRowIdx < itemRowsOnly.length) {
+        const targetRow = itemRowsOnly[nextRowIdx];
+        startEdit(targetRow.stage.id, targetRow.computed.item, EDITABLE_FIELDS[nextFieldIdx]);
+        return;
+      }
+    }
+    setEditingCell(null);
+  };
+
+  const handleEditKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setEditingCell(null);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      commitInlineEdit("down");
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      commitInlineEdit(e.shiftKey ? "prev" : "next");
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      commitInlineEdit("down");
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      commitInlineEdit("up");
+    }
+  };
+
+  // Multi-select & batch actions
+  const toggleSelect = (itemId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
     });
   };
 
-  const renderStageRows = (node: ComputedStage): React.ReactNode => (
-    <React.Fragment key={node.stage.id}>
-      <tr className={node.depth === 0 ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-900"}>
-        <td className="px-3 py-2 font-mono text-xs font-bold">{node.codePath}</td>
-        <td colSpan={3} className="px-3 py-2 font-bold text-sm">
-          <div style={{ paddingLeft: `${node.depth * 14}px` }}>{node.stage.name}</div>
-        </td>
-        <td colSpan={3} className="px-3 py-2 text-right">
-          <div className="inline-flex items-center gap-1">
-            <button
-              onClick={() => openPicker(node.stage.id)}
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold ${
-                node.depth === 0
-                  ? "bg-brand-500 text-white hover:bg-brand-400"
-                  : "bg-brand-600 text-white hover:bg-brand-700"
-              }`}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Inserir Item
-            </button>
-            <button
-              onClick={() => moveStage(node.stage.id, -1)}
-              title="Mover etapa para cima"
-              className="rounded p-1 opacity-75 hover:opacity-100"
-            >
-              <ArrowUp className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => moveStage(node.stage.id, 1)}
-              title="Mover etapa para baixo"
-              className="rounded p-1 opacity-75 hover:opacity-100"
-            >
-              <ArrowDown className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => removeStage(node.stage.id)}
-              title="Remover etapa"
-              className="rounded p-1 text-rose-400 hover:text-rose-200"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </td>
-        <td className="px-3 py-2 text-right font-bold tabular-nums text-xs">
-          {formatBRL(node.subtotalWithoutBdi)}
-        </td>
-        <td className="px-3 py-2 text-right font-bold tabular-nums text-xs">
-          {formatBRL(node.subtotalWithBdi)}
-        </td>
-        <td className="px-3 py-2 text-right font-semibold tabular-nums text-xs">
-          {formatNumber(node.weightPercent, 2)}%
-        </td>
-        <td />
-      </tr>
+  const toggleSelectAllVisible = () => {
+    if (selectedIds.size === itemRowsOnly.length && itemRowsOnly.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(itemRowsOnly.map((r) => r.computed.item.id)));
+    }
+  };
 
-      {node.items.map((ci) => (
-        <tr key={ci.item.id} className="border-b border-slate-100 hover:bg-slate-50/80">
-          <td className="px-3 py-2 font-mono text-xs text-slate-500">{ci.itemCodePath}</td>
-          <td className="px-3 py-2 text-xs">
-            <div className="font-mono font-semibold text-slate-800">{ci.item.code}</div>
-            <div className="text-[10px] text-slate-500">
-              {ci.item.source_key.toUpperCase()} • {ci.item.region} •{" "}
-              {ci.item.regime === "DESONERADA" ? "Deson." : "S/ Des."}
-            </div>
-          </td>
-          <td className="px-3 py-2 text-xs text-slate-800 max-w-md">
-            <div className="line-clamp-2 font-medium">{ci.item.description}</div>
-          </td>
-          <td className="px-2 py-2 text-center text-xs font-medium text-slate-600">
-            {ci.item.unit}
-          </td>
-          <td className="px-2 py-2 text-right">
-            <input
-              type="text"
-              value={ci.item.quantity}
-              onChange={(e) =>
-                updateItemField(node.stage.id, ci.item.id, { quantity: e.target.value })
-              }
-              className="w-20 rounded border border-slate-300 px-1.5 py-1 text-right text-xs tabular-nums focus:border-brand-500 focus:outline-none"
-            />
-          </td>
-          <td className="px-2 py-2 text-right">
-            <div className="flex flex-col items-end gap-1">
-              <PriceDisplay
-                price={ci.effectiveUnitPrice?.toFixed(2) ?? null}
-                priceStatus={ci.effectivePriceStatus}
-                isManual={ci.isManualPrice}
-                compact
-              />
-              <input
-                type="text"
-                placeholder="Manual R$"
-                value={ci.item.manualUnitPrice ?? ""}
-                onChange={(e) =>
-                  updateItemField(node.stage.id, ci.item.id, {
-                    manualUnitPrice: e.target.value.trim() === "" ? null : e.target.value,
-                  })
-                }
-                className="w-24 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-right text-[11px] tabular-nums focus:border-brand-500 focus:bg-white focus:outline-none"
-              />
-            </div>
-          </td>
-          <td className="px-2 py-2 text-center">
-            <button
-              onClick={() =>
-                updateItemField(node.stage.id, ci.item.id, {
-                  useDifferentiatedBdi: !ci.item.useDifferentiatedBdi,
-                })
-              }
-              title="Alternar entre BDI Padrão e BDI Diferenciado"
-              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                ci.item.useDifferentiatedBdi
-                  ? "bg-purple-100 text-purple-800 border border-purple-200"
-                  : "bg-slate-100 text-slate-700 border border-slate-200"
-              }`}
-            >
-              {ci.item.useDifferentiatedBdi ? `Dif. ${activeBudget.bdiDiferenciado}%` : `Pad. ${activeBudget.bdiPadrao}%`}
-            </button>
-          </td>
-          <td className="px-3 py-2 text-right text-xs tabular-nums text-slate-700">
-            {formatBRL(ci.totalWithoutBdi)}
-          </td>
-          <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-900">
-            {formatBRL(ci.totalWithBdi)}
-          </td>
-          <td className="px-3 py-2 text-right text-xs tabular-nums text-slate-500">
-            {formatNumber(ci.weightPercent, 2)}%
-          </td>
-          <td className="px-2 py-2 text-right">
-            <div className="inline-flex items-center gap-0.5">
-              <button
-                onClick={() => moveItem(node.stage.id, ci.item.id, -1)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => moveItem(node.stage.id, ci.item.id, 1)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => removeItem(node.stage.id, ci.item.id)}
-                className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </td>
-        </tr>
-      ))}
+  const handleBatchBdi = (useDiff: boolean) => {
+    const nextStages = activeBudget.stages.map((st) => ({
+      ...st,
+      items: st.items.map((it) =>
+        selectedIds.has(it.id) ? { ...it, useDifferentiatedBdi: useDiff } : it
+      ),
+    }));
+    commitStages(nextStages);
+    showToast(
+      `BDI ${useDiff ? "Diferenciado" : "Padrão"} aplicado a ${selectedIds.size} item(ns).`
+    );
+  };
 
-      {node.children.map((child) => renderStageRows(child))}
-    </React.Fragment>
+  const handleBatchDelete = () => {
+    if (!window.confirm(`Excluir ${selectedIds.size} item(ns) selecionado(s)?`)) return;
+    const nextStages = activeBudget.stages.map((st) => ({
+      ...st,
+      items: st.items.filter((it) => !selectedIds.has(it.id)),
+    }));
+    commitStages(nextStages);
+    setSelectedIds(new Set());
+    showToast("Itens excluídos (Ctrl+Z para desfazer).");
+  };
+
+  const handleBatchMove = () => {
+    if (!batchMoveStageId) return;
+    const moving: BudgetLineItem[] = [];
+    const stripped = activeBudget.stages.map((st) => {
+      const keep: BudgetLineItem[] = [];
+      for (const it of st.items) {
+        if (selectedIds.has(it.id)) moving.push(it);
+        else keep.push(it);
+      }
+      return { ...st, items: keep };
+    });
+    const nextStages = stripped.map((st) =>
+      st.id === batchMoveStageId ? { ...st, items: [...st.items, ...moving] } : st
+    );
+    commitStages(nextStages);
+    setSelectedIds(new Set());
+    setBatchMoveStageId("");
+    showToast(`${moving.length} item(ns) movido(s).`);
+  };
+
+  const handleCopySelectedTsv = () => {
+    const rowsToCopy = itemRowsOnly.filter((r) =>
+      selectedIds.size > 0 ? selectedIds.has(r.computed.item.id) : true
+    );
+    const header = "Item	Fonte	Código	Descrição	Unid.	Qtd.	Unit. s/ BDI	Unit. c/ BDI	Total c/ BDI";
+    const lines = rowsToCopy.map((r) => {
+      const c = r.computed;
+      return [
+        c.itemCodePath,
+        c.item.source_key.toUpperCase(),
+        c.item.code,
+        c.item.description,
+        c.item.unit,
+        c.item.quantity,
+        c.effectiveUnitPrice ? c.effectiveUnitPrice.toFixed(rounding.unitPriceDecimals) : "",
+        c.unitPriceWithBdi ? c.unitPriceWithBdi.toFixed(rounding.unitPriceDecimals) : "",
+        c.totalWithBdi.toFixed(rounding.totalDecimals),
+      ].join("	");
+    });
+    navigator.clipboard?.writeText([header, ...lines].join("\n"));
+    showToast(`${rowsToCopy.length} linha(s) copiadas em formato Excel (TSV).`);
+  };
+
+  const handlePasteTsv = () => {
+    const targetStageId = pasteStageId || activeBudget.stages[0]?.id;
+    if (!targetStageId || !pasteText.trim()) return;
+    const rawLines = pasteText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+
+    const newItems: BudgetLineItem[] = [];
+    rawLines.forEach((line, idx) => {
+      const cols = line.split("	").map((c) => c.trim());
+      if (cols.length === 0) return;
+      // Support: [description, unit, qty, price] OR [code, description, unit, qty, price]
+      let code = `COL-${Date.now().toString().slice(-4)}-${idx + 1}`;
+      let description = cols[0];
+      let unit = "UN";
+      let quantity = "1.00";
+      let price: string | null = null;
+
+      if (cols.length >= 5) {
+        code = cols[0] || code;
+        description = cols[1] || description;
+        unit = (cols[2] || "UN").toUpperCase();
+        quantity = tryDecimal(cols[3])?.toFixed(2) ?? "1.00";
+        price = tryDecimal(cols[4])?.toFixed(2) ?? null;
+      } else if (cols.length >= 2) {
+        unit = (cols[1] || "UN").toUpperCase();
+        if (cols[2]) quantity = tryDecimal(cols[2])?.toFixed(2) ?? "1.00";
+        if (cols[3]) price = tryDecimal(cols[3])?.toFixed(2) ?? null;
+      }
+
+      newItems.push({
+        id: `it-paste-${Date.now()}-${idx}`,
+        code,
+        kind: "COMPOSICAO",
+        description,
+        unit,
+        quantity,
+        source_key: "base_propria",
+        reference_key: "PROPRIA|BR|ALL",
+        region: activeBudget.defaultRegion,
+        regime: activeBudget.defaultRegime,
+        baseUnitPrice: price,
+        priceStatus: price !== null ? (d(price).isZero() ? "PUBLISHED_ZERO" : "AVAILABLE") : "MISSING",
+        manualUnitPrice: price,
+        useDifferentiatedBdi: false,
+        category: "SERVICO",
+      });
+    });
+
+    if (newItems.length > 0) {
+      const nextStages = activeBudget.stages.map((st) =>
+        st.id === targetStageId ? { ...st, items: [...st.items, ...newItems] } : st
+      );
+      commitStages(nextStages);
+      showToast(`${newItems.length} item(ns) colados na planilha.`);
+    }
+    setPasteText("");
+    setShowPasteModal(false);
+  };
+
+  // Catalog search results (paginated for huge catalogs)
+  const selectedSearchBase = useMemo(
+    () => bases.find((b) => b.source_key === searchBaseKey) ?? bases[0],
+    [bases, searchBaseKey]
   );
 
+  const openCatalogModal = (mode: "insert" | "swap", stageId: string, swapItemId?: string) => {
+    setSearchBaseKey(activeBudget.defaultSourceKey);
+    const b = bases.find((x) => x.source_key === activeBudget.defaultSourceKey) ?? bases[0];
+    setSearchRefKey(
+      b?.references.some((r) => r.reference_key === activeBudget.defaultReferenceKey)
+        ? activeBudget.defaultReferenceKey
+        : b?.references[0]?.reference_key ?? ""
+    );
+    setSearchRegion(
+      b?.regions.includes(activeBudget.defaultRegion)
+        ? activeBudget.defaultRegion
+        : b?.regions[0] ?? "CE"
+    );
+    setSearchRegime(activeBudget.defaultRegime);
+    setSearchQuery("");
+    setCatalogPage(1);
+    setCatalogModal({ mode, stageId, swapItemId });
+  };
+
+  const catalogAllMatches = useMemo(() => {
+    if (!catalogModal || !selectedSearchBase) return [];
+    const q = normSearch(searchQuery);
+
+    if (searchKind === "COMPOSICAO") {
+      const priceMap = new Map<string, { price: string | null; status: PriceStatus }>();
+      for (const cp of selectedSearchBase.composition_prices) {
+        if (
+          cp.reference_key === searchRefKey &&
+          cp.region === searchRegion &&
+          cp.regime === searchRegime
+        ) {
+          priceMap.set(cp.code, {
+            price: cp.base_unit_cost,
+            status: normalizePriceStatus(cp.price_status, cp.base_unit_cost),
+          });
+        }
+      }
+      return selectedSearchBase.compositions
+        .filter((c) => {
+          if (c.reference_key !== searchRefKey) return false;
+          if (!q) return true;
+          return normSearch(c.code).includes(q) || c.description_norm.includes(q);
+        })
+        .map((c) => {
+          const p = priceMap.get(c.code);
+          return {
+            code: c.code,
+            description: c.description,
+            unit: c.unit,
+            category: c.category ?? "SERVICO",
+            price: p?.price ?? null,
+            status: p?.status ?? ("MISSING" as PriceStatus),
+          };
+        });
+    } else {
+      const priceMap = new Map<string, { price: string | null; status: PriceStatus }>();
+      for (const ip of selectedSearchBase.item_prices) {
+        if (
+          ip.reference_key === searchRefKey &&
+          ip.region === searchRegion &&
+          ip.regime === searchRegime
+        ) {
+          priceMap.set(ip.code, {
+            price: ip.unit_price,
+            status: normalizePriceStatus(ip.price_status, ip.unit_price),
+          });
+        }
+      }
+      return selectedSearchBase.items
+        .filter((it) => {
+          if (it.reference_key !== searchRefKey) return false;
+          if (!q) return true;
+          return normSearch(it.code).includes(q) || it.description_norm.includes(q);
+        })
+        .map((it) => {
+          const p = priceMap.get(it.code);
+          return {
+            code: it.code,
+            description: it.description,
+            unit: it.unit,
+            category: String(it.category ?? "MATERIAL"),
+            price: p?.price ?? null,
+            status: p?.status ?? ("MISSING" as PriceStatus),
+          };
+        });
+    }
+  }, [catalogModal, selectedSearchBase, searchKind, searchRefKey, searchRegion, searchRegime, searchQuery]);
+
+  const totalCatalogPages = Math.max(1, Math.ceil(catalogAllMatches.length / CATALOG_PAGE_SIZE));
+  const catalogPageItems = useMemo(() => {
+    const start = (catalogPage - 1) * CATALOG_PAGE_SIZE;
+    return catalogAllMatches.slice(start, start + CATALOG_PAGE_SIZE);
+  }, [catalogAllMatches, catalogPage]);
+
+  const handleSelectCatalogEntry = (entry: (typeof catalogAllMatches)[number]) => {
+    if (!catalogModal || !selectedSearchBase) return;
+
+    if (catalogModal.mode === "swap" && catalogModal.swapItemId) {
+      const nextStages = activeBudget.stages.map((st) =>
+        st.id === catalogModal.stageId
+          ? {
+              ...st,
+              items: st.items.map((it) =>
+                it.id === catalogModal.swapItemId
+                  ? swapItemSource(it, {
+                      source_key: selectedSearchBase.source_key,
+                      reference_key: searchRefKey,
+                      region: searchRegion,
+                      regime: searchRegime,
+                      kind: searchKind,
+                      code: entry.code,
+                      description: entry.description,
+                      unit: entry.unit,
+                      baseUnitPrice: entry.price,
+                      priceStatus: entry.status,
+                      category: entry.category,
+                    })
+                  : it
+              ),
+            }
+          : st
+      );
+      commitStages(nextStages);
+      setCatalogModal(null);
+      showToast(`Item substituído por ${selectedSearchBase.source_key.toUpperCase()} ${entry.code}.`);
+      return;
+    }
+
+    const newItem: BudgetLineItem = {
+      id: `it-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      code: entry.code,
+      kind: searchKind,
+      description: entry.description,
+      unit: entry.unit,
+      quantity: "1.00",
+      source_key: selectedSearchBase.source_key,
+      reference_key: searchRefKey,
+      region: searchRegion,
+      regime: searchRegime,
+      baseUnitPrice: entry.price,
+      priceStatus: entry.status,
+      manualUnitPrice: null,
+      useDifferentiatedBdi: false,
+      category: entry.category,
+    };
+
+    const nextStages = activeBudget.stages.map((st) =>
+      st.id === catalogModal.stageId ? { ...st, items: [...st.items, newItem] } : st
+    );
+    commitStages(nextStages);
+    showToast(`Item ${entry.code} inserido.`);
+  };
+
+  const handleSaveMemory = (
+    stageId: string,
+    itemId: string,
+    updated: { memoryLines: MemoryLine[]; memorialDescritivo: string; quantity?: string }
+  ) => {
+    const patch: Partial<BudgetLineItem> = {
+      memoryLines: updated.memoryLines,
+      memorialDescritivo: updated.memorialDescritivo,
+    };
+    if (updated.quantity !== undefined) {
+      patch.quantity = updated.quantity;
+    }
+    updateItemField(stageId, itemId, patch);
+    showToast("Memória de cálculo e memorial descritivo salvos.");
+  };
+
+  const handleBudgetReplace = (next: Budget) => {
+    setHistory((prev) => pushHistory(prev, next.stages));
+    updateBudget(next);
+  };
+
+  const activeDiscountsCount = Object.values(activeBudget.groupDiscounts ?? {}).filter((v) => {
+    const dec = tryDecimal(v);
+    return dec !== null && dec.gt(0);
+  }).length;
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-4">
+      {/* Toast */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      {/* Top Engineering Header & KPI Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Planilha Orçamentária (EAP / WBS)
-          </h1>
-          <p className="text-sm text-slate-500">
-            {activeBudget.name} • {summary.itemCount} itens • Cálculos exatos com Decimal.js
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-bold text-slate-900">Planilha Orçamentária (EAP)</h1>
+            <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+              {activeBudget.defaultSourceKey.toUpperCase()} • {activeBudget.defaultReferenceKey.split("|")[0]} • {activeBudget.defaultRegion}
+            </span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+              {activeBudget.defaultRegime === "DESONERADA" ? "Desonerada" : "Não Desonerada"}
+            </span>
+            {activeDiscountsCount > 0 && (
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                {activeDiscountsCount} desconto(s) por grupo ativo(s)
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Clique para editar inline • Enter/Tab/Setas navegam na grade • Ctrl+Z / Ctrl+Y desfazem/refazem
           </p>
         </div>
-        <button
-          onClick={() => exportBudgetToExcel(activeBudget, bases, company)}
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
-        >
-          <Download className="h-4 w-4" />
-          Exportar Excel (.xlsx)
-        </button>
+
+        <div className="flex flex-wrap items-center gap-3 text-right">
+          <div className="rounded-xl bg-slate-50 px-3 py-1.5">
+            <div className="text-[10px] font-semibold uppercase text-slate-500">Custo Direto (s/ BDI)</div>
+            <div className="font-mono text-sm font-bold text-slate-800">
+              {formatBRL(summary.totalWithoutBdi)}
+            </div>
+          </div>
+          <div className="rounded-xl bg-slate-50 px-3 py-1.5">
+            <div className="text-[10px] font-semibold uppercase text-slate-500">BDI ({activeBudget.bdiPadrao}%)</div>
+            <div className="font-mono text-sm font-bold text-slate-800">
+              {formatBRL(summary.totalBdi)}
+            </div>
+          </div>
+          <div className="rounded-xl bg-blue-600 px-3.5 py-1.5 text-white">
+            <div className="text-[10px] font-semibold uppercase text-blue-100">Preço Global (c/ BDI)</div>
+            <div className="font-mono text-base font-bold">
+              {formatBRL(summary.totalWithBdi)}
+            </div>
+          </div>
+        </div>
       </div>
 
-      {/* Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Total sem BDI</div>
-          <div className="mt-1 text-lg font-bold tabular-nums text-slate-900">
-            {formatBRL(summary.totalWithoutBdi)}
-          </div>
+      {/* Professional Engineering Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Undo / Redo */}
+          <button
+            onClick={handleUndo}
+            disabled={history.past.length === 0}
+            title="Desfazer (Ctrl+Z)"
+            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Desfazer</span>
+            {history.past.length > 0 && (
+              <span className="rounded bg-slate-100 px-1 text-[10px]">{history.past.length}</span>
+            )}
+          </button>
+          <button
+            onClick={handleRedo}
+            disabled={history.future.length === 0}
+            title="Refazer (Ctrl+Y)"
+            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Refazer</span>
+          </button>
+
+          <div className="mx-1 h-5 w-px bg-slate-200" />
+
+          <button
+            onClick={() => setShowStageModal(true)}
+            className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            Nova Etapa
+          </button>
+
+          <button
+            onClick={() => setShowSwapBaseModal(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Trocar Data-Base
+          </button>
+
+          <button
+            onClick={() => setShowRevisionsModal(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <History className="h-3.5 w-3.5" />
+            Revisões ({activeBudget.revisions?.length ?? 0})
+          </button>
+
+          <button
+            onClick={() => setShowRoundingModal(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            title="Arredondamento, Casas Decimais e Descontos por Grupo"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Arredondamento & Descontos</span>
+          </button>
+
+          <button
+            onClick={handleCopySelectedTsv}
+            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Copiar linhas em formato TSV para Excel"
+          >
+            <ClipboardCopy className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Copiar TSV</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setPasteStageId(activeBudget.stages[0]?.id ?? "");
+              setShowPasteModal(true);
+            }}
+            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Colar bloco de itens do Excel (TSV)"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Colar Bloco</span>
+          </button>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Total BDI</div>
-          <div className="mt-1 text-lg font-bold tabular-nums text-brand-700">
-            {formatBRL(summary.totalBdi)}
+
+        {/* Search & Filter */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={quickFilter}
+              onChange={(e) => setQuickFilter(e.target.value)}
+              placeholder="Filtrar código ou descrição..."
+              className="w-48 rounded-lg border border-slate-200 py-1.5 pl-8 pr-3 text-xs focus:border-blue-500 focus:outline-none"
+            />
           </div>
-        </div>
-        <div className="rounded-xl border border-brand-200 bg-brand-50 p-3.5">
-          <div className="text-[11px] font-semibold text-brand-800">Total com BDI</div>
-          <div className="mt-1 text-lg font-bold tabular-nums text-brand-900">
-            {formatBRL(summary.totalWithBdi)}
+          <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+            <button
+              onClick={() => setStatusFilter("ALL")}
+              className={`rounded-md px-2 py-1 ${
+                statusFilter === "ALL" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              Todos
+            </button>
+            <button
+              onClick={() => setStatusFilter("MISSING")}
+              className={`rounded-md px-2 py-1 ${
+                statusFilter === "MISSING" ? "bg-white text-amber-800 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              Sem Preço ({summary.missingPriceCount})
+            </button>
+            <button
+              onClick={() => setStatusFilter("MEMORY")}
+              className={`rounded-md px-2 py-1 ${
+                statusFilter === "MEMORY" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              c/ Memória
+            </button>
           </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Custo / m² (c/ BDI)</div>
-          <div className="mt-1 text-lg font-bold tabular-nums text-emerald-700">
-            {formatBRL(summary.costPerM2WithBdi)}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Itens s/ preço na base</div>
-          <div
-            className={`mt-1 text-lg font-bold tabular-nums ${
-              summary.missingPriceCount > 0 ? "text-rose-600" : "text-slate-800"
+          <button
+            onClick={toggleAllStages}
+            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            title="Expandir ou recolher todas as etapas"
+          >
+            <Layers className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => setDenseMode((v) => !v)}
+            className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold ${
+              denseMode
+                ? "border-blue-200 bg-blue-50 text-blue-700"
+                : "border-slate-200 bg-white text-slate-600"
             }`}
+            title="Alternar densidade da grade"
           >
-            {summary.missingPriceCount}
+            {denseMode ? "Denso" : "Conforto"}
+          </button>
+        </div>
+      </div>
+
+      {/* Batch Action Bar when items are selected */}
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs">
+          <div className="flex items-center gap-2 font-semibold text-blue-900">
+            <CheckSquare className="h-4 w-4 text-blue-600" />
+            <span>{selectedIds.size} item(ns) selecionado(s)</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => handleBatchBdi(false)}
+              className="rounded-lg bg-white px-2.5 py-1 font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              BDI Padrão ({activeBudget.bdiPadrao}%)
+            </button>
+            <button
+              onClick={() => handleBatchBdi(true)}
+              className="rounded-lg bg-white px-2.5 py-1 font-semibold text-indigo-700 shadow-sm hover:bg-indigo-50"
+            >
+              BDI Diferenciado ({activeBudget.bdiDiferenciado}%)
+            </button>
+            <div className="flex items-center gap-1">
+              <select
+                value={batchMoveStageId}
+                onChange={(e) => setBatchMoveStageId(e.target.value)}
+                className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs"
+              >
+                <option value="">Mover para etapa...</option>
+                {activeBudget.stages.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              {batchMoveStageId && (
+                <button
+                  onClick={handleBatchMove}
+                  className="rounded-lg bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-700"
+                >
+                  Mover
+                </button>
+              )}
+            </div>
+            <button
+              onClick={handleBatchDelete}
+              className="flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-700"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Excluir
+            </button>
+            <button
+              onClick={() => setSelectedIds(new Set())}
+              className="rounded-lg px-2 py-1 text-slate-600 hover:bg-blue-100"
+            >
+              Limpar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Spreadsheet Table (Virtualized automatically above 100 rows) */}
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div
+          ref={scrollContainerRef}
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+          className="max-h-[68vh] overflow-auto"
+        >
+          <table className="w-full min-w-[1120px] border-collapse text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-slate-900 text-[11px] font-semibold uppercase tracking-wide text-slate-100">
+              <tr>
+                <th className="w-8 px-2 py-2.5 text-center">
+                  <input
+                    type="checkbox"
+                    checked={itemRowsOnly.length > 0 && selectedIds.size === itemRowsOnly.length}
+                    onChange={toggleSelectAllVisible}
+                    className="rounded border-slate-500"
+                  />
+                </th>
+                <th className="w-16 px-2 py-2.5">Item</th>
+                <th className="w-24 px-2 py-2.5">Fonte / Ref</th>
+                <th className="w-24 px-2 py-2.5">Código</th>
+                <th className="px-2 py-2.5">Descrição do Serviço / Insumo</th>
+                <th className="w-14 px-2 py-2.5 text-center">Un.</th>
+                <th className="w-28 px-2 py-2.5 text-right">Quant.</th>
+                <th className="w-32 px-2 py-2.5 text-right">Unit. s/ BDI</th>
+                <th className="w-16 px-2 py-2.5 text-center">BDI</th>
+                <th className="w-28 px-2 py-2.5 text-right">Unit. c/ BDI</th>
+                <th className="w-32 px-2 py-2.5 text-right">Total c/ BDI</th>
+                <th className="w-14 px-2 py-2.5 text-right">Peso</th>
+                <th className="w-28 px-2 py-2.5 text-center">Ações</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {topSpacerHeight > 0 && (
+                <tr style={{ height: topSpacerHeight }}>
+                  <td colSpan={13} />
+                </tr>
+              )}
+
+              {visibleRows.length === 0 ? (
+                <tr>
+                  <td colSpan={13} className="px-6 py-10 text-center text-slate-500">
+                    <Filter className="mx-auto mb-2 h-6 w-6 text-slate-300" />
+                    Nenhum item encontrado com os filtros atuais.
+                  </td>
+                </tr>
+              ) : (
+                visibleRows.map((row) => {
+                  if (row.type === "stage") {
+                    const st = row.computed;
+                    const isCollapsed = collapsedStages.has(st.stage.id);
+                    return (
+                      <tr
+                        key={`stage-${st.stage.id}`}
+                        className={
+                          st.depth === 0
+                            ? "bg-slate-100/95 font-bold text-slate-900"
+                            : "bg-slate-50 font-semibold text-slate-800"
+                        }
+                      >
+                        <td className="px-2 py-2 text-center">
+                          <button
+                            onClick={() => toggleStageCollapse(st.stage.id)}
+                            className="rounded p-0.5 text-slate-600 hover:bg-slate-200"
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="h-4 w-4" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4" />
+                            )}
+                          </button>
+                        </td>
+                        <td className="px-2 py-2 font-mono">{st.codePath}</td>
+                        <td colSpan={8} className="px-2 py-2">
+                          <div className="flex items-center gap-2">
+                            <span style={{ paddingLeft: `${st.depth * 14}px` }}>
+                              {st.stage.name}
+                            </span>
+                            <span className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                              {st.items.length} item(ns)
+                            </span>
+                            {st.missingPriceCount > 0 && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                {st.missingPriceCount} sem preço
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono font-bold text-slate-900">
+                          {formatBRL(st.subtotalWithBdi)}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono text-[11px] text-slate-600">
+                          {formatPercent(st.weightPercent)}
+                        </td>
+                        <td className="px-2 py-2 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => openCatalogModal("insert", st.stage.id)}
+                              className="flex items-center gap-0.5 rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
+                              title="Inserir item nesta etapa"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Item
+                            </button>
+                            <button
+                              onClick={() => handleDeleteStage(st.stage.id, st.stage.name)}
+                              className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              title="Excluir etapa"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  // Item Row
+                  const ci = row.computed;
+                  const it = ci.item;
+                  const isSelected = selectedIds.has(it.id);
+                  const padY = denseMode ? "py-1.5" : "py-2.5";
+                  const isEditing = (field: EditableField) =>
+                    editingCell?.itemId === it.id && editingCell.field === field;
+
+                  const memCount = it.memoryLines?.length ?? 0;
+                  const hasMemorial = Boolean(it.memorialDescritivo?.trim());
+
+                  return (
+                    <tr
+                      key={`item-${it.id}`}
+                      className={`transition-colors ${
+                        isSelected
+                          ? "bg-blue-50/70"
+                          : ci.effectiveUnitPrice === null
+                          ? "bg-amber-50/35 hover:bg-amber-50/60"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <td className={`px-2 ${padY} text-center`}>
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelect(it.id)}
+                          className="rounded border-slate-300 text-blue-600"
+                        />
+                      </td>
+                      <td className={`px-2 ${padY} font-mono text-[11px] text-slate-500`}>
+                        {ci.itemCodePath}
+                      </td>
+                      <td className={`px-2 ${padY}`}>
+                        <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-700">
+                          {it.source_key}
+                        </span>
+                        <div className="text-[10px] text-slate-400">
+                          {it.reference_key.split("|")[0]} • {it.region}
+                        </div>
+                      </td>
+                      <td className={`px-2 ${padY} font-mono font-semibold text-slate-800`}>
+                        {it.code}
+                      </td>
+
+                      {/* Editable Description */}
+                      <td
+                        className={`max-w-md px-2 ${padY} cursor-text`}
+                        onClick={() => !isEditing("description") && startEdit(row.stage.id, it, "description")}
+                      >
+                        {isEditing("description") ? (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={editingCell!.value}
+                            onChange={(e) =>
+                              setEditingCell((c) => (c ? { ...c, value: e.target.value } : null))
+                            }
+                            onBlur={() => commitInlineEdit()}
+                            onKeyDown={handleEditKeyDown}
+                            className="w-full rounded border border-blue-500 bg-white px-2 py-0.5 text-xs focus:outline-none"
+                          />
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <span className="line-clamp-2 text-slate-800" title={it.description}>
+                              {it.description}
+                            </span>
+                            {memCount > 0 && (
+                              <span
+                                title={`${memCount} linha(s) na Memória de Cálculo`}
+                                className="shrink-0 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700"
+                              >
+                                MC:{memCount}
+                              </span>
+                            )}
+                            {hasMemorial && (
+                              <span
+                                title="Possui Memorial Descritivo"
+                                className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-bold text-emerald-700"
+                              >
+                                MD
+                              </span>
+                            )}
+                            {ci.discountPercent.gt(0) && (
+                              <span
+                                title={`Desconto aplicado: ${ci.discountPercent.toFixed(2)}%`}
+                                className="shrink-0 rounded bg-teal-100 px-1 py-0.5 text-[10px] font-bold text-teal-800"
+                              >
+                                -{ci.discountPercent.toFixed(1)}%
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Editable Unit */}
+                      <td
+                        className={`px-2 ${padY} cursor-text text-center font-mono text-slate-600`}
+                        onClick={() => !isEditing("unit") && startEdit(row.stage.id, it, "unit")}
+                      >
+                        {isEditing("unit") ? (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={editingCell!.value}
+                            onChange={(e) =>
+                              setEditingCell((c) => (c ? { ...c, value: e.target.value } : null))
+                            }
+                            onBlur={() => commitInlineEdit()}
+                            onKeyDown={handleEditKeyDown}
+                            className="w-14 rounded border border-blue-500 bg-white px-1 py-0.5 text-center font-mono text-xs focus:outline-none"
+                          />
+                        ) : (
+                          it.unit
+                        )}
+                      </td>
+
+                      {/* Editable Quantity */}
+                      <td
+                        className={`px-2 ${padY} cursor-text text-right font-mono font-semibold text-slate-900`}
+                        onClick={() => !isEditing("quantity") && startEdit(row.stage.id, it, "quantity")}
+                      >
+                        {isEditing("quantity") ? (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={editingCell!.value}
+                            onChange={(e) =>
+                              setEditingCell((c) => (c ? { ...c, value: e.target.value } : null))
+                            }
+                            onBlur={() => commitInlineEdit()}
+                            onKeyDown={handleEditKeyDown}
+                            className="w-24 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right font-mono text-xs focus:outline-none"
+                          />
+                        ) : (
+                          formatNumber(it.quantity, Math.min(rounding.quantityDecimals, 2))
+                        )}
+                      </td>
+
+                      {/* Editable Unit Price */}
+                      <td
+                        className={`px-2 ${padY} cursor-text text-right font-mono`}
+                        onClick={() =>
+                          !isEditing("manualUnitPrice") &&
+                          startEdit(row.stage.id, it, "manualUnitPrice")
+                        }
+                        title="Clique para informar preço manual (deixe vazio para voltar ao preço da base)"
+                      >
+                        {isEditing("manualUnitPrice") ? (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={editingCell!.value}
+                            onChange={(e) =>
+                              setEditingCell((c) => (c ? { ...c, value: e.target.value } : null))
+                            }
+                            onBlur={() => commitInlineEdit()}
+                            onKeyDown={handleEditKeyDown}
+                            className="w-24 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right font-mono text-xs focus:outline-none"
+                          />
+                        ) : (
+                          <PriceDisplay
+                            price={ci.effectiveUnitPrice?.toFixed(rounding.unitPriceDecimals) ?? null}
+                            priceStatus={ci.effectivePriceStatus}
+                            isManual={ci.isManualPrice}
+                            compact
+                          />
+                        )}
+                      </td>
+
+                      {/* BDI Toggle */}
+                      <td className={`px-2 ${padY} text-center`}>
+                        <button
+                          onClick={() =>
+                            updateItemField(row.stage.id, it.id, {
+                              useDifferentiatedBdi: !it.useDifferentiatedBdi,
+                            })
+                          }
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            it.useDifferentiatedBdi
+                              ? "bg-indigo-100 text-indigo-800"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          }`}
+                          title="Alternar entre BDI Padrão e BDI Diferenciado"
+                        >
+                          {it.useDifferentiatedBdi ? "Dif." : "Pad."}
+                        </button>
+                      </td>
+
+                      <td className={`px-2 ${padY} text-right font-mono text-slate-700`}>
+                        {ci.unitPriceWithBdi !== null
+                          ? formatBRL(ci.unitPriceWithBdi)
+                          : "—"}
+                      </td>
+                      <td className={`px-2 ${padY} text-right font-mono font-bold text-slate-900`}>
+                        {formatBRL(ci.totalWithBdi)}
+                      </td>
+                      <td className={`px-2 ${padY} text-right font-mono text-[11px] text-slate-500`}>
+                        {formatPercent(ci.weightPercent)}
+                      </td>
+
+                      {/* Row Actions */}
+                      <td className={`px-2 ${padY} text-center`}>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            onClick={() =>
+                              setMemoryTarget({
+                                stageId: row.stage.id,
+                                item: it,
+                                itemCodePath: ci.itemCodePath,
+                              })
+                            }
+                            className={`rounded p-1 ${
+                              memCount > 0 || hasMemorial
+                                ? "bg-blue-50 text-blue-700 hover:bg-blue-100"
+                                : "text-slate-400 hover:bg-slate-100 hover:text-blue-600"
+                            }`}
+                            title="Memória de Cálculo e Memorial Descritivo"
+                          >
+                            {memCount > 0 ? (
+                              <Calculator className="h-3.5 w-3.5" />
+                            ) : hasMemorial ? (
+                              <FileText className="h-3.5 w-3.5" />
+                            ) : (
+                              <Calculator className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            onClick={() => openCatalogModal("swap", row.stage.id, it.id)}
+                            className="rounded p-1 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600"
+                            title="Trocar item/fonte no catálogo"
+                          >
+                            <ArrowRightLeft className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              const nextStages = activeBudget.stages.map((st) =>
+                                st.id === row.stage.id
+                                  ? { ...st, items: st.items.filter((x) => x.id !== it.id) }
+                                  : st
+                              );
+                              commitStages(nextStages);
+                            }}
+                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            title="Remover item"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+
+              {bottomSpacerHeight > 0 && (
+                <tr style={{ height: bottomSpacerHeight }}>
+                  <td colSpan={13} />
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Footer Info Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2 text-[11px] text-slate-500">
+          <div>
+            Exibindo <strong>{itemRowsOnly.length}</strong> item(ns) em{" "}
+            <strong>{activeBudget.stages.length}</strong> etapa(s)
+            {useVirtual && (
+              <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-800">
+                Virtualização ativa ({visibleRows.length} linhas no DOM)
+              </span>
+            )}
+          </div>
+          <div>
+            Arredondamento: <strong>{rounding.mode}</strong> ({rounding.unitPriceDecimals} casas unit. / {rounding.quantityDecimals} casas qtd.) • Custo/m²:{" "}
+            <strong className="font-mono text-slate-800">{formatBRL(summary.costPerM2WithBdi)}/m²</strong>
           </div>
         </div>
       </div>
 
-      {/* Add Stage / Substage Bar */}
-      <form
-        onSubmit={handleAddStage}
-        className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
-      >
-        <div className="flex-1 min-w-[200px]">
-          <label className="block text-xs font-semibold text-slate-700">Nova Etapa ou Subetapa</label>
-          <input
-            value={newStageName}
-            onChange={(e) => setNewStageName(e.target.value)}
-            placeholder="Ex: Esquadrias e Vidros"
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-        </div>
-        <div className="w-64">
-          <label className="block text-xs font-semibold text-slate-700">Etapa Pai (opcional)</label>
-          <select
-            value={newStageParentId}
-            onChange={(e) => setNewStageParentId(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          >
-            <option value="">Etapa Principal (Raiz)</option>
-            {summary.flatStages.map((st) => (
-              <option key={st.stage.id} value={st.stage.id}>
-                {st.codePath} — {st.stage.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <button
-          type="submit"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
-        >
-          <FolderPlus className="h-4 w-4" />
-          Adicionar Etapa
-        </button>
-      </form>
-
-      {/* Main EAP Table */}
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-        <table className="w-full border-collapse text-left">
-          <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-              <th className="px-3 py-3 w-16">Item</th>
-              <th className="px-3 py-3 w-36">Código / Base</th>
-              <th className="px-3 py-3">Descrição</th>
-              <th className="px-2 py-3 text-center w-14">Und</th>
-              <th className="px-2 py-3 text-right w-24">Qtd</th>
-              <th className="px-2 py-3 text-right w-32">Unit. s/ BDI</th>
-              <th className="px-2 py-3 text-center w-24">BDI</th>
-              <th className="px-3 py-3 text-right w-28">Total s/ BDI</th>
-              <th className="px-3 py-3 text-right w-28">Total c/ BDI</th>
-              <th className="px-3 py-3 text-right w-16">Peso</th>
-              <th className="px-2 py-3 w-20" />
-            </tr>
-          </thead>
-          <tbody>{summary.stagesTree.map((node) => renderStageRows(node))}</tbody>
-        </table>
-      </div>
-
-      {/* Picker Modal */}
-      {pickerStageId && (
+      {/* New Stage Modal */}
+      {showStageModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-xl">
+          <form
+            onSubmit={handleAddStage}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">Nova Etapa / Subetapa</h3>
+              <button
+                type="button"
+                onClick={() => setShowStageModal(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Nome da Etapa
+              </label>
+              <input
+                autoFocus
+                required
+                type="text"
+                value={newStageName}
+                onChange={(e) => setNewStageName(e.target.value)}
+                placeholder="Ex: Pintura Externa, Esquadrias, Paisagismo..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Etapa Pai (opcional)
+              </label>
+              <select
+                value={newStageParentId}
+                onChange={(e) => setNewStageParentId(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              >
+                <option value="">(Nível Principal — Etapa Raiz)</option>
+                {activeBudget.stages.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowStageModal(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                Criar Etapa
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Paginated Catalog Search / Cross-Source Swap Modal */}
+      {catalogModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
+          <div className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  Inserir Composição ou Insumo na Etapa
-                </h2>
+                <h3 className="text-base font-bold text-slate-900">
+                  {catalogModal.mode === "swap"
+                    ? "Trocar Insumo / Serviço entre Fontes"
+                    : "Inserir Item das Bases de Preços"}
+                </h3>
                 <p className="text-xs text-slate-500">
-                  Cada fonte é consultada isoladamente preservando source_key, reference_key, UF e regime.
+                  Busca paginada otimizada para catálogos extensos (SINAPI, SEINFRA, SICRO, Base Própria).
                 </p>
               </div>
               <button
-                onClick={() => setPickerStageId(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                onClick={() => setCatalogModal(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 border-b border-slate-100 bg-slate-50 px-6 py-3 sm:grid-cols-2 lg:grid-cols-5">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600">Tipo</label>
-                <select
-                  value={pickerKind}
-                  onChange={(e) => setPickerKind(e.target.value as ItemKind)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  <option value="COMPOSICAO">Composições (CPU)</option>
-                  <option value="INSUMO">Insumos</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600">Fonte (source_key)</label>
-                <select
-                  value={pickerSourceKey}
-                  onChange={(e) => {
-                    const b = bases.find((x) => x.source_key === e.target.value);
-                    setPickerSourceKey(e.target.value);
-                    setPickerRefKey(b?.references[0]?.reference_key ?? "");
-                    setPickerRegion(b?.regions[0] ?? "CE");
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  {bases.map((b) => (
-                    <option key={b.source_key} value={b.source_key}>{b.label}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600">Referência</label>
-                <select
-                  value={pickerRefKey}
-                  onChange={(e) => setPickerRefKey(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  {(selectedBase?.references ?? []).map((r) => (
-                    <option key={r.reference_key} value={r.reference_key}>
-                      {r.reference_code}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600">UF</label>
-                <select
-                  value={pickerRegion}
-                  onChange={(e) => setPickerRegion(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  {(selectedBase?.regions ?? ["CE"]).map((uf) => (
-                    <option key={uf} value={uf}>{uf}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600">Regime</label>
-                <select
-                  value={pickerRegime}
-                  onChange={(e) => setPickerRegime(e.target.value as RegimeType)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  <option value="SEM_DESONERACAO">Sem Desoneração</option>
-                  <option value="DESONERADA">Desonerada</option>
-                </select>
-              </div>
+            <div className="grid grid-cols-1 gap-2.5 border-b border-slate-200 bg-slate-50 px-6 py-3 md:grid-cols-12">
+              <select
+                value={searchBaseKey}
+                onChange={(e) => {
+                  const k = e.target.value;
+                  setSearchBaseKey(k);
+                  const b = bases.find((x) => x.source_key === k);
+                  if (b) {
+                    setSearchRefKey(b.references[0]?.reference_key ?? "");
+                    setSearchRegion(b.regions[0] ?? "CE");
+                  }
+                  setCatalogPage(1);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs md:col-span-3"
+              >
+                {bases.map((b) => (
+                  <option key={b.source_key} value={b.source_key}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={searchRefKey}
+                onChange={(e) => {
+                  setSearchRefKey(e.target.value);
+                  setCatalogPage(1);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs md:col-span-2"
+              >
+                {(selectedSearchBase?.references ?? []).map((r) => (
+                  <option key={r.reference_key} value={r.reference_key}>
+                    {r.reference_code}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={searchRegion}
+                onChange={(e) => setSearchRegion(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs md:col-span-1"
+              >
+                {(selectedSearchBase?.regions ?? ["CE"]).map((uf) => (
+                  <option key={uf} value={uf}>
+                    {uf}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={searchRegime}
+                onChange={(e) => setSearchRegime(e.target.value as RegimeType)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs md:col-span-2"
+              >
+                <option value="SEM_DESONERACAO">Não Desonerada</option>
+                <option value="DESONERADA">Desonerada</option>
+              </select>
+
+              <select
+                value={searchKind}
+                onChange={(e) => {
+                  setSearchKind(e.target.value as ItemKind);
+                  setCatalogPage(1);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs md:col-span-2"
+              >
+                <option value="COMPOSICAO">Composições</option>
+                <option value="INSUMO">Insumos</option>
+              </select>
+
+              <input
+                autoFocus
+                type="text"
+                placeholder="Código ou descrição..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCatalogPage(1);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-500 focus:outline-none md:col-span-2"
+              />
             </div>
 
-            <div className="px-6 py-3">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  value={pickerQuery}
-                  onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder="Digite código ou descrição (ex: alvenaria, concreto, 103324, cimento)..."
-                  className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm"
-                  autoFocus
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 pb-6">
+            <div className="flex-1 overflow-y-auto px-6 py-3">
               <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-white border-b border-slate-200 text-slate-500">
+                <thead className="sticky top-0 bg-slate-100 text-[11px] font-semibold uppercase text-slate-600">
                   <tr>
-                    <th className="py-2 pr-2">Código</th>
-                    <th className="py-2 pr-2">Descrição</th>
-                    <th className="py-2 px-2 text-center">Und</th>
-                    <th className="py-2 px-2 text-right">Preço Unit.</th>
-                    <th className="py-2 pl-2 text-right">Ação</th>
+                    <th className="px-2.5 py-2 w-24">Código</th>
+                    <th className="px-2.5 py-2">Descrição</th>
+                    <th className="px-2.5 py-2 w-14 text-center">Un.</th>
+                    <th className="px-2.5 py-2 w-32 text-right">Preço Unit.</th>
+                    <th className="px-2.5 py-2 w-24 text-center">Ação</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {searchResults.map((row) => (
-                    <tr key={`${row.reference_key}-${row.code}`} className="hover:bg-slate-50">
-                      <td className="py-2 pr-2 font-mono font-semibold text-slate-800">{row.code}</td>
-                      <td className="py-2 pr-2 text-slate-700">{row.description}</td>
-                      <td className="py-2 px-2 text-center text-slate-600">{row.unit}</td>
-                      <td className="py-2 px-2 text-right">
-                        <PriceDisplay price={row.unit_price} priceStatus={row.price_status} />
+                  {catalogPageItems.map((entry) => (
+                    <tr key={entry.code} className="hover:bg-slate-50">
+                      <td className="px-2.5 py-2 font-mono font-semibold text-slate-800">
+                        {entry.code}
                       </td>
-                      <td className="py-2 pl-2 text-right">
+                      <td className="px-2.5 py-2 text-slate-700">{entry.description}</td>
+                      <td className="px-2.5 py-2 text-center font-mono text-slate-500">
+                        {entry.unit}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono">
+                        <PriceDisplay price={entry.price} priceStatus={entry.status} compact />
+                      </td>
+                      <td className="px-2.5 py-2 text-center">
                         <button
-                          onClick={() => handleInsertItem(row)}
-                          className="inline-flex items-center gap-1 rounded-md bg-brand-600 px-2.5 py-1 font-semibold text-white hover:bg-brand-700"
+                          onClick={() => handleSelectCatalogEntry(entry)}
+                          className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
                         >
-                          <Plus className="h-3.5 w-3.5" />
-                          Inserir
+                          {catalogModal.mode === "swap" ? "Substituir" : "Inserir"}
                         </button>
                       </td>
                     </tr>
                   ))}
-                  {searchResults.length === 0 && (
+                  {catalogPageItems.length === 0 && (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-slate-500">
-                        Nenhum item encontrado para os filtros informados.
+                        Nenhum item encontrado nesta base/competência.
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
+
+            {/* Pagination Footer */}
+            <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-6 py-3 text-xs">
+              <span className="text-slate-600">
+                <strong>{catalogAllMatches.length}</strong> registro(s) encontrado(s) • Página{" "}
+                <strong>{catalogPage}</strong> de <strong>{totalCatalogPages}</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={catalogPage <= 1}
+                  onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold text-slate-700 disabled:opacity-40"
+                >
+                  Anterior
+                </button>
+                <button
+                  disabled={catalogPage >= totalCatalogPages}
+                  onClick={() => setCatalogPage((p) => Math.min(totalCatalogPages, p + 1))}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold text-slate-700 disabled:opacity-40"
+                >
+                  Próxima
+                </button>
+              </div>
+            </div>
           </div>
         </div>
+      )}
+
+      {/* Block Paste Modal */}
+      {showPasteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Colar Bloco de Itens (Excel / Planilhas TSV)
+              </h3>
+              <button
+                onClick={() => setShowPasteModal(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Cole linhas separadas por TAB no formato: <code>Descrição [TAB] Unidade [TAB] Quantidade [TAB] Preço</code> ou{" "}
+              <code>Código [TAB] Descrição [TAB] Unidade [TAB] Quantidade [TAB] Preço</code>.
+            </p>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Etapa de Destino</label>
+              <select
+                value={pasteStageId}
+                onChange={(e) => setPasteStageId(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              >
+                {activeBudget.stages.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <textarea
+              rows={8}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder={"Pintura epóxi piso industrial\tM2\t120,00\t65,40\nRodapé granito h=10cm\tM\t45,00\t48,00"}
+              className="w-full rounded-xl border border-slate-300 p-3 font-mono text-xs focus:border-blue-500 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setShowPasteModal(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handlePasteTsv}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                Importar Linhas
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Memória de Cálculo & Memorial Descritivo Drawer */}
+      {memoryTarget && (
+        <MemoriaCalculoDrawer
+          item={memoryTarget.item}
+          itemCodePath={memoryTarget.itemCodePath}
+          quantityDecimals={rounding.quantityDecimals}
+          onClose={() => setMemoryTarget(null)}
+          onSave={(updated) =>
+            handleSaveMemory(memoryTarget.stageId, memoryTarget.item.id, updated)
+          }
+        />
+      )}
+
+      {/* Troca de Data-Base Modal */}
+      {showSwapBaseModal && (
+        <DataBaseSwapModal
+          budget={activeBudget}
+          bases={bases}
+          onClose={() => setShowSwapBaseModal(false)}
+          onApply={(updated) => {
+            handleBudgetReplace(updated);
+            showToast(
+              `Data-base atualizada para ${updated.defaultSourceKey.toUpperCase()} (${updated.defaultReferenceKey.split("|")[0]} / ${updated.defaultRegion}).`
+            );
+          }}
+        />
+      )}
+
+      {/* Revisions Modal */}
+      {showRevisionsModal && (
+        <RevisionsModal
+          budget={activeBudget}
+          onClose={() => setShowRevisionsModal(false)}
+          onUpdateBudget={(updated) => {
+            handleBudgetReplace(updated);
+            showToast("Revisões atualizadas.");
+          }}
+        />
+      )}
+
+      {/* Rounding & Group Discounts Modal */}
+      {showRoundingModal && (
+        <RoundingDiscountModal
+          budget={activeBudget}
+          onClose={() => setShowRoundingModal(false)}
+          onSave={({ roundingConfig, groupDiscounts }) => {
+            updateBudget({
+              ...activeBudget,
+              roundingConfig,
+              groupDiscounts,
+            });
+            showToast("Configurações de arredondamento e descontos aplicadas.");
+          }}
+        />
       )}
     </div>
   );

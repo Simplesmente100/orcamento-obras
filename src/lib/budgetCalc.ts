@@ -1,11 +1,46 @@
-import type { Budget, BudgetLineItem, BudgetStage, PriceStatus } from "../types";
+import type {
+  Budget,
+  BudgetLineItem,
+  BudgetStage,
+  PriceStatus,
+  RoundingConfig,
+  RoundingMode,
+} from "../types";
 import { d, Decimal, tryDecimal } from "./decimal";
 import { normalizePriceStatus } from "./priceStatus";
+
+export const DEFAULT_ROUNDING_CONFIG: RoundingConfig = {
+  unitPriceDecimals: 2,
+  totalDecimals: 2,
+  quantityDecimals: 4,
+  mode: "HALF_UP",
+};
+
+export function toDecimalRoundingMode(mode: RoundingMode): Decimal.Rounding {
+  switch (mode) {
+    case "DOWN":
+      return Decimal.ROUND_DOWN;
+    case "UP":
+      return Decimal.ROUND_UP;
+    case "HALF_UP":
+    default:
+      return Decimal.ROUND_HALF_UP;
+  }
+}
+
+export function getBudgetRounding(budget: Budget): RoundingConfig {
+  return {
+    ...DEFAULT_ROUNDING_CONFIG,
+    ...(budget.roundingConfig ?? {}),
+  };
+}
 
 export interface ComputedLineItem {
   item: BudgetLineItem;
   stageId: string;
   itemCodePath: string;
+  grossUnitPrice: Decimal | null;
+  discountPercent: Decimal;
   effectiveUnitPrice: Decimal | null;
   effectivePriceStatus: PriceStatus;
   isManualPrice: boolean;
@@ -67,10 +102,31 @@ export function resolveItemUnitPrice(item: BudgetLineItem): {
   return { price: null, status, isManual: false };
 }
 
+export function resolveItemDiscountPercent(
+  item: BudgetLineItem,
+  groupDiscounts?: Record<string, string>
+): Decimal {
+  const itemDisc = tryDecimal(item.discountPercent);
+  if (itemDisc !== null && itemDisc.gt(0)) {
+    return Decimal.min(itemDisc, new Decimal(100));
+  }
+  if (groupDiscounts && item.category) {
+    const grp = tryDecimal(groupDiscounts[String(item.category)]);
+    if (grp !== null && grp.gt(0)) {
+      return Decimal.min(grp, new Decimal(100));
+    }
+  }
+  return new Decimal(0);
+}
+
 export function calculateBudget(budget: Budget): BudgetSummary {
   const bdiStd = d(budget.bdiPadrao);
   const bdiDiff = d(budget.bdiDiferenciado);
   const hundred = new Decimal(100);
+  const rounding = getBudgetRounding(budget);
+  const rMode = toDecimalRoundingMode(rounding.mode);
+  const unitDec = rounding.unitPriceDecimals;
+  const totalDec = rounding.totalDecimals;
 
   const stageByParent = new Map<string | null, BudgetStage[]>();
   for (const s of budget.stages) {
@@ -90,19 +146,35 @@ export function calculateBudget(budget: Budget): BudgetSummary {
 
   function buildNode(stage: BudgetStage, codePath: string, depth: number): ComputedStage {
     const computedItems: ComputedLineItem[] = stage.items.map((item, idx) => {
-      const { price, status, isManual } = resolveItemUnitPrice(item);
-      if (price === null) missingPriceCount += 1;
+      const { price: grossPrice, status, isManual } = resolveItemUnitPrice(item);
+      if (grossPrice === null) missingPriceCount += 1;
       else if (status === "PUBLISHED_ZERO") publishedZeroCount += 1;
+
+      const discountPct = resolveItemDiscountPercent(item, budget.groupDiscounts);
+      const discountMult = new Decimal(1).minus(discountPct.div(hundred));
+
+      const effectivePrice =
+        grossPrice !== null
+          ? discountPct.gt(0)
+            ? grossPrice.mul(discountMult).toDecimalPlaces(unitDec, rMode)
+            : grossPrice.toDecimalPlaces(unitDec, rMode)
+          : null;
 
       const qty = d(item.quantity);
       const bdiRate = item.useDifferentiatedBdi ? bdiDiff : bdiStd;
       const bdiMultiplier = new Decimal(1).plus(bdiRate.div(hundred));
 
-      const unitPriceWithBdi = price !== null ? price.mul(bdiMultiplier).toDecimalPlaces(2, Decimal.ROUND_HALF_UP) : null;
-      const totalWithoutBdi = price !== null ? price.mul(qty).toDecimalPlaces(2, Decimal.ROUND_HALF_UP) : new Decimal(0);
+      const unitPriceWithBdi =
+        effectivePrice !== null
+          ? effectivePrice.mul(bdiMultiplier).toDecimalPlaces(unitDec, rMode)
+          : null;
+      const totalWithoutBdi =
+        effectivePrice !== null
+          ? effectivePrice.mul(qty).toDecimalPlaces(totalDec, rMode)
+          : new Decimal(0);
       const totalWithBdi =
         unitPriceWithBdi !== null
-          ? unitPriceWithBdi.mul(qty).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+          ? unitPriceWithBdi.mul(qty).toDecimalPlaces(totalDec, rMode)
           : new Decimal(0);
       const bdiValue = totalWithBdi.minus(totalWithoutBdi);
 
@@ -110,7 +182,9 @@ export function calculateBudget(budget: Budget): BudgetSummary {
         item,
         stageId: stage.id,
         itemCodePath: `${codePath}.${idx + 1}`,
-        effectiveUnitPrice: price,
+        grossUnitPrice: grossPrice,
+        discountPercent: discountPct,
+        effectiveUnitPrice: effectivePrice,
         effectivePriceStatus: status,
         isManualPrice: isManual,
         bdiRatePercent: bdiRate,
@@ -122,23 +196,22 @@ export function calculateBudget(budget: Budget): BudgetSummary {
       };
     });
 
-    const childStages = stageByParent.get(stage.id) ?? [];
-    const computedChildren = childStages.map((child, idx) =>
+    const childStages = (stageByParent.get(stage.id) ?? []).map((child, idx) =>
       buildNode(child, `${codePath}.${idx + 1}`, depth + 1)
     );
 
-    let subtotalWithoutBdi = new Decimal(0);
-    let subtotalWithBdi = new Decimal(0);
+    let subNoBdi = new Decimal(0);
+    let subWithBdi = new Decimal(0);
     let stageMissing = 0;
 
     for (const ci of computedItems) {
-      subtotalWithoutBdi = subtotalWithoutBdi.plus(ci.totalWithoutBdi);
-      subtotalWithBdi = subtotalWithBdi.plus(ci.totalWithBdi);
+      subNoBdi = subNoBdi.plus(ci.totalWithoutBdi);
+      subWithBdi = subWithBdi.plus(ci.totalWithBdi);
       if (ci.effectiveUnitPrice === null) stageMissing += 1;
     }
-    for (const ch of computedChildren) {
-      subtotalWithoutBdi = subtotalWithoutBdi.plus(ch.subtotalWithoutBdi);
-      subtotalWithBdi = subtotalWithBdi.plus(ch.subtotalWithBdi);
+    for (const ch of childStages) {
+      subNoBdi = subNoBdi.plus(ch.subtotalWithoutBdi);
+      subWithBdi = subWithBdi.plus(ch.subtotalWithBdi);
       stageMissing += ch.missingPriceCount;
     }
 
@@ -147,56 +220,57 @@ export function calculateBudget(budget: Budget): BudgetSummary {
       codePath,
       depth,
       items: computedItems,
-      children: computedChildren,
-      subtotalWithoutBdi,
-      subtotalBdi: subtotalWithBdi.minus(subtotalWithoutBdi),
-      subtotalWithBdi,
+      children: childStages,
+      subtotalWithoutBdi: subNoBdi.toDecimalPlaces(totalDec, rMode),
+      subtotalBdi: subWithBdi.minus(subNoBdi).toDecimalPlaces(totalDec, rMode),
+      subtotalWithBdi: subWithBdi.toDecimalPlaces(totalDec, rMode),
       weightPercent: new Decimal(0),
       missingPriceCount: stageMissing,
     };
-
     return node;
   }
 
-  const roots = stageByParent.get(null) ?? [];
-  const stagesTree = roots.map((root, idx) => buildNode(root, String(idx + 1), 0));
+  const rootStages = (stageByParent.get(null) ?? []).map((st, idx) =>
+    buildNode(st, String(idx + 1), 0)
+  );
 
   let totalWithoutBdi = new Decimal(0);
   let totalWithBdi = new Decimal(0);
-  for (const r of stagesTree) {
+  for (const r of rootStages) {
     totalWithoutBdi = totalWithoutBdi.plus(r.subtotalWithoutBdi);
     totalWithBdi = totalWithBdi.plus(r.subtotalWithBdi);
   }
-  const totalBdi = totalWithBdi.minus(totalWithoutBdi);
+  totalWithoutBdi = totalWithoutBdi.toDecimalPlaces(totalDec, rMode);
+  totalWithBdi = totalWithBdi.toDecimalPlaces(totalDec, rMode);
+  const totalBdi = totalWithBdi.minus(totalWithoutBdi).toDecimalPlaces(totalDec, rMode);
 
-  // Fill weightPercent and flatten in display order
-  function finalize(node: ComputedStage) {
-    node.weightPercent = totalWithBdi.gt(0)
-      ? node.subtotalWithBdi.div(totalWithBdi).mul(hundred).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
-      : new Decimal(0);
-    flatStages.push(node);
-    for (const ci of node.items) {
-      ci.weightPercent = totalWithBdi.gt(0)
-        ? ci.totalWithBdi.div(totalWithBdi).mul(hundred).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+  function populateWeights(nodes: ComputedStage[]) {
+    for (const n of nodes) {
+      n.weightPercent = totalWithBdi.gt(0)
+        ? n.subtotalWithBdi.div(totalWithBdi).mul(100).toDecimalPlaces(2, rMode)
         : new Decimal(0);
-      flatItems.push(ci);
-    }
-    for (const ch of node.children) {
-      finalize(ch);
+      flatStages.push(n);
+      for (const it of n.items) {
+        it.weightPercent = totalWithBdi.gt(0)
+          ? it.totalWithBdi.div(totalWithBdi).mul(100).toDecimalPlaces(2, rMode)
+          : new Decimal(0);
+        flatItems.push(it);
+      }
+      populateWeights(n.children);
     }
   }
-  for (const r of stagesTree) finalize(r);
+  populateWeights(rootStages);
 
   const area = d(budget.areaM2);
   const costPerM2WithoutBdi = area.gt(0)
-    ? totalWithoutBdi.div(area).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+    ? totalWithoutBdi.div(area).toDecimalPlaces(totalDec, rMode)
     : new Decimal(0);
   const costPerM2WithBdi = area.gt(0)
-    ? totalWithBdi.div(area).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+    ? totalWithBdi.div(area).toDecimalPlaces(totalDec, rMode)
     : new Decimal(0);
 
   return {
-    stagesTree,
+    stagesTree: rootStages,
     flatStages,
     flatItems,
     totalWithoutBdi,

@@ -12,8 +12,10 @@ import {
   loadActiveBudgetId,
   loadApiConfig,
   loadBudgets,
+  loadBudgetsFromIdb,
   loadCompanySettings,
   loadCustomBase,
+  loadCustomBaseFromIdb,
   saveActiveBudgetId,
   saveApiConfig,
   saveBudgets,
@@ -76,6 +78,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     loadImportedBasesFromIdb().then((list) => {
       if (list.length > 0) setImportedBases(list);
+    });
+    loadBudgetsFromIdb().then((idbBudgets) => {
+      if (idbBudgets && idbBudgets.length > 0) {
+        setBudgets(idbBudgets);
+      }
+    });
+    loadCustomBaseFromIdb().then((idbCustom) => {
+      if (idbCustom) {
+        setCustomBaseState(idbCustom);
+      }
     });
   }, []);
 

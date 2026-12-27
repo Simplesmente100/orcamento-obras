@@ -1,4 +1,4 @@
-import type { Budget, PriceBaseDataset } from "../types";
+import type { Budget, CompositionItem, PriceBaseDataset } from "../types";
 import { calculateBudget } from "./budgetCalc";
 import { d, Decimal, tryDecimal } from "./decimal";
 import { normalizePriceStatus } from "./priceStatus";
@@ -130,13 +130,26 @@ export function calculateAbcServices(budget: Budget): AbcResult {
 }
 
 /**
- * Explosão analítica de insumos a partir das composições da mesma fonte/referência/UF/regime.
+ * Explosão analítica recursiva multi-nível de insumos a partir das composições
+ * da mesma fonte/referência/UF/regime, com proteção contra referências circulares.
  * Nunca mescla fontes diferentes automaticamente.
  */
 export function calculateAbcInputs(budget: Budget, bases: PriceBaseDataset[]): AbcResult {
   const summary = calculateBudget(budget);
   const baseMap = new Map<string, PriceBaseDataset>();
-  for (const b of bases) baseMap.set(b.source_key, b);
+  const compIndexByBase = new Map<string, Map<string, CompositionItem[]>>();
+
+  for (const b of bases) {
+    baseMap.set(b.source_key, b);
+    const cMap = new Map<string, CompositionItem[]>();
+    for (const ci of b.composition_items) {
+      const k = `${ci.reference_key}::${ci.composition_code}`;
+      const list = cMap.get(k) ?? [];
+      list.push(ci);
+      cMap.set(k, list);
+    }
+    compIndexByBase.set(b.source_key, cMap);
+  }
 
   const acc = new Map<
     string,
@@ -161,7 +174,6 @@ export function calculateAbcInputs(budget: Budget, bases: PriceBaseDataset[]): A
     qty: Decimal,
     unitPrice: Decimal
   ) {
-    if (qty.lte(0)) return;
     const key = `${source_key}::${code}`;
     const cost = qty.mul(unitPrice);
     const existing = acc.get(key);
@@ -182,97 +194,104 @@ export function calculateAbcInputs(budget: Budget, bases: PriceBaseDataset[]): A
     }
   }
 
-  function findItemPrice(
-    base: PriceBaseDataset,
-    reference_key: string,
-    code: string,
-    region: string,
-    regime: string
-  ): Decimal | null {
-    const p =
-      base.item_prices.find(
-        (ip) =>
-          ip.reference_key === reference_key &&
-          ip.code === code &&
-          ip.region === region &&
-          ip.regime === regime
-      ) ??
-      base.item_prices.find(
-        (ip) => ip.code === code && ip.region === region && ip.regime === regime
-      ) ??
-      base.item_prices.find((ip) => ip.code === code);
-    if (!p) return null;
-    const st = normalizePriceStatus(p.price_status, p.unit_price);
-    if (st !== "AVAILABLE" && st !== "PUBLISHED_ZERO") return null;
-    return tryDecimal(p.unit_price);
-  }
-
   function explodeComposition(
     base: PriceBaseDataset,
-    reference_key: string,
-    compCode: string,
+    compIndex: Map<string, CompositionItem[]>,
+    referenceKey: string,
     region: string,
     regime: string,
+    compCode: string,
     parentQty: Decimal,
+    visited: Set<string>,
     depth: number
   ): boolean {
-    if (depth > 5) return false;
-    const children = base.composition_items.filter(
-      (ci) =>
-        ci.composition_code === compCode &&
-        (ci.reference_key === reference_key || !reference_key)
-    );
+    if (depth > 15 || visited.has(compCode)) return false;
+    const children = compIndex.get(`${referenceKey}::${compCode}`) ?? [];
     if (children.length === 0) return false;
 
-    for (const child of children) {
-      const coeff = d(child.coefficient);
-      const childQty = parentQty.mul(coeff);
-      if (child.item_type === "COMPOSICAO") {
+    const nextVisited = new Set(visited);
+    nextVisited.add(compCode);
+
+    for (const ch of children) {
+      const childQty = parentQty.mul(d(ch.coefficient));
+      if (ch.item_type === "COMPOSICAO") {
         const exploded = explodeComposition(
           base,
-          reference_key,
-          child.item_code,
+          compIndex,
+          referenceKey,
           region,
           regime,
+          ch.item_code,
           childQty,
+          nextVisited,
           depth + 1
         );
         if (!exploded) {
-          const cp = base.composition_prices.find(
+          // Auxiliary composition without deeper analytical breakdown or blocked by cycle
+          const explicit = tryDecimal(ch.unit_price);
+          if (explicit !== null) {
+            addInput(
+              base.source_key,
+              ch.item_code,
+              ch.description,
+              ch.unit,
+              String(ch.category || "SERVICO"),
+              childQty,
+              explicit
+            );
+          } else {
+            const cp = base.composition_prices.find(
+              (p) =>
+                p.code === ch.item_code &&
+                p.reference_key === referenceKey &&
+                p.region === region &&
+                p.regime === regime
+            );
+            const st = normalizePriceStatus(cp?.price_status, cp?.base_unit_cost);
+            const dec = st === "AVAILABLE" || st === "PUBLISHED_ZERO" ? tryDecimal(cp?.base_unit_cost) : null;
+            if (dec !== null) {
+              addInput(
+                base.source_key,
+                ch.item_code,
+                ch.description,
+                ch.unit,
+                String(ch.category || "SERVICO"),
+                childQty,
+                dec
+              );
+            }
+          }
+        }
+      } else {
+        const explicit = tryDecimal(ch.unit_price);
+        let unitPrice: Decimal | null = explicit;
+        if (unitPrice === null) {
+          const ip = base.item_prices.find(
             (p) =>
-              p.code === child.item_code &&
+              p.code === ch.item_code &&
+              p.reference_key === referenceKey &&
               p.region === region &&
               p.regime === regime
           );
-          const price =
-            tryDecimal(child.unit_price) ??
-            (cp ? tryDecimal(cp.base_unit_cost) : null) ??
-            new Decimal(0);
+          const st = normalizePriceStatus(ip?.price_status, ip?.unit_price);
+          if (st === "AVAILABLE" || st === "PUBLISHED_ZERO") {
+            unitPrice = tryDecimal(ip?.unit_price);
+          }
+        }
+        if (unitPrice !== null) {
+          const baseItem = base.items.find(
+            (bi) => bi.code === ch.item_code && bi.reference_key === referenceKey
+          );
           addInput(
             base.source_key,
-            child.item_code,
-            child.description,
-            child.unit,
-            String(child.category || "SERVICO"),
+            ch.item_code,
+            baseItem?.description ?? ch.description,
+            baseItem?.unit ?? ch.unit,
+            String(baseItem?.category ?? ch.category ?? "MATERIAL"),
             childQty,
-            price
+            unitPrice
           );
         }
-      } else {
-        const itemMeta = base.items.find((it) => it.code === child.item_code);
-        const price =
-          tryDecimal(child.unit_price) ??
-          findItemPrice(base, reference_key, child.item_code, region, regime) ??
-          new Decimal(0);
-        addInput(
-          base.source_key,
-          child.item_code,
-          itemMeta?.description || child.description,
-          itemMeta?.unit || child.unit,
-          String(child.category || itemMeta?.category || "MATERIAL"),
-          childQty,
-          price
-        );
       }
     }
     return true;
@@ -281,36 +300,46 @@ export function calculateAbcInputs(budget: Budget, bases: PriceBaseDataset[]): A
   for (const ci of summary.flatItems) {
     const qty = d(ci.item.quantity);
     if (qty.lte(0)) continue;
-    const base = baseMap.get(ci.item.source_key);
 
-    if (ci.item.kind === "COMPOSICAO" && base) {
-      const exploded = explodeComposition(
-        base,
-        ci.item.reference_key,
-        ci.item.code,
-        ci.item.region,
-        ci.item.regime,
-        qty,
-        0
-      );
-      if (!exploded && ci.effectiveUnitPrice !== null) {
+    if (ci.item.kind === "INSUMO") {
+      if (ci.effectiveUnitPrice !== null) {
         addInput(
           ci.item.source_key,
           ci.item.code,
           ci.item.description,
           ci.item.unit,
-          String(ci.item.category || "SERVICO"),
+          String(ci.item.category || "MATERIAL"),
           qty,
           ci.effectiveUnitPrice
         );
       }
-    } else if (ci.effectiveUnitPrice !== null) {
+      continue;
+    }
+
+    const base = baseMap.get(ci.item.source_key);
+    const compIndex = compIndexByBase.get(ci.item.source_key);
+    const exploded =
+      base && compIndex
+        ? explodeComposition(
+            base,
+            compIndex,
+            ci.item.reference_key,
+            ci.item.region,
+            ci.item.regime,
+            ci.item.code,
+            qty,
+            new Set<string>(),
+            0
+          )
+        : false;
+
+    if (!exploded && ci.effectiveUnitPrice !== null) {
       addInput(
         ci.item.source_key,
         ci.item.code,
         ci.item.description,
         ci.item.unit,
-        String(ci.item.category || "MATERIAL"),
+        String(ci.item.category || "SERVICO"),
         qty,
         ci.effectiveUnitPrice
       );

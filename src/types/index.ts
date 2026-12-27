@@ -145,6 +145,27 @@ export interface EncargosConfig {
   items: EncargosItem[];
 }
 
+export interface MemoryLine {
+  id: string;
+  location: string;
+  operation: "+" | "-";
+  formula: string;
+  length?: string;
+  width?: string;
+  height?: string;
+  repetitions?: string;
+  notes?: string;
+}
+
+export type RoundingMode = "HALF_UP" | "DOWN" | "UP";
+
+export interface RoundingConfig {
+  unitPriceDecimals: number;
+  totalDecimals: number;
+  quantityDecimals: number;
+  mode: RoundingMode;
+}
+
 export interface BudgetLineItem {
   id: string;
   kind: ItemKind;
@@ -163,6 +184,9 @@ export interface BudgetLineItem {
   manualUnitPrice: string | null;
   useDifferentiatedBdi: boolean;
   category?: ResourceCategory | string;
+  memoryLines?: MemoryLine[];
+  memorialDescritivo?: string;
+  discountPercent?: string;
 }
 
 export interface BudgetStage {
@@ -194,6 +218,28 @@ export interface MeasurementBulletin {
   entries: Record<string, string>; // itemId -> quantityMeasured in this bulletin
 }
 
+export interface BudgetRevision {
+  id: string;
+  code: string;
+  label: string;
+  notes: string;
+  createdAt: string;
+  totalWithoutBdi: string;
+  totalWithBdi: string;
+  itemCount: number;
+  defaultSourceKey: string;
+  defaultReferenceKey: string;
+  defaultRegion: string;
+  defaultRegime: RegimeType;
+  snapshot: {
+    stages: BudgetStage[];
+    bdiPadrao: string;
+    bdiDiferenciado: string;
+    roundingConfig?: RoundingConfig;
+    groupDiscounts?: Record<string, string>;
+  };
+}
+
 export interface Budget {
   id: string;
   name: string;
@@ -217,6 +263,9 @@ export interface Budget {
   scheduleMonths: number;
   schedule: ScheduleAllocation;
   measurements: MeasurementBulletin[];
+  roundingConfig?: RoundingConfig;
+  groupDiscounts?: Record<string, string>;
+  revisions?: BudgetRevision[];
   createdAt: string;
   updatedAt: string;
   notes?: string;

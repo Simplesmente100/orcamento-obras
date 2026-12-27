@@ -1,14 +1,17 @@
 import type {
   BaseComposition,
   BaseItem,
+  BaseReference,
   CompositionItem,
   CompositionPrice,
   ItemPrice,
   PriceBaseDataset,
 } from "../types";
 import { d, Decimal, normSearch } from "../lib/decimal";
+import { resolveCompositionTree } from "../lib/compositions";
 
-const SINAPI_REF = "2026-11|BR|ALL";
+export const SINAPI_REF_JAN = "2026-01|BR|ALL";
+export const SINAPI_REF_FEV = "2026-02|BR|ALL";
 const SEINFRA_REF = "028.1|CE|ALL";
 const CUSTOM_REF = "PROPRIA|BR|ALL";
 
@@ -34,11 +37,20 @@ interface SeedComp {
   overrideStatus?: "AVAILABLE" | "PUBLISHED_ZERO" | "SEM_CUSTO";
 }
 
-function buildDataset(
+interface RefVariant {
+  reference_key: string;
+  reference_code: string;
+  published_at: string;
+  /** Optional per-code price multiplier for simulating real competence changes */
+  priceFactors?: Record<string, string>;
+  /** Default category factors */
+  categoryFactors?: Record<string, string>;
+}
+
+function buildMultiRefDataset(
   source_key: string,
   label: string,
-  reference_key: string,
-  reference_code: string,
+  variants: RefVariant[],
   regions: string[],
   insumos: SeedInsumo[],
   comps: SeedComp[],
@@ -53,186 +65,142 @@ function buildDataset(
     BA: "0.99",
   };
 
-  const items: BaseItem[] = insumos.map((ins) => ({
-    reference_key,
-    code: ins.code,
-    description: ins.description,
-    description_norm: normSearch(ins.description),
-    unit: ins.unit,
-    category: ins.category,
-    item_group: ins.category,
-    price_origin: "DEMO_CANONICAL",
-    status: "ATIVO",
-  }));
-
+  const references: BaseReference[] = [];
+  const items: BaseItem[] = [];
   const item_prices: ItemPrice[] = [];
-  const insumoMap = new Map(insumos.map((i) => [i.code, i]));
-
-  for (const ins of insumos) {
-    for (const region of regions) {
-      const rf = d(regionFactors[region] ?? "1.00");
-      for (const regime of ["SEM_DESONERACAO", "DESONERADA"] as const) {
-        if (ins.priceStatus === "SEM_CUSTO" || ins.priceCeSemDes === null) {
-          item_prices.push({
-            reference_key,
-            code: ins.code,
-            region,
-            regime,
-            locality_key: "",
-            locality: region,
-            unit_price: null,
-            currency: "BRL",
-            price_status: "SEM_CUSTO",
-            price_origin: "DEMO",
-          });
-          continue;
-        }
-        if (ins.priceStatus === "PUBLISHED_ZERO") {
-          item_prices.push({
-            reference_key,
-            code: ins.code,
-            region,
-            regime,
-            locality_key: "",
-            locality: region,
-            unit_price: "0.00",
-            currency: "BRL",
-            price_status: "PUBLISHED_ZERO",
-            price_origin: "DEMO",
-          });
-          continue;
-        }
-        const desonFactor =
-          regime === "DESONERADA" && ins.category === "MAO_DE_OBRA"
-            ? d("0.88")
-            : d("1.00");
-        const val = d(ins.priceCeSemDes)
-          .mul(rf)
-          .mul(desonFactor)
-          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
-          .toFixed(2);
-        item_prices.push({
-          reference_key,
-          code: ins.code,
-          region,
-          regime,
-          locality_key: "",
-          locality: region,
-          unit_price: val,
-          currency: "BRL",
-          price_status: "AVAILABLE",
-          price_origin: "DEMO",
-        });
-      }
-    }
-  }
-
-  const compositions: BaseComposition[] = comps.map((c) => ({
-    reference_key,
-    code: c.code,
-    description: c.description,
-    description_norm: normSearch(c.description),
-    unit: c.unit,
-    category: c.category,
-    status: "ATIVO",
-  }));
-
+  const compositions: BaseComposition[] = [];
   const composition_items: CompositionItem[] = [];
-  for (const c of comps) {
-    c.items.forEach((ci, idx) => {
-      const ins = insumoMap.get(ci.item_code);
-      composition_items.push({
-        reference_key,
-        composition_code: c.code,
-        sequence_no: idx + 1,
-        item_type: ci.item_type ?? "INSUMO",
-        item_code: ci.item_code,
-        description: ins?.description ?? `Item ${ci.item_code}`,
-        unit: ins?.unit ?? "UN",
-        coefficient: ci.coefficient,
-        situation: "ATIVO",
-        category: ins?.category ?? "MATERIAL",
-      });
-    });
-  }
-
   const composition_prices: CompositionPrice[] = [];
-  for (const c of comps) {
-    for (const region of regions) {
-      for (const regime of ["SEM_DESONERACAO", "DESONERADA"] as const) {
-        if (c.overrideStatus === "SEM_CUSTO") {
-          composition_prices.push({
-            reference_key,
-            code: c.code,
-            region,
-            regime,
-            locality_key: "",
-            locality: region,
-            base_unit_cost: null,
-            currency: "BRL",
-            price_status: "SEM_CUSTO",
-            as_percent: null,
-          });
-          continue;
-        }
-        if (c.overrideStatus === "PUBLISHED_ZERO") {
-          composition_prices.push({
-            reference_key,
-            code: c.code,
-            region,
-            regime,
-            locality_key: "",
-            locality: region,
-            base_unit_cost: "0.00",
-            currency: "BRL",
-            price_status: "PUBLISHED_ZERO",
-            as_percent: null,
-          });
-          continue;
-        }
-        let sum = new Decimal(0);
-        for (const ci of c.items) {
-          const p = item_prices.find(
-            (ip) =>
-              ip.code === ci.item_code &&
-              ip.region === region &&
-              ip.regime === regime
-          );
-          if (p && p.unit_price !== null) {
-            sum = sum.plus(d(ci.coefficient).mul(d(p.unit_price)));
+
+  const insumoMap = new Map(insumos.map((i) => [i.code, i]));
+  const compMap = new Map(comps.map((c) => [c.code, c]));
+
+  for (const variant of variants) {
+    const { reference_key, reference_code, published_at, priceFactors, categoryFactors } = variant;
+
+    references.push({
+      reference_key,
+      reference_code,
+      region: regions[0] ?? "BR",
+      regime: "ALL",
+      published_at,
+      imported_at: "2026-12-01T12:00:00Z",
+      status: "DEMO",
+    });
+
+    for (const ins of insumos) {
+      items.push({
+        reference_key,
+        code: ins.code,
+        description: ins.description,
+        description_norm: normSearch(ins.description),
+        unit: ins.unit,
+        category: ins.category,
+        item_group: ins.category,
+        price_origin: "DEMO_CANONICAL",
+        status: "ATIVO",
+      });
+
+      for (const region of regions) {
+        const rf = d(regionFactors[region] ?? "1.00");
+        const codeFactor = d(priceFactors?.[ins.code] ?? categoryFactors?.[ins.category] ?? "1.00");
+
+        for (const regime of ["SEM_DESONERACAO", "DESONERADA"] as const) {
+          if (ins.priceStatus === "SEM_CUSTO" || ins.priceCeSemDes === null) {
+            item_prices.push({
+              reference_key,
+              code: ins.code,
+              region,
+              regime,
+              locality_key: "",
+              locality: region,
+              unit_price: null,
+              currency: "BRL",
+              price_status: "SEM_CUSTO",
+              price_origin: "DEMO",
+            });
+            continue;
           }
+          if (ins.priceStatus === "PUBLISHED_ZERO") {
+            item_prices.push({
+              reference_key,
+              code: ins.code,
+              region,
+              regime,
+              locality_key: "",
+              locality: region,
+              unit_price: "0.00",
+              currency: "BRL",
+              price_status: "PUBLISHED_ZERO",
+              price_origin: "DEMO",
+            });
+            continue;
+          }
+          const desonFactor =
+            regime === "DESONERADA" && ins.category === "MAO_DE_OBRA"
+              ? d("0.88")
+              : d("1.00");
+          const val = d(ins.priceCeSemDes)
+            .mul(rf)
+            .mul(codeFactor)
+            .mul(desonFactor)
+            .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            .toFixed(2);
+          item_prices.push({
+            reference_key,
+            code: ins.code,
+            region,
+            regime,
+            locality_key: "",
+            locality: region,
+            unit_price: val,
+            currency: "BRL",
+            price_status: "AVAILABLE",
+            price_origin: "DEMO",
+          });
         }
-        composition_prices.push({
-          reference_key,
-          code: c.code,
-          region,
-          regime,
-          locality_key: "",
-          locality: region,
-          base_unit_cost: sum.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
-          currency: "BRL",
-          price_status: "AVAILABLE",
-          as_percent: null,
-        });
       }
+    }
+
+    for (const c of comps) {
+      compositions.push({
+        reference_key,
+        code: c.code,
+        description: c.description,
+        description_norm: normSearch(c.description),
+        unit: c.unit,
+        category: c.category,
+        status: "ATIVO",
+      });
+
+      c.items.forEach((ci, idx) => {
+        const isComp = ci.item_type === "COMPOSICAO";
+        const ins = insumoMap.get(ci.item_code);
+        const subComp = compMap.get(ci.item_code);
+        composition_items.push({
+          reference_key,
+          composition_code: c.code,
+          sequence_no: idx + 1,
+          item_type: isComp ? "COMPOSICAO" : "INSUMO",
+          item_code: ci.item_code,
+          description: isComp
+            ? subComp?.description ?? `Composição ${ci.item_code}`
+            : ins?.description ?? `Item ${ci.item_code}`,
+          unit: isComp ? subComp?.unit ?? "UN" : ins?.unit ?? "UN",
+          coefficient: ci.coefficient,
+          situation: "ATIVO",
+          category: isComp ? "SERVICO" : ins?.category ?? "MATERIAL",
+        });
+      });
     }
   }
 
-  return {
+  // Build provisional dataset so resolveCompositionTree can compute multi-level costs accurately
+  const provisional: PriceBaseDataset = {
     source_key,
     label,
     isDemo,
-    references: [
-      {
-        reference_key,
-        reference_code,
-        region: regions[0] ?? "BR",
-        regime: "ALL",
-        published_at: "2026-11-01",
-        imported_at: "2026-12-01T12:00:00Z",
-        status: "DEMO",
-      },
-    ],
+    references,
     regions,
     regimes: ["SEM_DESONERACAO", "DESONERADA"],
     items,
@@ -241,6 +209,61 @@ function buildDataset(
     composition_prices,
     composition_items,
   };
+
+  for (const variant of variants) {
+    const { reference_key } = variant;
+    for (const c of comps) {
+      for (const region of regions) {
+        for (const regime of ["SEM_DESONERACAO", "DESONERADA"] as const) {
+          if (c.overrideStatus === "SEM_CUSTO") {
+            composition_prices.push({
+              reference_key,
+              code: c.code,
+              region,
+              regime,
+              locality_key: "",
+              locality: region,
+              base_unit_cost: null,
+              currency: "BRL",
+              price_status: "SEM_CUSTO",
+              as_percent: null,
+            });
+            continue;
+          }
+          if (c.overrideStatus === "PUBLISHED_ZERO") {
+            composition_prices.push({
+              reference_key,
+              code: c.code,
+              region,
+              regime,
+              locality_key: "",
+              locality: region,
+              base_unit_cost: "0.00",
+              currency: "BRL",
+              price_status: "PUBLISHED_ZERO",
+              as_percent: null,
+            });
+            continue;
+          }
+          const tree = resolveCompositionTree(provisional, c.code, reference_key, region, regime);
+          composition_prices.push({
+            reference_key,
+            code: c.code,
+            region,
+            regime,
+            locality_key: "",
+            locality: region,
+            base_unit_cost: tree.calculatedUnitCost.toFixed(2),
+            currency: "BRL",
+            price_status: "AVAILABLE",
+            as_percent: null,
+          });
+        }
+      }
+    }
+  }
+
+  return provisional;
 }
 
 const SINAPI_INSUMOS: SeedInsumo[] = [
@@ -274,6 +297,20 @@ const SINAPI_INSUMOS: SeedInsumo[] = [
 ];
 
 const SINAPI_COMPS: SeedComp[] = [
+  // Composição auxiliar (usada recursivamente dentro de Alvenaria e Massa Única)
+  {
+    code: "88629",
+    description: "ARGAMASSA TRACO 1:2:8 (EM VOLUME DE CIMENTO, CAL E AREIA MEDIA) PARA EMBOÇO/MASSA UNICA/ASSENTAMENTO, PREPARO MECANICO COM BETONEIRA 400 L",
+    unit: "M3",
+    category: "SERVICO",
+    items: [
+      { item_code: "00001379", coefficient: "189.00" },
+      { item_code: "00001106", coefficient: "118.00" },
+      { item_code: "00000370", coefficient: "1.08" },
+      { item_code: "00006111", coefficient: "3.20" },
+      { item_code: "00010549", coefficient: "0.95" },
+    ],
+  },
   {
     code: "99059",
     description: "LOCACAO CONVENCIONAL DE OBRA, UTILIZANDO GABARITO DE TABUAS CORRIDAS PONTALETADAS A CADA 2,00M",
@@ -347,12 +384,9 @@ const SINAPI_COMPS: SeedComp[] = [
     category: "SERVICO",
     items: [
       { item_code: "00007270", coefficient: "26.50" },
-      { item_code: "00001379", coefficient: "3.40" },
-      { item_code: "00001106", coefficient: "2.10" },
-      { item_code: "00000370", coefficient: "0.018" },
+      { item_code: "88629", item_type: "COMPOSICAO", coefficient: "0.017" },
       { item_code: "00004750", coefficient: "0.82" },
       { item_code: "00006111", coefficient: "0.45" },
-      { item_code: "00010549", coefficient: "0.08" },
     ],
   },
   {
@@ -374,12 +408,9 @@ const SINAPI_COMPS: SeedComp[] = [
     unit: "M2",
     category: "SERVICO",
     items: [
-      { item_code: "00001379", coefficient: "4.60" },
-      { item_code: "00001106", coefficient: "3.20" },
-      { item_code: "00000370", coefficient: "0.026" },
+      { item_code: "88629", item_type: "COMPOSICAO", coefficient: "0.024" },
       { item_code: "00004750", coefficient: "0.58" },
       { item_code: "00006111", coefficient: "0.35" },
-      { item_code: "00010549", coefficient: "0.05" },
     ],
   },
   {
@@ -501,21 +532,48 @@ const SEINFRA_COMPS: SeedComp[] = [
 ];
 
 export const DEMO_BASES: PriceBaseDataset[] = [
-  buildDataset(
+  buildMultiRefDataset(
     "sinapi",
-    "SINAPI — Base de Demonstração (2026-11)",
-    SINAPI_REF,
-    "2026-11",
+    "SINAPI — Base de Demonstração (2026-01 e 2026-02)",
+    [
+      {
+        reference_key: SINAPI_REF_JAN,
+        reference_code: "2026-01",
+        published_at: "2026-01-15",
+      },
+      {
+        reference_key: SINAPI_REF_FEV,
+        reference_code: "2026-02",
+        published_at: "2026-02-15",
+        categoryFactors: {
+          MATERIAL: "1.028",
+          MAO_DE_OBRA: "1.045",
+          EQUIPAMENTO: "1.015",
+        },
+        priceFactors: {
+          "00001379": "1.058", // Cimento +5,8%
+          "00000034": "0.968", // Aço CA-50 -3,2%
+          "00000536": "0.980", // Porcelanato -2,0%
+          "00001527": "1.042", // Concreto usinado +4,2%
+          "00007348": "1.000", // Tinta sem variação
+        },
+      },
+    ],
     ["CE", "PI", "SP"],
     SINAPI_INSUMOS,
     SINAPI_COMPS,
     true
   ),
-  buildDataset(
+  buildMultiRefDataset(
     "seinfra_ce",
     "SEINFRA/CE — Base de Demonstração (Tab. 028.1)",
-    SEINFRA_REF,
-    "028.1",
+    [
+      {
+        reference_key: SEINFRA_REF,
+        reference_code: "028.1",
+        published_at: "2026-01-01",
+      },
+    ],
     ["CE"],
     SEINFRA_INSUMOS,
     SEINFRA_COMPS,
@@ -554,6 +612,28 @@ export function createDefaultCustomBase(): PriceBaseDataset {
         price_origin: "PROPRIA",
         status: "ATIVO",
       },
+      {
+        reference_key: CUSTOM_REF,
+        code: "PROP-MO01",
+        description: "EQUIPE DE LIMPEZA POS-OBRA (SERVENTE + ENCARREGADO)",
+        description_norm: normSearch("EQUIPE DE LIMPEZA POS OBRA SERVENTE ENCARREGADO"),
+        unit: "H",
+        category: "MAO_DE_OBRA",
+        item_group: "MAO_DE_OBRA",
+        price_origin: "PROPRIA",
+        status: "ATIVO",
+      },
+      {
+        reference_key: CUSTOM_REF,
+        code: "PROP-MAT02",
+        description: "KIT PRODUTOS DE LIMPEZA PESADA POS-OBRA",
+        description_norm: normSearch("KIT PRODUTOS DE LIMPEZA PESADA POS OBRA"),
+        unit: "UN",
+        category: "MATERIAL",
+        item_group: "LIMPEZA",
+        price_origin: "PROPRIA",
+        status: "ATIVO",
+      },
     ],
     item_prices: [
       {
@@ -568,8 +648,41 @@ export function createDefaultCustomBase(): PriceBaseDataset {
         price_status: "AVAILABLE",
         price_origin: "PROPRIA",
       },
+      {
+        reference_key: CUSTOM_REF,
+        code: "PROP-MO01",
+        region: "CE",
+        regime: "SEM_DESONERACAO",
+        locality_key: "",
+        locality: "CE",
+        unit_price: "37.00",
+        currency: "BRL",
+        price_status: "AVAILABLE",
+        price_origin: "PROPRIA",
+      },
+      {
+        reference_key: CUSTOM_REF,
+        code: "PROP-MAT02",
+        region: "CE",
+        regime: "SEM_DESONERACAO",
+        locality_key: "",
+        locality: "CE",
+        unit_price: "14.50",
+        currency: "BRL",
+        price_status: "AVAILABLE",
+        price_origin: "PROPRIA",
+      },
     ],
     compositions: [
+      {
+        reference_key: CUSTOM_REF,
+        code: "PROP-AUX01",
+        description: "AUXILIAR: PREPARO E MOBILIZACAO DE LIMPEZA FINA",
+        description_norm: normSearch("AUXILIAR PREPARO E MOBILIZACAO DE LIMPEZA FINA"),
+        unit: "M2",
+        category: "SERVICO",
+        status: "ATIVO",
+      },
       {
         reference_key: CUSTOM_REF,
         code: "PROP-C001",
@@ -583,12 +696,24 @@ export function createDefaultCustomBase(): PriceBaseDataset {
     composition_prices: [
       {
         reference_key: CUSTOM_REF,
+        code: "PROP-AUX01",
+        region: "CE",
+        regime: "SEM_DESONERACAO",
+        locality_key: "",
+        locality: "CE",
+        base_unit_cost: "5.15",
+        currency: "BRL",
+        price_status: "AVAILABLE",
+        as_percent: null,
+      },
+      {
+        reference_key: CUSTOM_REF,
         code: "PROP-C001",
         region: "CE",
         regime: "SEM_DESONERACAO",
         locality_key: "",
         locality: "CE",
-        base_unit_cost: "18.50",
+        base_unit_cost: "23.65",
         currency: "BRL",
         price_status: "AVAILABLE",
         as_percent: null,
@@ -597,15 +722,50 @@ export function createDefaultCustomBase(): PriceBaseDataset {
     composition_items: [
       {
         reference_key: CUSTOM_REF,
+        composition_code: "PROP-AUX01",
+        sequence_no: 1,
+        item_type: "INSUMO",
+        item_code: "PROP-MO01",
+        description: "EQUIPE DE LIMPEZA POS-OBRA (SERVENTE + ENCARREGADO)",
+        unit: "H",
+        coefficient: "0.10",
+        unit_price: "37.00",
+        category: "MAO_DE_OBRA",
+      },
+      {
+        reference_key: CUSTOM_REF,
+        composition_code: "PROP-AUX01",
+        sequence_no: 2,
+        item_type: "INSUMO",
+        item_code: "PROP-MAT02",
+        description: "KIT PRODUTOS DE LIMPEZA PESADA POS-OBRA",
+        unit: "UN",
+        coefficient: "0.10",
+        unit_price: "14.50",
+        category: "MATERIAL",
+      },
+      {
+        reference_key: CUSTOM_REF,
         composition_code: "PROP-C001",
         sequence_no: 1,
         item_type: "INSUMO",
         item_code: "PROP-MO01",
-        description: "EQUIPE DE LIMPEZA POS-OBRA",
+        description: "EQUIPE DE LIMPEZA POS-OBRA (SERVENTE + ENCARREGADO)",
         unit: "H",
         coefficient: "0.50",
         unit_price: "37.00",
         category: "MAO_DE_OBRA",
+      },
+      {
+        reference_key: CUSTOM_REF,
+        composition_code: "PROP-C001",
+        sequence_no: 2,
+        item_type: "COMPOSICAO",
+        item_code: "PROP-AUX01",
+        description: "AUXILIAR: PREPARO E MOBILIZACAO DE LIMPEZA FINA",
+        unit: "M2",
+        coefficient: "1.00",
+        category: "SERVICO",
       },
     ],
   };

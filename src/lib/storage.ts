@@ -1,19 +1,23 @@
 import type { ApiConfig, Budget, CompanySettings, PriceBaseDataset } from "../types";
 
 const KEYS = {
-  BUDGETS: "orcaobras_v1_budgets",
-  ACTIVE_BUDGET_ID: "orcaobras_v1_active_budget",
-  CUSTOM_BASE: "orcaobras_v1_custom_base",
-  COMPANY: "orcaobras_v1_company",
-  API_CONFIG: "orcaobras_v1_api_config",
+  BUDGETS: "orcaobras_budgets_v1",
+  ACTIVE_BUDGET_ID: "orcaobras_active_budget_id_v1",
+  CUSTOM_BASE: "orcaobras_custom_base_v1",
+  COMPANY: "orcaobras_company_v1",
+  API_CONFIG: "orcaobras_api_config_v1",
 };
 
+const IDB_NAME = "orcaobras_app_state_v1";
+const IDB_STORE = "kv";
+const IDB_VERSION = 1;
+
 export const DEFAULT_COMPANY: CompanySettings = {
-  razaoSocial: "Construtora & Engenharia Modelo Ltda.",
+  razaoSocial: "Engenharia & Orçamentos Modelo Ltda.",
   cnpj: "12.345.678/0001-90",
-  endereco: "Av. Santos Dumont, 2450 - Aldeota",
-  cidadeUf: "Fortaleza / CE",
-  telefone: "(85) 3200-4500",
+  endereco: "Av. Engenheiro Santana Júnior, 2500 - Sala 804",
+  cidadeUf: "Fortaleza - CE",
+  telefone: "(85) 3214-8800",
   email: "orcamentos@engenhariamodelo.com.br",
   responsavelTecnico: "Eng. Civil Lucas Moreira",
   creaCau: "CREA-CE 123456-D",
@@ -24,6 +28,60 @@ export const DEFAULT_API_CONFIG: ApiConfig = {
   enabled: false,
   baseUrl: "http://localhost:8000",
 };
+
+function openStateDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") {
+      resolve(null);
+      return;
+    }
+    try {
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+  const db = await openStateDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSet<T>(key: string, value: T): Promise<void> {
+  const db = await openStateDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      store.put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
 
 export function loadBudgets(): Budget[] | null {
   try {
@@ -37,7 +95,25 @@ export function loadBudgets(): Budget[] | null {
 }
 
 export function saveBudgets(budgets: Budget[]): void {
-  localStorage.setItem(KEYS.BUDGETS, JSON.stringify(budgets));
+  // Primary persistence: IndexedDB (handles large budgets with revisions & memory lines)
+  void idbSet(KEYS.BUDGETS, budgets);
+  // Best-effort mirror to localStorage for fast synchronous bootstrap
+  try {
+    localStorage.setItem(KEYS.BUDGETS, JSON.stringify(budgets));
+  } catch {
+    // Quota exceeded on large budgets — IndexedDB holds the full copy
+  }
+}
+
+export async function loadBudgetsFromIdb(): Promise<Budget[] | null> {
+  const fromIdb = await idbGet<Budget[]>(KEYS.BUDGETS);
+  if (Array.isArray(fromIdb) && fromIdb.length > 0) return fromIdb;
+  const fromLs = loadBudgets();
+  if (fromLs && fromLs.length > 0) {
+    await idbSet(KEYS.BUDGETS, fromLs);
+    return fromLs;
+  }
+  return null;
 }
 
 export function loadActiveBudgetId(): string | null {
@@ -59,7 +135,23 @@ export function loadCustomBase(): PriceBaseDataset | null {
 }
 
 export function saveCustomBase(base: PriceBaseDataset): void {
-  localStorage.setItem(KEYS.CUSTOM_BASE, JSON.stringify(base));
+  void idbSet(KEYS.CUSTOM_BASE, base);
+  try {
+    localStorage.setItem(KEYS.CUSTOM_BASE, JSON.stringify(base));
+  } catch {
+    // IndexedDB holds the full copy
+  }
+}
+
+export async function loadCustomBaseFromIdb(): Promise<PriceBaseDataset | null> {
+  const fromIdb = await idbGet<PriceBaseDataset>(KEYS.CUSTOM_BASE);
+  if (fromIdb) return fromIdb;
+  const fromLs = loadCustomBase();
+  if (fromLs) {
+    await idbSet(KEYS.CUSTOM_BASE, fromLs);
+    return fromLs;
+  }
+  return null;
 }
 
 export function loadCompanySettings(): CompanySettings {

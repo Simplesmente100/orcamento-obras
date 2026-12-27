@@ -7,6 +7,7 @@ import { calculateSchedule } from "./schedule";
 import { calculateBulletin } from "./measurements";
 import { d } from "./decimal";
 import { getPriceStatusMeta } from "./priceStatus";
+import { evaluateMemoryLine } from "./formulaEval";
 
 export function exportBudgetToExcel(
   budget: Budget,
@@ -289,6 +290,46 @@ export function exportBudgetToExcel(
     }
   }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(medRows), "Medições");
+
+  // 9. Memória de Cálculo
+  const memRows: unknown[][] = [
+    ["Item", "Código", "Descrição do Serviço", "Unid.", "Ambiente / Local", "Sinal", "Fórmula", "Parcial", "Observação"],
+  ];
+  for (const ci of summary.flatItems) {
+    const lines = ci.item.memoryLines ?? [];
+    for (const ln of lines) {
+      const ev = evaluateMemoryLine(ln);
+      memRows.push([
+        ci.itemCodePath,
+        ci.item.code,
+        ci.item.description,
+        ci.item.unit,
+        ln.location,
+        ln.operation,
+        ln.formula,
+        ev.ok ? ev.signedValue.toNumber() : "ERRO",
+        ln.notes ?? "",
+      ]);
+    }
+  }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(memRows), "Memória de Cálculo");
+
+  // 10. Memorial Descritivo
+  const mdRows: unknown[][] = [
+    ["Item", "Código", "Descrição do Serviço", "Unid.", "Especificação Técnica / Memorial Descritivo"],
+  ];
+  for (const ci of summary.flatItems) {
+    if (ci.item.memorialDescritivo?.trim()) {
+      mdRows.push([
+        ci.itemCodePath,
+        ci.item.code,
+        ci.item.description,
+        ci.item.unit,
+        ci.item.memorialDescritivo.trim(),
+      ]);
+    }
+  }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(mdRows), "Memorial Descritivo");
 
   const safeName = budget.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "orcamento";
   XLSX.writeFile(wb, `${safeName}.xlsx`);
