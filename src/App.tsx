@@ -11,6 +11,10 @@ import { EncargosView } from "./components/EncargosView";
 import { CurvaAbcView } from "./components/CurvaAbcView";
 import { CronogramaView } from "./components/CronogramaView";
 import { MedicoesView } from "./components/MedicoesView";
+import { GanttView } from "./components/GanttView";
+import { RdoView } from "./components/RdoView";
+import { ComprasView } from "./components/ComprasView";
+import { FinanceiroView } from "./components/FinanceiroView";
 import { BasesView } from "./components/BasesView";
 import { RelatoriosView } from "./components/RelatoriosView";
 import { EmpresaView } from "./components/EmpresaView";
@@ -37,8 +41,16 @@ const MainRouter: React.FC = () => {
       return <CurvaAbcView />;
     case "cronograma":
       return <CronogramaView />;
+    case "gantt":
+      return <GanttView />;
     case "medicoes":
       return <MedicoesView />;
+    case "rdo":
+      return <RdoView />;
+    case "compras":
+      return <ComprasView />;
+    case "financeiro":
+      return <FinanceiroView />;
     case "bases":
       return <BasesView />;
     case "relatorios":

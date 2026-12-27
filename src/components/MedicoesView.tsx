@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
-import { ClipboardList, Plus, Trash2 } from "lucide-react";
+import { ClipboardList, Plus, Scale, Trash2, TrendingUp } from "lucide-react";
+import { ContractAdditivesPanel } from "./ContractAdditivesPanel";
 import type { MeasurementBulletin } from "../types";
 import { useApp } from "../context/AppContext";
 import { calculateBulletin } from "../lib/measurements";
@@ -13,6 +14,7 @@ export const MedicoesView: React.FC = () => {
     [activeBudget.measurements]
   );
 
+  const [subTab, setSubTab] = useState<"boletins" | "aditivos" | "incc">("boletins");
   const [selectedId, setSelectedId] = useState<string>(ordered[ordered.length - 1]?.id ?? "");
 
   const currentId = ordered.some((b) => b.id === selectedId)
@@ -84,6 +86,46 @@ export const MedicoesView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* Fase 3 Sub-tabs: Boletins | Aditivos Contratuais | Reajustamento INCC */}
+      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2.5">
+        <button
+          onClick={() => setSubTab("boletins")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === "boletins"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          <ClipboardList className="w-3.5 h-3.5" />
+          Boletins de Medição ({ordered.length})
+        </button>
+        <button
+          onClick={() => setSubTab("aditivos")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === "aditivos"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          <Scale className="w-3.5 h-3.5" />
+          Aditivos Contratuais — Lei 14.133 ({(activeBudget.additives ?? []).length})
+        </button>
+        <button
+          onClick={() => setSubTab("incc")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === "incc"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          Reajustamento INCC (FGV)
+        </button>
+      </div>
+
+      {subTab === "aditivos" && <ContractAdditivesPanel mode="aditivos" />}
+      {subTab === "incc" && <ContractAdditivesPanel mode="incc" />}
+      {subTab === "boletins" && (<div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
@@ -257,6 +299,7 @@ export const MedicoesView: React.FC = () => {
           </div>
         </>
       )}
+    </div>)}
     </div>
   );
 };

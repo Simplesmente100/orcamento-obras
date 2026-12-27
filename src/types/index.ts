@@ -266,6 +266,15 @@ export interface Budget {
   roundingConfig?: RoundingConfig;
   groupDiscounts?: Record<string, string>;
   revisions?: BudgetRevision[];
+  // Fase 3 — Gestão de Obra, Planejamento, Suprimentos, Contratos e Financeiro
+  gantt?: GanttPlan;
+  rdoEntries?: RdoEntry[];
+  suppliers?: Supplier[];
+  requisitions?: PurchaseRequisition[];
+  purchaseOrders?: PurchaseOrder[];
+  additives?: ContractAdditive[];
+  inccConfig?: InccConfig;
+  expenses?: FinancialExpense[];
   createdAt: string;
   updatedAt: string;
   notes?: string;
@@ -298,7 +307,211 @@ export type ActiveTab =
   | "encargos"
   | "curva-abc"
   | "cronograma"
+  | "gantt"
   | "medicoes"
+  | "rdo"
+  | "compras"
+  | "financeiro"
   | "bases"
   | "relatorios"
   | "empresa";
+
+
+// ======================== FASE 3 TYPES ========================
+
+export type GanttCalendarMode = "DIAS_UTEIS" | "DIAS_CORRIDOS";
+
+export interface GanttTask {
+  id: string;
+  stageId?: string | null;
+  code: string;
+  name: string;
+  durationDays: number;
+  predecessors: string[];
+  progressPercent: string;
+  baselineStartOffset?: number;
+  baselineDurationDays?: number;
+  notes?: string;
+}
+
+export interface GanttPlan {
+  projectStartDate: string; // YYYY-MM-DD
+  calendarMode: GanttCalendarMode;
+  tasks: GanttTask[];
+  baselineSavedAt?: string | null;
+}
+
+export type WeatherCondition = "SOL" | "NUBLADO" | "CHUVA" | "IMPRATICAVEL";
+
+export interface RdoWorkforceEntry {
+  id: string;
+  role: string;
+  ownCount: number;
+  outsourcedCount: number;
+}
+
+export interface RdoEquipmentEntry {
+  id: string;
+  name: string;
+  quantity: number;
+  status: "OPERANDO" | "PARADO" | "MANUTENCAO";
+}
+
+export interface RdoActivityEntry {
+  id: string;
+  stageId?: string | null;
+  description: string;
+  progressNote?: string;
+}
+
+export interface RdoPhotoEntry {
+  id: string;
+  caption: string;
+  dataUrl: string;
+  takenAt?: string;
+}
+
+export interface RdoEntry {
+  id: string;
+  number: number;
+  date: string; // YYYY-MM-DD
+  weatherMorning: WeatherCondition;
+  weatherAfternoon: WeatherCondition;
+  weatherNight: WeatherCondition;
+  workforce: RdoWorkforceEntry[];
+  equipment: RdoEquipmentEntry[];
+  activities: RdoActivityEntry[];
+  occurrences: string;
+  inspectionNotes: string;
+  photos: RdoPhotoEntry[];
+  status: "RASCUNHO" | "ASSINADO";
+  createdAt: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  cnpj: string;
+  contact: string;
+  email?: string;
+  phone?: string;
+  category: string;
+}
+
+export interface PurchaseRequisitionItem {
+  id: string;
+  code: string;
+  description: string;
+  unit: string;
+  category: string;
+  budgetedQuantity: string;
+  requestedQuantity: string;
+  budgetedUnitPrice: string;
+}
+
+export interface QuotationQuote {
+  supplierId: string;
+  unitPrice: string;
+  deliveryDays?: number;
+  paymentTerms?: string;
+  notes?: string;
+}
+
+export interface PurchaseRequisition {
+  id: string;
+  code: string;
+  title: string;
+  createdAt: string;
+  neededBy: string;
+  status: "ABERTA" | "COTACAO" | "APROVADA" | "CONCLUIDA";
+  items: PurchaseRequisitionItem[];
+  quotes: Record<string, QuotationQuote[]>;
+}
+
+export type PurchaseOrderStatus = "ABERTA" | "APROVADA" | "ENTREGUE" | "CANCELADA";
+
+export interface PurchaseOrderItem {
+  id: string;
+  code: string;
+  description: string;
+  unit: string;
+  quantity: string;
+  unitPrice: string;
+  budgetedUnitPrice: string;
+  stageId?: string | null;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  number: string;
+  requisitionId?: string | null;
+  supplierId: string;
+  supplierName: string;
+  stageId?: string | null;
+  issueDate: string;
+  expectedDelivery: string;
+  status: PurchaseOrderStatus;
+  notes: string;
+  items: PurchaseOrderItem[];
+}
+
+export type ContractWorkCategory = "OBRA_NOVA" | "REFORMA";
+
+export interface AdditiveItemChange {
+  id: string;
+  kind: "ALTERACAO" | "ITEM_NOVO";
+  itemId?: string | null;
+  stageId: string;
+  code: string;
+  description: string;
+  unit: string;
+  originalQuantity: string;
+  deltaQuantity: string;
+  unitPriceWithBdi: string;
+  justification?: string;
+}
+
+export interface ContractAdditive {
+  id: string;
+  number: number;
+  title: string;
+  date: string;
+  status: "RASCUNHO" | "APROVADO";
+  workCategory: ContractWorkCategory;
+  extraDays: number;
+  justification: string;
+  changes: AdditiveItemChange[];
+}
+
+export interface InccIndexEntry {
+  month: string; // YYYY-MM
+  label: string;
+  value: string;
+  series: "INCC-DI" | "INCC-M";
+}
+
+export interface InccConfig {
+  baseMonth: string;
+  baseIndex: string;
+  series: "INCC-DI" | "INCC-M";
+  indices: InccIndexEntry[];
+  appliedBulletins: Record<string, { targetMonth: string; targetIndex: string }>;
+}
+
+export type ExpenseStatus = "PREVISTO" | "PAGO";
+
+export interface FinancialExpense {
+  id: string;
+  invoiceNumber: string;
+  description: string;
+  stageId: string;
+  supplierId?: string | null;
+  supplierName: string;
+  purchaseOrderId?: string | null;
+  costCenter: string;
+  dueDate: string; // YYYY-MM-DD
+  paidDate?: string | null;
+  amount: string;
+  status: ExpenseStatus;
+  notes?: string;
+}

@@ -36,10 +36,12 @@ interface AppContextValue {
   setActiveBudgetId: (id: string) => void;
   createBudget: (budget: Budget) => void;
   updateBudget: (budget: Budget) => void;
+  updateActiveBudget: (updater: (b: Budget) => Budget) => void;
   duplicateBudget: (id: string) => Budget | null;
   deleteBudget: (id: string) => void;
   importBudgetJson: (budget: Budget) => void;
   bases: PriceBaseDataset[];
+  allBases: PriceBaseDataset[];
   customBase: PriceBaseDataset;
   updateCustomBase: (base: PriceBaseDataset) => void;
   importedBases: PriceBaseDataset[];
@@ -54,12 +56,30 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+function hydrateDemoFase3(list: Budget[]): Budget[] {
+  const demo = createDemoBudget();
+  return list.map((b) => {
+    if (b.id !== "demo-residencia-140") return b;
+    return {
+      ...b,
+      gantt: b.gantt ?? demo.gantt,
+      rdoEntries: b.rdoEntries ?? demo.rdoEntries,
+      suppliers: b.suppliers ?? demo.suppliers,
+      requisitions: b.requisitions ?? demo.requisitions,
+      purchaseOrders: b.purchaseOrders ?? demo.purchaseOrders,
+      additives: b.additives ?? demo.additives,
+      inccConfig: b.inccConfig ?? demo.inccConfig,
+      expenses: b.expenses ?? demo.expenses,
+    };
+  });
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
 
   const [budgets, setBudgets] = useState<Budget[]>(() => {
     const saved = loadBudgets();
-    return saved && saved.length > 0 ? saved : [createDemoBudget()];
+    return saved && saved.length > 0 ? hydrateDemoFase3(saved) : [createDemoBudget()];
   });
 
   const [activeBudgetId, setActiveBudgetIdState] = useState<string>(() => {
@@ -81,7 +101,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     loadBudgetsFromIdb().then((idbBudgets) => {
       if (idbBudgets && idbBudgets.length > 0) {
-        setBudgets(idbBudgets);
+        setBudgets(hydrateDemoFase3(idbBudgets));
       }
     });
     loadCustomBaseFromIdb().then((idbCustom) => {
@@ -112,6 +132,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateBudget = (updated: Budget) => {
     const stamped = { ...updated, updatedAt: new Date().toISOString() };
     setBudgets((prev) => prev.map((b) => (b.id === stamped.id ? stamped : b)));
+  };
+
+  const updateActiveBudget = (updater: (b: Budget) => Budget) => {
+    setBudgets((prev) =>
+      prev.map((b) =>
+        b.id === activeBudget.id
+          ? { ...updater(b), updatedAt: new Date().toISOString() }
+          : b
+      )
+    );
   };
 
   const duplicateBudget = (id: string): Budget | null => {
@@ -200,10 +230,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveBudgetId,
         createBudget,
         updateBudget,
+        updateActiveBudget,
         duplicateBudget,
         deleteBudget,
         importBudgetJson,
         bases,
+        allBases: bases,
         customBase,
         updateCustomBase,
         importedBases,
