@@ -107,6 +107,8 @@ function hydrateDemoFase3(list: Budget[]): Budget[] {
       additives: b.additives ?? demo.additives,
       inccConfig: b.inccConfig ?? demo.inccConfig,
       expenses: b.expenses ?? demo.expenses,
+      bidProposals: b.bidProposals ?? demo.bidProposals,
+      winningProposalId: b.winningProposalId !== undefined ? b.winningProposalId : demo.winningProposalId,
     };
   });
 }

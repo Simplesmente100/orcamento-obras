@@ -27,6 +27,10 @@ const EmpresaView = lazy(() => import("./components/EmpresaView").then((m) => ({
 const ContaEquipeView = lazy(() => import("./components/ContaEquipeView").then((m) => ({ default: m.ContaEquipeView })));
 const PlanosView = lazy(() => import("./components/PlanosView").then((m) => ({ default: m.PlanosView })));
 const AuditoriaView = lazy(() => import("./components/AuditoriaView").then((m) => ({ default: m.AuditoriaView })));
+const CubParametricView = lazy(() => import("./components/CubParametricView").then((m) => ({ default: m.CubParametricView })));
+const EvmView = lazy(() => import("./components/EvmView").then((m) => ({ default: m.EvmView })));
+const BidComparisonView = lazy(() => import("./components/BidComparisonView").then((m) => ({ default: m.BidComparisonView })));
+const ClientPortalView = lazy(() => import("./components/ClientPortalView").then((m) => ({ default: m.ClientPortalView })));
 
 const ViewSkeleton: React.FC = () => (
   <div className="animate-pulse space-y-4 p-2">
@@ -45,6 +49,7 @@ const ViewSkeleton: React.FC = () => (
     <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
   </div>
 );
+import { decodePortalSnapshot, extractPortalTokenFromHash, type ClientPortalSnapshot } from "./lib/clientPortal";
 import {
   applyThemeToDocument,
   cycleTheme,
@@ -67,6 +72,30 @@ import {
 
 const AppShell: React.FC = () => {
   const { activeTab, setActiveTab, company, activeBudget, budgets, importedBases } = useApp();
+
+  const [portalSnapshot, setPortalSnapshot] = useState<ClientPortalSnapshot | null>(() => {
+    if (typeof window === "undefined") return null;
+    const token = extractPortalTokenFromHash(window.location.hash);
+    return token ? decodePortalSnapshot(token) : null;
+  });
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const token = extractPortalTokenFromHash(window.location.hash);
+      setPortalSnapshot(token ? decodePortalSnapshot(token) : null);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  const handleExitPortal = () => {
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    setPortalSnapshot(null);
+    markAppEntered();
+    setSurface("app");
+  };
 
   const [surface, setSurface] = useState<AppSurface>(() => {
     if (typeof window === "undefined") return "landing";
@@ -215,6 +244,14 @@ const AppShell: React.FC = () => {
     setWizardOpen(false);
   };
 
+  if (portalSnapshot) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center text-slate-500 text-sm">Carregando Portal do Cliente...</div>}>
+        <ClientPortalView standaloneSnapshot={portalSnapshot} onExitStandalone={handleExitPortal} />
+      </Suspense>
+    );
+  }
+
   if (surface === "landing") {
     return (
       <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando OrçaObras Pro...</div>}><LandingView
@@ -254,6 +291,8 @@ const AppShell: React.FC = () => {
         return <BudgetsView />;
       case "planilha":
         return <PlanilhaView />;
+      case "parametrico-cub":
+        return <CubParametricView />;
       case "bim":
         return <BimImportView />;
       case "composicoes":
@@ -276,10 +315,16 @@ const AppShell: React.FC = () => {
         return <ComprasView />;
       case "financeiro":
         return <FinanceiroView />;
+      case "evm":
+        return <EvmView />;
+      case "propostas":
+        return <BidComparisonView />;
       case "bases":
         return <BasesView />;
       case "relatorios":
         return <RelatoriosView />;
+      case "portal-cliente":
+        return <ClientPortalView />;
       case "empresa":
         return <EmpresaView />;
       case "conta-equipe":

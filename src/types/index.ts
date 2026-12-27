@@ -275,6 +275,9 @@ export interface Budget {
   additives?: ContractAdditive[];
   inccConfig?: InccConfig;
   expenses?: FinancialExpense[];
+  // Sprint 6B — Mapa Comparativo de Propostas de Empreiteiras
+  bidProposals?: ContractorBidProposal[];
+  winningProposalId?: string | null;
   // Fase 4 — Sincronização em Nuvem
   cloudVersion?: number;
   cloudSyncedAt?: string | null;
@@ -320,6 +323,10 @@ export type ActiveTab =
   | "empresa"
   | "conta-equipe"
   | "planos"
+  | "parametrico-cub"
+  | "evm"
+  | "propostas"
+  | "portal-cliente"
   | "auditoria";
 
 
@@ -631,4 +638,17 @@ export interface SaasState {
   auditLogs: AuditLogEntry[];
   cloudSession: CloudSession | null;
   lastSync: CloudSyncSummary | null;
+}
+
+// ======================== SPRINT 6B TYPES ========================
+
+export interface ContractorBidProposal {
+  id: string;
+  contractorName: string;
+  cnpj: string;
+  deliveryDays: number;
+  notes: string;
+  /** stageId -> proposed total value (decimal string in BRL) */
+  stagePrices: Record<string, string>;
+  createdAt: string;
 }
