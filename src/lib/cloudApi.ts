@@ -1,0 +1,168 @@
+/**
+ * Cliente HTTP Sprint 6C — Recuperação de senha, convites por e-mail,
+ * upload de mídia do RDO (S3/R2 ou disco local) e status do catálogo de bases na nuvem.
+ */
+import type { UserRole } from "../types";
+
+function cleanBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+async function requestJson<T>(
+  baseUrl: string,
+  path: string,
+  options: RequestInit = {},
+  token?: string | null
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  const resp = await fetch(`${cleanBaseUrl(baseUrl)}${path}`, {
+    ...options,
+    headers,
+  });
+  if (!resp.ok) {
+    let detail = `Erro HTTP ${resp.status}`;
+    try {
+      const err = await resp.json();
+      if (err?.detail) detail = String(err.detail);
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  if (resp.status === 204) {
+    return undefined as T;
+  }
+  return (await resp.json()) as T;
+}
+
+export interface SimpleOkResponse {
+  ok: boolean;
+  message: string;
+}
+
+export interface OrgInvitationResponse {
+  id: string;
+  org_id: string;
+  email: string;
+  display_name: string;
+  role: UserRole;
+  status: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface UploadedMediaAsset {
+  id: string;
+  org_id: string;
+  budget_id: string | null;
+  rdo_id: string | null;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  storage_mode: string;
+  url: string;
+  created_at: string;
+}
+
+export interface CloudBaseSourceStatus {
+  source_key: string;
+  display_name: string;
+  region: string | null;
+  reference_code: string | null;
+  latest_reference_key: string | null;
+  items_count: number;
+  compositions_count: number;
+  updated_at: string | null;
+}
+
+export interface CloudBasesCatalogStatus {
+  storage_mode: string;
+  sources_count: number;
+  total_items: number;
+  total_compositions: number;
+  latest_reference_key: string | null;
+  last_sync_at: string | null;
+  sources: CloudBaseSourceStatus[];
+}
+
+export function forgotPassword(baseUrl: string, email: string): Promise<SimpleOkResponse> {
+  return requestJson<SimpleOkResponse>(baseUrl, "/api/v1/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email: email.trim().toLowerCase() }),
+  });
+}
+
+export function resetPassword(
+  baseUrl: string,
+  token: string,
+  newPassword: string
+): Promise<SimpleOkResponse> {
+  return requestJson<SimpleOkResponse>(baseUrl, "/api/v1/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token: token.trim(), new_password: newPassword }),
+  });
+}
+
+export function inviteMember(
+  baseUrl: string,
+  accessToken: string,
+  input: { email: string; displayName?: string; role: UserRole }
+): Promise<OrgInvitationResponse> {
+  return requestJson<OrgInvitationResponse>(
+    baseUrl,
+    "/api/v1/org/invite",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        email: input.email.trim().toLowerCase(),
+        display_name: (input.displayName ?? "").trim(),
+        role: input.role,
+      }),
+    },
+    accessToken
+  );
+}
+
+export function uploadMedia(
+  baseUrl: string,
+  accessToken: string,
+  input: { dataUrl: string; filename: string; budgetId?: string; rdoId?: string }
+): Promise<UploadedMediaAsset> {
+  return requestJson<UploadedMediaAsset>(
+    baseUrl,
+    "/api/v1/media/upload",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        data_url: input.dataUrl,
+        filename: input.filename,
+        budget_id: input.budgetId ?? null,
+        rdo_id: input.rdoId ?? null,
+      }),
+    },
+    accessToken
+  );
+}
+
+export function deleteMedia(
+  baseUrl: string,
+  accessToken: string,
+  assetId: string
+): Promise<void> {
+  return requestJson<void>(
+    baseUrl,
+    `/api/v1/media/${encodeURIComponent(assetId)}`,
+    { method: "DELETE" },
+    accessToken
+  );
+}
+
+export function getCloudBasesStatus(baseUrl: string): Promise<CloudBasesCatalogStatus> {
+  return requestJson<CloudBasesCatalogStatus>(baseUrl, "/api/bases/catalog/status");
+}

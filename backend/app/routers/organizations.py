@@ -1,16 +1,23 @@
 """Rotas de organização multi-tenant e gestão de equipe/RBAC."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..audit import record_audit
-from ..deps import AuthContext, get_current_context, get_db
-from ..models import OrganizationMember, User
+from ..config import Settings
+from ..deps import AuthContext, get_client_ip, get_current_context, get_db, get_settings
+from ..email_service import render_invite_email
+from ..models import Organization, OrganizationMember, OrgInvitation, User, utcnow
 from ..plans import enforce_member_quota, get_plan
 from ..security import VALID_ROLES, hash_password, require_role_permission
+from .auth import _session_payload
 
 router = APIRouter(prefix="/api/v1", tags=["organizations"])
 
@@ -27,8 +34,30 @@ class InviteMemberInput(BaseModel):
     password: str | None = Field(default=None, min_length=6, max_length=128)
 
 
+class EmailInviteInput(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    display_name: str = Field(default="", max_length=200)
+    role: str = Field(default="ORCAMENTISTA")
+
+
+class AcceptInviteInput(BaseModel):
+    token: str = Field(..., min_length=10, max_length=255)
+    full_name: str | None = Field(default=None, min_length=2, max_length=200)
+    password: str | None = Field(default=None, min_length=6, max_length=128)
+
+
 class UpdateMemberRoleInput(BaseModel):
     role: str
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 @router.get("/organizations/current")
@@ -171,6 +200,170 @@ def invite_member(
         "status": member.status,
         "created_at": member.created_at.isoformat(),
     }
+
+
+@router.post("/org/invite", status_code=status.HTTP_201_CREATED)
+def send_org_invite(
+    body: EmailInviteInput,
+    request: Request,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    if ctx.membership.role not in ("OWNER", "ADMIN"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas OWNER ou ADMIN pode enviar convites por e-mail.",
+        )
+
+    role = body.role.upper()
+    if role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail=f"Papel inválido: '{role}'.")
+
+    current_count = db.execute(
+        select(func.count(OrganizationMember.id)).where(
+            OrganizationMember.organization_id == ctx.organization.id
+        )
+    ).scalar_one()
+    enforce_member_quota(ctx.organization.plan_key, current_count)
+
+    email = body.email.strip().lower()
+    existing_member = db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.organization_id == ctx.organization.id,
+            OrganizationMember.invited_email == email,
+            OrganizationMember.status == "ACTIVE",
+        )
+    ).scalar_one_or_none()
+    if existing_member is not None:
+        raise HTTPException(status_code=409, detail="Este e-mail já é membro ativo da organização.")
+
+    raw_token = secrets.token_urlsafe(32)
+    invitation = OrgInvitation(
+        org_id=ctx.organization.id,
+        email=email,
+        display_name=(body.display_name or email.split("@")[0]).strip(),
+        role=role,
+        token_hash=_hash_token(raw_token),
+        invited_by=ctx.user.id,
+        expires_at=utcnow() + timedelta(days=7),
+    )
+    db.add(invitation)
+    db.flush()
+
+    record_audit(
+        db,
+        organization_id=ctx.organization.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="ORG_INVITE_SENT",
+        resource_type="org_invitation",
+        resource_id=invitation.id,
+        details={"email": email, "role": role},
+        ip_address=ctx.ip_address,
+    )
+    db.commit()
+
+    subject, html, text = render_invite_email(
+        org_name=ctx.organization.name,
+        inviter_name=ctx.user.full_name,
+        role=role,
+        token=raw_token,
+        app_base_url=settings.app_base_url,
+    )
+    request.app.state.email_service.send(
+        to=email,
+        subject=subject,
+        html=html,
+        text=text,
+        metadata={"type": "org_invite", "invitation_id": invitation.id, "token": raw_token},
+    )
+
+    return {
+        "id": invitation.id,
+        "org_id": invitation.org_id,
+        "email": invitation.email,
+        "display_name": invitation.display_name,
+        "role": invitation.role,
+        "status": "PENDING",
+        "expires_at": invitation.expires_at.isoformat(),
+        "created_at": invitation.created_at.isoformat(),
+    }
+
+
+@router.post("/org/accept-invite")
+def accept_org_invite(
+    body: AcceptInviteInput,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    ip = get_client_ip(request) or "unknown"
+    token_hash = _hash_token(body.token.strip())
+    invitation = db.execute(
+        select(OrgInvitation).where(OrgInvitation.token_hash == token_hash)
+    ).scalar_one_or_none()
+
+    if invitation is None or invitation.accepted_at is not None:
+        raise HTTPException(status_code=400, detail="Convite inválido ou já aceito.")
+    if _as_utc(invitation.expires_at) < utcnow():
+        raise HTTPException(status_code=400, detail="Convite expirado.")
+
+    org = db.get(Organization, invitation.org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Organização do convite não encontrada.")
+
+    user = db.execute(select(User).where(User.email == invitation.email)).scalar_one_or_none()
+    if user is None:
+        if not body.password:
+            raise HTTPException(
+                status_code=400,
+                detail="Informe uma senha (mínimo 6 caracteres) para criar sua conta ao aceitar o convite.",
+            )
+        user = User(
+            email=invitation.email,
+            full_name=(body.full_name or invitation.display_name or invitation.email.split("@")[0]).strip(),
+            password_hash=hash_password(body.password),
+        )
+        db.add(user)
+        db.flush()
+
+    membership = db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.organization_id == org.id,
+            OrganizationMember.invited_email == invitation.email,
+        )
+    ).scalar_one_or_none()
+
+    if membership is None:
+        membership = OrganizationMember(
+            organization_id=org.id,
+            user_id=user.id,
+            invited_email=invitation.email,
+            display_name=body.full_name.strip() if body.full_name else user.full_name,
+            role=invitation.role,
+            status="ACTIVE",
+        )
+        db.add(membership)
+    else:
+        membership.user_id = user.id
+        membership.role = invitation.role
+        membership.status = "ACTIVE"
+
+    invitation.accepted_at = utcnow()
+    record_audit(
+        db,
+        organization_id=org.id,
+        user_id=user.id,
+        user_email=user.email,
+        action="ORG_INVITE_ACCEPTED",
+        resource_type="org_invitation",
+        resource_id=invitation.id,
+        details={"email": user.email, "role": invitation.role},
+        ip_address=ip,
+    )
+    db.commit()
+    return _session_payload(user, org, membership, settings)
 
 
 @router.patch("/members/{member_id}")

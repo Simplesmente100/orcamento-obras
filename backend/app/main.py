@@ -1,4 +1,4 @@
-"""Aplicação FastAPI SaaS Comercial — OrçaObras Pro (Fase 4)."""
+"""Aplicação FastAPI SaaS Comercial — OrçaObras Pro (Sprint 6C)."""
 from __future__ import annotations
 
 import json
@@ -12,8 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from .bases_service import load_catalog
 from .config import Settings, load_settings
 from .database import Base, build_engine, build_session_factory, check_db_health
-from .routers import audit, auth, bases, billing, budgets, organizations
+from .email_service import EmailService
+from .routers import audit, auth, bases, billing, budgets, media, organizations
 from .security import AuthRateLimiter
+from .storage import MediaStorage
 
 logger = logging.getLogger("orcaobras.api")
 if not logger.handlers:
@@ -31,10 +33,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="OrçaObras Pro SaaS API",
-        version="4.0.0",
+        version="4.1.0",
         description=(
             "Plataforma SaaS multi-tenant de orçamentação de obras com autenticação JWT, "
-            "RBAC, trilha de auditoria, cobrança Asaas/Stripe e bases oficiais isoladas por source_key."
+            "RBAC, trilha de auditoria, cobrança Asaas/Stripe, storage S3/R2, e-mail transacional "
+            "e bases oficiais isoladas por source_key."
         ),
     )
 
@@ -42,6 +45,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.rate_limiter = AuthRateLimiter(cfg.auth_rate_limit_per_min)
+    app.state.media_storage = MediaStorage(cfg)
+    app.state.email_service = EmailService(cfg)
 
     allow_credentials = cfg.cors_origins != ["*"]
     app.add_middleware(
@@ -74,8 +79,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok" if db_ok else "degraded",
             "service": "orcaobras-pro-api",
-            "version": "4.0.0",
+            "version": "4.1.0",
             "database": {"connected": db_ok, "dialect": dialect},
+            "media_storage": app.state.media_storage.mode,
+            "email_provider": app.state.email_service.provider,
             "bases_catalog": {
                 "path": str(cfg.bases_dir / "catalog.json"),
                 "bases_count": len(catalog.get("bases", [])),
@@ -90,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(billing.router)
     app.include_router(audit.router)
     app.include_router(bases.router)
+    app.include_router(media.router)
 
     return app
 

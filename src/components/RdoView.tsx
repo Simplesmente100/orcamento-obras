@@ -16,6 +16,8 @@ import {
 import { useApp } from "../context/AppContext";
 import type { RdoEntry, WeatherCondition } from "../types";
 import { exportRdoToPdf } from "../lib/exportRdoPdf";
+import { compressRdoImage, formatFileSize } from "../lib/imageCompression";
+import { deleteMedia, uploadMedia } from "../lib/cloudApi";
 
 const WEATHER_OPTIONS: Array<{
   value: WeatherCondition;
@@ -29,37 +31,10 @@ const WEATHER_OPTIONS: Array<{
   { value: "IMPRATICAVEL", label: "Impratic.", icon: CloudLightning, activeClass: "bg-red-100 text-red-800 border-red-300" },
 ];
 
-/** Resize uploaded photo via offscreen canvas so IndexedDB stays fast and light */
-function compressImageFile(file: File, maxDim = 960): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Erro ao ler imagem"));
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL("image/jpeg", 0.78));
-      };
-      img.onerror = () => resolve(String(reader.result));
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 export const RdoView: React.FC = () => {
-  const { activeBudget, updateActiveBudget, company } = useApp();
+  const { activeBudget, updateActiveBudget, company, saas, apiConfig } = useApp();
+  const [photoStatus, setPhotoStatus] = useState<string | null>(null);
   const entries = useMemo(
     () => [...(activeBudget?.rdoEntries ?? [])].sort((a, b) => b.date.localeCompare(a.date)),
     [activeBudget]
@@ -115,17 +90,52 @@ export const RdoView: React.FC = () => {
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!selected || !e.target.files?.length) return;
     const files = Array.from(e.target.files);
-    const added: Array<{ id: string; caption: string; dataUrl: string; takenAt: string }> = [];
+    setPhotoStatus(`Compactando ${files.length} foto(s)...`);
+    const added: RdoEntry["photos"] = [];
+    let uploadedCloudCount = 0;
+    const canUploadCloud = Boolean(apiConfig.enabled && apiConfig.baseUrl && saas.cloudSession?.accessToken);
+
     for (const f of files) {
-      const dataUrl = await compressImageFile(f);
+      const compressed = await compressRdoImage(f, { maxDimension: 1280, quality: 0.78 });
+      let cloudAssetId: string | undefined;
+      let cloudUrl: string | undefined;
+
+      if (canUploadCloud && saas.cloudSession) {
+        try {
+          const uploaded = await uploadMedia(apiConfig.baseUrl, saas.cloudSession.accessToken, {
+            dataUrl: compressed.dataUrl,
+            filename: compressed.filename,
+            budgetId: activeBudget.id,
+            rdoId: selected.id,
+          });
+          cloudAssetId = uploaded.id;
+          cloudUrl = uploaded.url;
+          uploadedCloudCount += 1;
+        } catch {
+          // Mantém cópia compactada em IndexedDB se o upload falhar ou ficar offline
+        }
+      }
+
       added.push({
         id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         caption: f.name.replace(/\.[^.]+$/, ""),
-        dataUrl,
+        dataUrl: compressed.dataUrl,
         takenAt: new Date().toISOString(),
+        sizeBytes: compressed.compressedBytes,
+        originalBytes: compressed.originalBytes,
+        reductionPercent: compressed.reductionPercent,
+        cloudAssetId,
+        cloudUrl,
       });
     }
+
     updateRdo(selected.id, (r) => ({ ...r, photos: [...r.photos, ...added] }));
+    const totalKb = formatFileSize(added.reduce((sum, p) => sum + (p.sizeBytes ?? 0), 0));
+    setPhotoStatus(
+      uploadedCloudCount > 0
+        ? `${added.length} foto(s) compactada(s) (${totalKb}) e enviada(s) para o storage na nuvem.`
+        : `${added.length} foto(s) compactada(s) (${totalKb}) e salva(s) offline no IndexedDB.`
+    );
     e.target.value = "";
   };
 
@@ -595,6 +605,9 @@ export const RdoView: React.FC = () => {
                   <input type="file" accept="image/*" multiple onChange={handlePhotoUpload} className="hidden" />
                 </label>
               </div>
+              {photoStatus && (
+                <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs text-blue-800">{photoStatus}</div>
+              )}
               {selected.photos.length === 0 ? (
                 <div className="text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg p-5 text-center">
                   Nenhuma foto anexada neste RDO. As imagens anexadas são compactadas e incluídas automaticamente no PDF.
@@ -603,7 +616,24 @@ export const RdoView: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                   {selected.photos.map((ph) => (
                     <div key={ph.id} className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
-                      <img src={ph.dataUrl} alt={ph.caption} className="w-full h-36 object-cover" />
+                      <div className="relative">
+                        <img src={ph.dataUrl} alt={ph.caption} className="w-full h-36 object-cover" />
+                        <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1">
+                          {ph.sizeBytes ? (
+                            <span className="rounded bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-white">
+                              {formatFileSize(ph.sizeBytes)}
+                              {ph.reductionPercent && ph.reductionPercent > 0 ? ` (-${ph.reductionPercent}%)` : ""}
+                            </span>
+                          ) : null}
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              ph.cloudAssetId ? "bg-emerald-600/90 text-white" : "bg-slate-800/75 text-slate-100"
+                            }`}
+                          >
+                            {ph.cloudAssetId ? "Nuvem" : "Local"}
+                          </span>
+                        </div>
+                      </div>
                       <div className="p-2 flex items-center gap-1.5">
                         <input
                           value={ph.caption}
@@ -617,12 +647,15 @@ export const RdoView: React.FC = () => {
                           className="flex-1 text-xs border border-slate-200 rounded px-2 py-1 bg-white"
                         />
                         <button
-                          onClick={() =>
+                          onClick={() => {
+                            if (ph.cloudAssetId && apiConfig.baseUrl && saas.cloudSession?.accessToken) {
+                              void deleteMedia(apiConfig.baseUrl, saas.cloudSession.accessToken, ph.cloudAssetId).catch(() => {});
+                            }
                             updateRdo(selected.id, (r) => ({
                               ...r,
                               photos: r.photos.filter((x) => x.id !== ph.id),
-                            }))
-                          }
+                            }));
+                          }}
                           className="text-slate-400 hover:text-red-600 p-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

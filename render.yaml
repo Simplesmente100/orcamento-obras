@@ -1,0 +1,59 @@
+# Blueprint de produção — OrçaObras Pro SaaS (Render.com)
+databases:
+  - name: orcaobras-db
+    plan: free
+    databaseName: orcaobras
+    user: orcaobras
+
+services:
+  - type: web
+    name: orcaobras-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: orcaobras-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ORCAOBRAS_JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://simplesmente100.github.io,http://localhost:5173
+      - key: ORCAOBRAS_CORS_ORIGINS
+        value: https://simplesmente100.github.io,http://localhost:5173
+      - key: ORCAOBRAS_APP_URL
+        value: https://simplesmente100.github.io/orcamento-obras
+      - key: ORCAOBRAS_BASES_DIR
+        value: /tmp/orcaobras_bases
+      - key: ORCAOBRAS_SEED_CLOUD_BASES
+        value: "true"
+      - key: MEDIA_LOCAL_DIR
+        value: /tmp/orcaobras_media
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_PUBLIC_BASE_URL
+        sync: false
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: EMAIL_FROM
+        value: OrçaObras Pro <noreply@orcaobras.pro>
+      - key: RESEND_API_KEY
+        sync: false
+      - key: ASAAS_API_KEY
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false

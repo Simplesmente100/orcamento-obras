@@ -9,3 +9,8 @@ __pycache__
 .pytest_cache
 *.db
 *.sqlite-journal
+backend/.venv/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/

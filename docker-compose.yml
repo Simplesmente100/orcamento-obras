@@ -26,14 +26,26 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
       ORCAOBRAS_BASES_PG_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
       ORCAOBRAS_BASES_DIR: /data/bases
+      ORCAOBRAS_SEED_CLOUD_BASES: ${ORCAOBRAS_SEED_CLOUD_BASES:-true}
+      MEDIA_LOCAL_DIR: /data/media
       ORCAOBRAS_JWT_SECRET: ${ORCAOBRAS_JWT_SECRET:-troque-esta-chave-em-producao}
       ORCAOBRAS_CORS_ORIGINS: ${ORCAOBRAS_CORS_ORIGINS:-http://localhost:8080,https://simplesmente100.github.io}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-dev}
+      EMAIL_FROM: ${EMAIL_FROM:-OrçaObras Pro <noreply@orcaobras.pro>}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
       ASAAS_API_KEY: ${ASAAS_API_KEY:-}
       ASAAS_WEBHOOK_TOKEN: ${ASAAS_WEBHOOK_TOKEN:-troque-token-asaas}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_troque_stripe}
     volumes:
       - bases_data:/data/bases
+      - media_data:/data/media
     ports:
       - "8000:8000"
 
@@ -63,8 +75,10 @@ services:
       ORCAOBRAS_SYNC_SOURCES: sinapi,seinfra_ce,sicro,orse
     volumes:
       - bases_data:/data/bases
+    entrypoint: []
     command: ["python", "-m", "worker.sync_bases", "--schedule-monthly", "--day", "10", "--hour", "3", "--sync-sqlite-to-pg"]
 
 volumes:
   pgdata:
   bases_data:
+  media_data:

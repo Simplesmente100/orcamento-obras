@@ -13,6 +13,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { forgotPassword, inviteMember as sendEmailOrgInvite, resetPassword } from "../lib/cloudApi";
 import type { UserRole } from "../types";
 import {
   ALL_ROLES,
@@ -54,7 +55,10 @@ export const ContaEquipeView: React.FC = () => {
   const [checkingHealth, setCheckingHealth] = useState(false);
 
   // Auth form
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authMode, setAuthMode] = useState<"login" | "register" | "forgot" | "reset">("login");
+  const [resetToken, setResetToken] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
@@ -142,23 +146,46 @@ export const ContaEquipeView: React.FC = () => {
 
     if (isCloudMode && saas.cloudSession) {
       try {
-        const added = await inviteCloudMember(apiConfig.baseUrl, saas.cloudSession.accessToken, {
+        const inv = await sendEmailOrgInvite(apiConfig.baseUrl, saas.cloudSession.accessToken, {
           email: inviteEmail,
           displayName: inviteName,
           role: inviteRole,
         });
-        setTeamMembers([...saas.members, added]);
+        setTeamMembers([
+          ...saas.members,
+          {
+            id: inv.id,
+            email: inv.email,
+            displayName: inv.display_name || inviteName,
+            role: inv.role,
+            status: "INVITED",
+            createdAt: inv.created_at,
+          },
+        ]);
         setInviteName("");
         setInviteEmail("");
-        setTeamMsg("Membro convidado na nuvem com sucesso.");
+        setTeamMsg(`Convite enviado por e-mail para ${inv.email} (válido por 7 dias).`);
       } catch (err) {
-        setTeamMsg(err instanceof Error ? err.message : "Erro ao convidar membro.");
+        // Fallback para /api/v1/members caso o servidor esteja em versão anterior
+        try {
+          const added = await inviteCloudMember(apiConfig.baseUrl, saas.cloudSession.accessToken, {
+            email: inviteEmail,
+            displayName: inviteName,
+            role: inviteRole,
+          });
+          setTeamMembers([...saas.members, added]);
+          setInviteName("");
+          setInviteEmail("");
+          setTeamMsg("Membro convidado na nuvem com sucesso.");
+        } catch (innerErr) {
+          setTeamMsg(innerErr instanceof Error ? innerErr.message : err instanceof Error ? err.message : "Erro ao convidar membro.");
+        }
       }
     } else {
       addLocalMember({ email: inviteEmail, displayName: inviteName, role: inviteRole });
       setInviteName("");
       setInviteEmail("");
-      setTeamMsg("Membro adicionado à equipe local.");
+      setTeamMsg("Membro adicionado à equipe local (Modo Offline — conecte à API para enviar convite por e-mail).");
     }
   };
 
@@ -339,30 +366,95 @@ export const ContaEquipeView: React.FC = () => {
                   />
                 </>
               )}
-              <input
-                required
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="E-mail corporativo"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-              <input
-                required
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Senha (mínimo 6 caracteres)"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
+              {authMode !== "reset" && (
+                <input
+                  required
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="E-mail corporativo"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              )}
+              {(authMode === "login" || authMode === "register") && (
+                <input
+                  required
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Senha (mínimo 6 caracteres)"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              )}
+              {authMode === "reset" && (
+                <>
+                  <input
+                    required
+                    value={resetToken}
+                    onChange={(e) => setResetToken(e.target.value)}
+                    placeholder="Token de recuperação recebido por e-mail"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                  />
+                  <input
+                    required
+                    type="password"
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Nova senha (mínimo 6 caracteres)"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </>
+              )}
+              {authNotice && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 font-medium">
+                  {authNotice}
+                </div>
+              )}
               {authError && <div className="text-xs text-rose-600 font-medium">{authError}</div>}
               <button
                 type="submit"
                 disabled={authBusy}
                 className="w-full rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
               >
-                {authBusy ? "Conectando..." : authMode === "register" ? "Criar Organização na Nuvem" : "Entrar com JWT"}
+                {authBusy
+                  ? "Conectando..."
+                  : authMode === "register"
+                  ? "Criar Organização na Nuvem"
+                  : authMode === "forgot"
+                  ? "Enviar link de recuperação"
+                  : authMode === "reset"
+                  ? "Redefinir senha com token"
+                  : "Entrar com JWT"}
               </button>
+              <div className="flex items-center justify-between pt-1 text-xs">
+                {authMode === "login" ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { setAuthMode("forgot"); setAuthError(null); }}
+                      className="text-brand-600 hover:underline font-medium"
+                    >
+                      Esqueci minha senha
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setAuthMode("reset"); setAuthError(null); }}
+                      className="text-slate-500 hover:underline"
+                    >
+                      Já tenho um token
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => { setAuthMode("login"); setAuthError(null); }}
+                    className="text-brand-600 hover:underline font-medium"
+                  >
+                    Voltar para login
+                  </button>
+                )}
+              </div>
             </form>
           )}
         </div>

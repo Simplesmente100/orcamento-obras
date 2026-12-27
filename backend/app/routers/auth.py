@@ -1,7 +1,10 @@
 """Rotas de autenticação JWT (/api/v1/auth/*)."""
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -12,7 +15,8 @@ from sqlalchemy.orm import Session
 from ..audit import record_audit
 from ..config import Settings
 from ..deps import AuthContext, get_client_ip, get_current_context, get_db, get_settings
-from ..models import Organization, OrganizationMember, User
+from ..email_service import render_password_reset_email
+from ..models import Organization, OrganizationMember, PasswordResetToken, User, utcnow
 from ..security import ROLE_PERMISSIONS, decode_jwt, encode_jwt, hash_password, verify_password
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -33,6 +37,25 @@ class LoginInput(BaseModel):
 
 class RefreshInput(BaseModel):
     refresh_token: str = Field(..., min_length=10)
+
+
+class ForgotPasswordInput(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+
+
+class ResetPasswordInput(BaseModel):
+    token: str = Field(..., min_length=10, max_length=255)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _slugify(value: str) -> str:
@@ -112,7 +135,6 @@ def register(
     )
     db.add(membership)
 
-    # Vincula convites pendentes feitos anteriormente para este e-mail
     pending_invites = db.execute(
         select(OrganizationMember).where(
             OrganizationMember.invited_email == email,
@@ -203,6 +225,77 @@ def refresh_token(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Associação removida.")
 
     return _session_payload(user, org, membership, settings)
+
+
+@router.post("/forgot-password")
+def forgot_password(
+    body: ForgotPasswordInput,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    ip = get_client_ip(request) or "unknown"
+    request.app.state.rate_limiter.check(f"forgot:{ip}")
+
+    email = body.email.strip().lower()
+    user = db.execute(select(User).where(User.email == email, User.is_active.is_(True))).scalar_one_or_none()
+    if user is not None:
+        raw_token = secrets.token_urlsafe(32)
+        reset_row = PasswordResetToken(
+            user_id=user.id,
+            token_hash=_hash_token(raw_token),
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+        db.add(reset_row)
+        db.commit()
+
+        subject, html, text = render_password_reset_email(
+            user_name=user.full_name,
+            token=raw_token,
+            app_base_url=settings.app_base_url,
+        )
+        request.app.state.email_service.send(
+            to=user.email,
+            subject=subject,
+            html=html,
+            text=text,
+            metadata={"type": "password_reset", "user_id": user.id, "token": raw_token},
+        )
+
+    return {
+        "ok": True,
+        "message": "Se o e-mail estiver cadastrado, enviaremos as instruções para redefinição de senha.",
+    }
+
+
+@router.post("/reset-password")
+def reset_password(
+    body: ResetPasswordInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ip = get_client_ip(request) or "unknown"
+    request.app.state.rate_limiter.check(f"reset:{ip}")
+
+    token_hash = _hash_token(body.token.strip())
+    reset_row = db.execute(
+        select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+    ).scalar_one_or_none()
+
+    if reset_row is None or reset_row.used_at is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Token de recuperação inválido ou já utilizado.")
+    if _as_utc(reset_row.expires_at) < utcnow():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Token de recuperação expirado.")
+
+    user = db.get(User, reset_row.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Usuário inválido.")
+
+    user.password_hash = hash_password(body.new_password)
+    reset_row.used_at = utcnow()
+    db.commit()
+
+    return {"ok": True, "message": "Senha redefinida com sucesso."}
 
 
 @router.get("/me")

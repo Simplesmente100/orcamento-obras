@@ -1,6 +1,9 @@
 """Rotas de consulta às bases oficiais (/api/bases/*) e status do pipeline mensal."""
 from __future__ import annotations
 
+import sqlite3
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,6 +16,24 @@ from ..models import BaseSyncRun
 router = APIRouter(tags=["bases"])
 
 
+def _inspect_sqlite_counts(db_path: Path) -> tuple[int, int, str | None]:
+    if not db_path.exists():
+        return 0, 0, None
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        items_count = conn.execute("SELECT COUNT(DISTINCT code) FROM items").fetchone()[0]
+        comps_count = conn.execute("SELECT COUNT(DISTINCT code) FROM compositions").fetchone()[0]
+        ref_row = conn.execute(
+            "SELECT reference_key FROM base_references ORDER BY reference_code DESC, regime DESC LIMIT 1"
+        ).fetchone()
+        latest_ref = ref_row[0] if ref_row else None
+        return int(items_count), int(comps_count), latest_ref
+    except Exception:
+        return 0, 0, None
+    finally:
+        conn.close()
+
+
 @router.get("/api/bases")
 def list_bases(settings: Settings = Depends(get_settings)):
     catalog = load_catalog(settings.bases_dir)
@@ -21,6 +42,63 @@ def list_bases(settings: Settings = Depends(get_settings)):
         "updated_at": catalog.get("updated_at"),
         "storage_mode": "postgres_multi_schema" if settings.bases_pg_url else "sqlite_per_source",
         "bases": catalog.get("bases", []),
+    }
+
+
+@router.get("/api/bases/catalog/status")
+def catalog_status(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    catalog = load_catalog(settings.bases_dir)
+    sources = []
+    total_items = 0
+    total_compositions = 0
+    latest_reference_key: str | None = None
+
+    for entry in catalog.get("bases", []):
+        source_key = entry.get("source_key", "")
+        db_file = entry.get("database") or entry.get("file") or f"{source_key}.sqlite"
+        items_c, comps_c, ref_key = _inspect_sqlite_counts(settings.bases_dir / db_file)
+        if items_c == 0 and isinstance(entry.get("items_count"), int):
+            items_c = entry["items_count"]
+        if comps_c == 0 and isinstance(entry.get("compositions_count"), int):
+            comps_c = entry["compositions_count"]
+        ref_key = ref_key or entry.get("latest_reference_key")
+        if ref_key and latest_reference_key is None:
+            latest_reference_key = ref_key
+        total_items += items_c
+        total_compositions += comps_c
+        sources.append(
+            {
+                "source_key": source_key,
+                "display_name": entry.get("display_name") or source_key.upper(),
+                "region": entry.get("region"),
+                "reference_code": entry.get("reference_code"),
+                "latest_reference_key": ref_key,
+                "items_count": items_c,
+                "compositions_count": comps_c,
+                "updated_at": entry.get("updated_at") or catalog.get("updated_at"),
+            }
+        )
+
+    last_run = db.execute(
+        select(BaseSyncRun).order_by(BaseSyncRun.started_at.desc()).limit(1)
+    ).scalar_one_or_none()
+    last_sync_at = (
+        (last_run.finished_at or last_run.started_at).isoformat()
+        if last_run is not None
+        else catalog.get("updated_at")
+    )
+
+    return {
+        "storage_mode": "postgres_multi_schema" if settings.bases_pg_url else "sqlite_per_source",
+        "sources_count": len(sources),
+        "total_items": total_items,
+        "total_compositions": total_compositions,
+        "latest_reference_key": latest_reference_key,
+        "last_sync_at": last_sync_at,
+        "sources": sources,
     }
 
 
@@ -137,7 +215,7 @@ def search_compositions(
 
 
 @router.get("/api/bases/{source_key}/compositions/{code}/items")
-def get_composition_items(
+def composition_items(
     source_key: str,
     code: str,
     reference_key: str = Query(..., min_length=1),

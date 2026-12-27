@@ -382,6 +382,11 @@ export interface RdoPhotoEntry {
   caption: string;
   dataUrl: string;
   takenAt?: string;
+  sizeBytes?: number;
+  originalBytes?: number;
+  reductionPercent?: number;
+  cloudAssetId?: string;
+  cloudUrl?: string;
 }
 
 export interface RdoEntry {

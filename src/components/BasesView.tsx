@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Database,
@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { CatalogJson } from "../types";
 import { useApp } from "../context/AppContext";
+import { getCloudBasesStatus, type CloudBasesCatalogStatus } from "../lib/cloudApi";
 import { parseCatalogJsonFile, parseSqliteFile } from "../lib/sqliteImporter";
 import { apiListBases } from "../lib/apiClient";
 
@@ -25,6 +26,25 @@ export const BasesView: React.FC = () => {
   const [apiUrl, setApiUrl] = useState(apiConfig.baseUrl);
   const [apiEnabled, setApiEnabled] = useState(apiConfig.enabled);
   const [apiTestStatus, setApiTestStatus] = useState<string | null>(null);
+  const [cloudCatalog, setCloudCatalog] = useState<CloudBasesCatalogStatus | null>(null);
+  const [cloudCatalogErr, setCloudCatalogErr] = useState<string | null>(null);
+
+  const loadCloudCatalog = async (url: string) => {
+    setCloudCatalogErr(null);
+    try {
+      const st = await getCloudBasesStatus(url);
+      setCloudCatalog(st);
+    } catch (err) {
+      setCloudCatalog(null);
+      setCloudCatalogErr(err instanceof Error ? err.message : "Não foi possível consultar /api/bases/catalog/status.");
+    }
+  };
+
+  useEffect(() => {
+    if (apiConfig.enabled && apiConfig.baseUrl) {
+      void loadCloudCatalog(apiConfig.baseUrl);
+    }
+  }, [apiConfig.enabled, apiConfig.baseUrl]);
 
   const handleSqliteUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -226,6 +246,78 @@ export const BasesView: React.FC = () => {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Status das Bases na Nuvem (Sprint 6C) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Status das Bases na Nuvem</h2>
+            <p className="text-xs text-slate-500">
+              Catálogo SINAPI / SEINFRA-CE sincronizado no backend (<code>GET /api/bases/catalog/status</code>).
+            </p>
+          </div>
+          {apiEnabled && apiUrl ? (
+            <button
+              onClick={() => void loadCloudCatalog(apiUrl)}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Atualizar Status
+            </button>
+          ) : (
+            <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+              Modo Local / Offline
+            </span>
+          )}
+        </div>
+
+        {apiEnabled && cloudCatalog ? (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="text-[11px] text-slate-500">Fontes Ativas</div>
+                <div className="text-lg font-bold text-slate-900 tabular-nums">{cloudCatalog.sources_count}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="text-[11px] text-slate-500">Insumos na Nuvem</div>
+                <div className="text-lg font-bold text-slate-900 tabular-nums">{cloudCatalog.total_items}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="text-[11px] text-slate-500">Composições</div>
+                <div className="text-lg font-bold text-slate-900 tabular-nums">{cloudCatalog.total_compositions}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="text-[11px] text-slate-500">Última Referência</div>
+                <div className="text-xs font-mono font-semibold text-brand-700 truncate" title={cloudCatalog.latest_reference_key ?? ""}>
+                  {cloudCatalog.latest_reference_key ?? "—"}
+                </div>
+              </div>
+            </div>
+            {cloudCatalog.sources.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {cloudCatalog.sources.map((src) => (
+                  <span
+                    key={src.source_key}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-900"
+                  >
+                    <strong className="font-mono">{src.source_key}</strong>
+                    <span>• {src.items_count} insumos, {src.compositions_count} composições</span>
+                    {src.reference_code ? <span className="text-emerald-700">({src.reference_code})</span> : null}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : apiEnabled && cloudCatalogErr ? (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            {cloudCatalogErr}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+            Você está operando em <strong>Modo Local</strong>. Conecte a URL do backend FastAPI acima para consultar o catálogo
+            SINAPI/SEINFRA na nuvem, ou importe diretamente os arquivos <code>.sqlite</code> gerados pelo <code>extrator-multi-bases</code> no card ao lado.
+          </div>
+        )}
       </div>
 
       {/* Loaded Bases Table */}
