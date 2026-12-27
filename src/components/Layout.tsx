@@ -23,6 +23,7 @@ import {
   Layers,
   LayoutDashboard,
   Lock,
+  LogOut,
   Menu,
   Monitor,
   Moon,
@@ -46,6 +47,7 @@ import type { ThemeMode } from "../lib/theme";
 import { getThemeLabel } from "../lib/theme";
 import { BrandLogo } from "./BrandLogo";
 import { getNetworkStatusMeta, usePwaStatus } from "../lib/pwa";
+import { getUserInitials, type AuthSession } from "../lib/authSession";
 
 interface NavItem {
   id: ActiveTab;
@@ -87,6 +89,8 @@ interface LayoutProps {
   onCycleTheme: () => void;
   onOpenHelp: () => void;
   onGoToLanding: () => void;
+  authSession?: AuthSession | null;
+  onLogout?: () => void;
 }
 
 export const Layout: React.FC<LayoutProps> = ({
@@ -95,6 +99,8 @@ export const Layout: React.FC<LayoutProps> = ({
   onCycleTheme,
   onOpenHelp,
   onGoToLanding,
+  authSession,
+  onLogout,
 }) => {
   const {
     activeTab,
@@ -193,14 +199,44 @@ export const Layout: React.FC<LayoutProps> = ({
         </button>
       </div>
 
-      <div className="border-t border-slate-800 p-4 text-xs text-slate-400 space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate font-medium text-slate-200">{company.razaoSocial}</span>
-          <span className="shrink-0 rounded bg-brand-700/60 px-1.5 py-0.5 text-[10px] font-semibold text-brand-200">
-            {activePlan.name}
-          </span>
+      <div className="border-t border-slate-800 p-3.5 text-xs text-slate-400 space-y-2.5">
+        {authSession && (
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-800/70 px-2.5 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-600/90 text-[11px] font-bold text-white">
+                {getUserInitials(authSession.name)}
+              </div>
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold text-slate-100">{authSession.name}</div>
+                <div className="truncate text-[10px] text-slate-400">{authSession.email}</div>
+              </div>
+            </div>
+            {onLogout && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onLogout();
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-900/80 px-2 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:border-red-500/50 hover:bg-red-950/60 hover:text-red-200"
+                title="Sair da conta"
+                aria-label="Sair"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Sair</span>
+              </button>
+            )}
+          </div>
+        )}
+        <div className="space-y-0.5 px-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-medium text-slate-200">{company.razaoSocial}</span>
+            <span className="shrink-0 rounded bg-brand-700/60 px-1.5 py-0.5 text-[10px] font-semibold text-brand-200">
+              {activePlan.name}
+            </span>
+          </div>
+          <div className="truncate text-[11px]">{company.cnpj}</div>
         </div>
-        <div className="truncate text-[11px]">{company.cnpj}</div>
       </div>
     </div>
   );

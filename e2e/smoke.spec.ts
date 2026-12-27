@@ -5,7 +5,7 @@ function encodeBase64Url(jsonObj: unknown): string {
   return bytes.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function enterAppFromLanding(page: import("@playwright/test").Page) {
+async function prepareOnboardingSkipped(page: import("@playwright/test").Page) {
   await page.addInitScript(() => {
     window.localStorage.setItem(
       "orcaobras_onboarding_v1",
@@ -18,10 +18,19 @@ async function enterAppFromLanding(page: import("@playwright/test").Page) {
       })
     );
   });
+}
+
+async function signInViaDemo(page: import("@playwright/test").Page) {
+  await prepareOnboardingSkipped(page);
   await page.goto("./");
-  const enterBtn = page.getByRole("button", { name: /Abrir App Grátis|Testar Plataforma Agora/i }).first();
-  await expect(enterBtn).toBeVisible();
-  await enterBtn.click();
+  const entrarBtn = page.getByRole("button", { name: /^Entrar$/i }).first();
+  await expect(entrarBtn).toBeVisible();
+  await entrarBtn.click();
+
+  const demoBtn = page.getByRole("button", { name: /Acessar conta demonstração/i });
+  await expect(demoBtn).toBeVisible();
+  await demoBtn.click();
+
   await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toBeVisible();
 }
 
@@ -31,21 +40,58 @@ async function clickSidebarNav(page: import("@playwright/test").Page, labelPatte
   await btn.click();
 }
 
-test.describe("OrçaObras Pro — E2E Smoke Suite (Sprint 6C)", () => {
-  test("1. Landing Page comercial renderiza e entra no app com 0 erros não capturados", async ({ page }) => {
+test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => {
+  test("1. Home pública exibe Landing Page limpa (sem planilha/sidebar), abre AuthView e captura screenshots 1440x900", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await enterAppFromLanding(page);
-    await expect(page.getByText(/Resumo por Etapa|Dashboard/i).first()).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await prepareOnboardingSkipped(page);
+    // Simulate a legacy flag to prove it NEVER bypasses login
+    await page.addInitScript(() => {
+      window.localStorage.setItem("orcaobras_entered_app_v1", "1");
+    });
+
+    await page.goto("./");
+
+    // Must show clean Landing Page, NOT workspace sidebar or EAP spreadsheet
+    await expect(page.getByRole("heading", { name: /Orçamentos de obras com precisão de engenharia/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toHaveCount(0);
+    await expect(page.locator("table")).toHaveCount(0);
+
+    // Capture desktop screenshot of new Landing Page
+    await page.screenshot({ path: "/workspace/orcamento-obras/e2e-landing.png", fullPage: false });
+
+    // Open dedicated Login screen
+    await page.getByRole("button", { name: /^Entrar$/i }).first().click();
+    await expect(page.getByRole("heading", { name: /Acesse sua conta/i })).toBeVisible();
+
+    // Capture desktop screenshot of dedicated Login Screen
+    await page.screenshot({ path: "/workspace/orcamento-obras/e2e-login.png", fullPage: false });
+
+    // Create a real local account via Register tab and verify login unlocks workspace
+    await page.getByRole("button", { name: /^Criar conta$/i }).click();
+    await page.getByLabel(/Nome completo/i).fill("Eng. Lucas Moreira");
+    await page.getByLabel(/E-mail profissional/i).fill("lucas@orcaobras.pro");
+    await page.getByLabel(/Empresa ou CREA/i).fill("Construtora Horizonte");
+    await page.getByLabel(/^Senha/i).fill("engenharia2026");
+    await page.getByRole("button", { name: /Criar conta gratuita/i }).click();
+
+    await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toBeVisible();
+    await expect(page.getByText("Eng. Lucas Moreira")).toBeVisible();
+
+    // Clicking Sair logs out and returns to Landing Page
+    await page.getByRole("button", { name: /^Sair$/i }).click();
+    await expect(page.getByRole("heading", { name: /Orçamentos de obras com precisão de engenharia/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 
-  test("2. Planilha EAP / WBS renderiza itens demo e totais", async ({ page }) => {
+  test("2. Planilha EAP / WBS renderiza itens demo e totais após login", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await enterAppFromLanding(page);
+    await signInViaDemo(page);
     await clickSidebarNav(page, /Planilha EAP \/ WBS/i);
 
     await expect(page.getByText(/Serviços Preliminares|Infraestrutura|Supraestrutura/i).first()).toBeVisible();
@@ -57,7 +103,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Sprint 6C)", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await enterAppFromLanding(page);
+    await signInViaDemo(page);
     await clickSidebarNav(page, /Paramétrico CUB/i);
 
     await expect(page.getByRole("heading", { name: /Paramétrico.*CUB/i })).toBeVisible();
@@ -72,7 +118,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Sprint 6C)", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await enterAppFromLanding(page);
+    await signInViaDemo(page);
     await clickSidebarNav(page, /Valor Agregado \(EVM\)/i);
 
     await expect(page.getByText(/Análise de Valor Agregado \(EVM\)/i)).toBeVisible();
@@ -86,7 +132,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Sprint 6C)", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await enterAppFromLanding(page);
+    await signInViaDemo(page);
     await clickSidebarNav(page, /Propostas \/ Concorrência/i);
 
     await expect(page.getByText(/Propostas|Concorrência|Mapa Comparativo/i).first()).toBeVisible();
@@ -94,7 +140,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Sprint 6C)", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("6. Portal do Cliente compartilhado (#portal=...) abre em modo somente leitura sem vazar BDI interno", async ({ page }) => {
+  test("6. Portal do Cliente compartilhado (#portal=...) abre em modo somente leitura sem exigir login", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -150,7 +196,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Sprint 6C)", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await enterAppFromLanding(page);
+    await signInViaDemo(page);
     const themeBtn = page.getByRole("button", { name: "Alternar tema", exact: true });
     await expect(themeBtn).toBeVisible();
 

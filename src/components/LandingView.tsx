@@ -1,554 +1,539 @@
 import React, { useState } from "react";
 import {
+  Activity,
   ArrowRight,
-  BarChart3,
-  Boxes,
   Building2,
   Calculator,
-  CalendarRange,
   Check,
   CheckCircle2,
   ChevronDown,
-  ClipboardCheck,
+  ClipboardList,
   Database,
-  FileSpreadsheet,
-  GitBranch,
-  HardHat,
+  FileCheck2,
   Layers,
   Lock,
   Monitor,
   Moon,
+  Ruler,
+  Scale,
+  Share2,
   ShieldCheck,
   Sparkles,
   Sun,
-  Wallet,
-  X,
+  WifiOff,
 } from "lucide-react";
-import type { ActiveTab } from "../types";
-import { SAAS_PLANS } from "../lib/saasEngine";
+import type { AuthMode } from "../lib/authSession";
 import type { ThemeMode } from "../lib/theme";
 import { getThemeLabel } from "../lib/theme";
 import { BrandLogo } from "./BrandLogo";
 
 interface LandingViewProps {
-  onEnterApp: (initialTab?: ActiveTab) => void;
+  onOpenAuth: (mode: AuthMode) => void;
+  onEnterAppIfAuthenticated?: () => void;
   themeMode: ThemeMode;
   onCycleTheme: () => void;
 }
 
-interface PillarTab {
-  id: string;
-  label: string;
-  shortLabel: string;
-  badge: string;
+interface FeatureCard {
+  icon: React.ComponentType<{ className?: string }>;
   title: string;
   description: string;
-  targetTab: ActiveTab;
-  ctaLabel: string;
-  icon: React.ComponentType<{ className?: string }>;
-  highlights: string[];
-  metrics: Array<{ label: string; value: string }>;
+  accent: string;
 }
 
-const PILLARS: PillarTab[] = [
+const FEATURES: FeatureCard[] = [
   {
-    id: "planilha",
-    label: "Planilha EAP & Memória de Cálculo",
-    shortLabel: "Planilha & MC",
-    badge: "Motor Decimal.js + Composições Recursivas",
-    title: "Produtividade de planilha desktop com rigor de engenharia",
+    icon: Database,
+    title: "Orçamentação & Bases Oficiais",
     description:
-      "Edite descrições, unidades, quantidades e preços diretamente na grade com atalhos de teclado, Undo/Redo ilimitado, ações em lote e gaveta de Memória de Cálculo (MC) sincronizada automaticamente com cada serviço.",
-    targetTab: "planilha",
-    ctaLabel: "Abrir Planilha EAP no App",
-    icon: FileSpreadsheet,
-    highlights: [
-      "Edição inline com Enter, Tab, setas, Esc e colagem em bloco (TSV/Excel)",
-      "Avaliador matemático em Decimal.js (fórmulas, C × L × H × repetições e descontos)",
-      "Composições recursivas multi-nível com detecção de ciclos e explosão na Curva ABC",
-      "Troca de data-base (competência/UF/regime) com comparativo item a item e revisões R00/R01",
-    ],
-    metrics: [
-      { label: "Precisão numérica", value: "Decimal Exato" },
-      { label: "Atalhos de grade", value: "Ctrl+Z / TSV" },
-      { label: "Rastreabilidade", value: "Fonte + UF + Regime" },
-    ],
+      "SINAPI, SEINFRA, ORSE, SICRO e composições próprias com cálculo exato em Decimal.js e troca de data-base.",
+    accent: "bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400",
   },
   {
-    id: "licitacao",
-    label: "Pacote Licitação (CAIXA / TCU)",
-    shortLabel: "Licitação TCU",
-    badge: "Acórdão TCU 2622/2013 • Lei 14.133/2021",
-    title: "Pronto para protocolar em licitações públicas sem retrabalho",
+    icon: Ruler,
+    title: "Paramétrico CUB & BIM/IFC 3D",
     description:
-      "Audite seu orçamento antes da entrega com pontuação automática de conformidade, calcule o BDI dentro das faixas referenciais do TCU e exporte Excel com fórmulas nativas ou cadernos completos em PDF vetorial.",
-    targetTab: "relatorios",
-    ctaLabel: "Abrir Pacote de Licitação",
-    icon: ShieldCheck,
-    highlights: [
-      "Auditoria Pré-Licitação (0 a 100) com botão 'Ir corrigir' para itens sem preço, BDI e cronograma",
-      "Exportação .xlsx com fórmulas reais (SUM, ROUND, fórmula do BDI TCU, Curva ABC e Curva S)",
-      "PDF vetorial com cabeçalho técnico (logo, CNPJ, CREA/CAU), paginação e bloco de assinaturas",
-      "Aditivos contratuais (Lei 14.133/2021 Art. 125) com alerta de limites de 25%/50% e INCC-DI",
-    ],
-    metrics: [
-      { label: "Conformidade BDI", value: "TCU 2622/2013" },
-      { label: "Fórmulas Excel", value: "100% Nativas" },
-      { label: "Aditivos", value: "Lei 14.133/2021" },
-    ],
+      "Estime custos em segundos via CUB-SINDUSCON ou importe quantitativos direto de modelos 3D .ifc com prévia interativa.",
+    accent: "bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400",
   },
   {
-    id: "bim",
-    label: "BIM / IFC (QTO) & Importador Excel",
-    shortLabel: "BIM & Excel",
-    badge: "IFC2x3 / IFC4 • Planilhas CAIXA / SINAPI",
-    title: "Extraia quantitativos do modelo IFC ou importe planilhas existentes",
+    icon: Activity,
+    title: "Cronograma Gantt & EVM",
     description:
-      "Carregue arquivos .ifc diretamente no navegador, agrupe paredes, lajes, vigas e pilares por pavimento e vincule os quantitativos direto à Memória de Cálculo ([BIM]) — ou importe planilhas Excel/CSV no padrão CAIXA.",
-    targetTab: "bim",
-    ctaLabel: "Explorar Módulo BIM / IFC",
-    icon: Boxes,
-    highlights: [
-      "Leitura nativa de IFC2x3 e IFC4 no navegador, além de planilhas Revit/Navisworks",
-      "Agrupamento por pavimento, classe IFC e tipo com vínculo direto à Memória de Cálculo",
-      "Assistente de importação Excel/CSV com detecção automática de hierarquia (1, 1.1, 1.1.1)",
-      "Reconciliação de códigos contra bases carregadas mantendo preço da planilha ou adotando o oficial",
-    ],
-    metrics: [
-      { label: "Formatos BIM", value: "IFC2x3 / IFC4" },
-      { label: "Planilhas", value: ".xlsx / .xls / .csv" },
-      { label: "Vínculo QTO", value: "Tag [BIM] na MC" },
-    ],
+      "Caminho crítico CPM, Curva S físico-financeira e análise de Valor Agregado (CPI/SPI) com projeção de término.",
+    accent: "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400",
   },
   {
-    id: "gantt",
-    label: "Gantt (CPM) & Cronograma Curva S",
-    shortLabel: "Gantt & Curva S",
-    badge: "Caminho Crítico (CPM) • Baseline × Realizado",
-    title: "Planejamento físico-financeiro conectado às etapas da EAP",
+    icon: Scale,
+    title: "Compras & Concorrência Lei 14.133",
     description:
-      "Planeje prazos em dias úteis ou corridos com dependências Término-Início, destaque automático do Caminho Crítico em vermelho e sincronização direta com o Cronograma Físico-Financeiro e a Curva S.",
-    targetTab: "gantt",
-    ctaLabel: "Abrir Gantt (CPM)",
-    icon: CalendarRange,
-    highlights: [
-      "Cálculo automático de folgas e Caminho Crítico (CPM) com proteção contra ciclos",
-      "Comparativo visual de Linha de Base (Baseline) contra avanço realizado em campo",
-      "Sincronização em 1 clique do Gantt para os desembolsos mensais do Cronograma",
-      "Gráfico de Curva S acumulada e validação automática de 100% por etapa",
-    ],
-    metrics: [
-      { label: "Algoritmo", value: "CPM (Folgas)" },
-      { label: "Calendário", value: "Úteis / Corridos" },
-      { label: "Integração", value: "EAP ↔ Curva S" },
-    ],
+      "Mapa comparativo de propostas de empreiteiras com alertas automáticos de inexequibilidade e jogo de planilha.",
+    accent: "bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400",
   },
   {
-    id: "obra",
-    label: "Diário de Obra (RDO), Compras & Financeiro",
-    shortLabel: "RDO & Compras",
-    badge: "Execução de Campo • Mapa de Cotação • Fluxo de Caixa",
-    title: "Do orçamento aprovado até a medição e o pagamento no canteiro",
+    icon: ClipboardList,
+    title: "RDO Offline & Medições",
     description:
-      "Registre o RDO com clima, efetivo, equipamentos e fotos, transforme a explosão da Curva ABC em requisições e mapas comparativos de cotação, e acompanhe Orçado × Medido × Comprometido × Pago em tempo real.",
-    targetTab: "financeiro",
-    ctaLabel: "Abrir Controle Financeiro",
-    icon: Wallet,
-    highlights: [
-      "Diário de Obra (RDO) com fotos com legenda e exportação em PDF diário ou consolidado",
-      "Saldo a comprar alimentado pela explosão analítica da Curva ABC e mapa de cotações",
-      "Emissão de Ordens de Compra (OC) com envio automático para o livro financeiro da obra",
-      "Controle por etapa comparando Orçado, Medido (c/ INCC), Comprometido e Pago",
-    ],
-    metrics: [
-      { label: "RDO", value: "PDF + Fotos" },
-      { label: "Suprimentos", value: "Mapa + OCs" },
-      { label: "Visão Financeira", value: "4 Colunas/Etapa" },
-    ],
+      "Diário de Obra com compressão automática de fotos sem internet no canteiro, boletins de medição e aditivos.",
+    accent: "bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400",
   },
   {
-    id: "saas",
-    label: "SaaS Multi-Tenant, RBAC & Auditoria",
-    shortLabel: "SaaS & RBAC",
-    badge: "FastAPI + PostgreSQL Multi-Schema • Docker Ready",
-    title: "Pronto para rodar local no navegador ou escalar em nuvem",
+    icon: Share2,
+    title: "Relatórios CAIXA/TCU & Portal",
     description:
-      "Comece imediatamente offline em IndexedDB e, quando sua equipe crescer, conecte o backend FastAPI com organizações isoladas, 5 perfis RBAC, trilha de auditoria e worker mensal de carga das bases oficiais.",
-    targetTab: "conta-equipe",
-    ctaLabel: "Ver Conta, Nuvem & RBAC",
-    icon: Lock,
-    highlights: [
-      "5 perfis RBAC: Proprietário, Admin, Orçamentista, Engenheiro de Obra e Visualizador",
-      "Trilha de auditoria exportável em CSV/JSON para governança e compliance",
-      "PostgreSQL multi-schema preservando um schema isolado por source_key oficial",
-      "Docker Compose + Nginx + worker mensal do extrator-multi-bases prontos para deploy",
-    ],
-    metrics: [
-      { label: "Perfis RBAC", value: "5 Níveis" },
-      { label: "Banco Oficial", value: "Multi-Schema PG" },
-      { label: "Operação", value: "Local + Nuvem" },
-    ],
+      "Exporte planilhas Excel com fórmulas nativas, PDFs executivos e compartilhe o avanço no Portal do Cliente.",
+    accent: "bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400",
   },
 ];
 
-const COMPARISON_ROWS = [
+const WORKFLOW_STEPS = [
   {
-    feature: "Precisão de arredondamento (centavos e TCU)",
-    manual: "Erros de ponto flutuante (IEEE 754) e somas divergentes",
-    pro: "Motor Decimal.js exato com regras configuráveis por etapa e item",
+    step: "01",
+    title: "Configure sua base",
+    description:
+      "Defina UF, regime tributário (desonerado ou não) e conecte suas bases SINAPI, SEINFRA ou próprias em segundos.",
   },
   {
-    feature: "Troca de data-base SINAPI / SEINFRA / SICRO",
-    manual: "PROCV manual sujeito a códigos quebrados e regime misturado",
-    pro: "Troca assistida com prévia de variação (R$ e %), backup e alertas de status",
+    step: "02",
+    title: "Monte e audite o orçamento",
+    description:
+      "Parta do CUB paramétrico ou de um modelo BIM/IFC, ajuste o BDI (TCU 2622/2013) e rode a auditoria pré-licitação.",
   },
   {
-    feature: "Auditoria pré-licitação CAIXA / TCU",
-    manual: "Conferência visual demorada em dezenas de abas",
-    pro: "Score automático 0–100 apontando preço zero, BDI fora da faixa e cronograma",
+    step: "03",
+    title: "Acompanhe a obra e compartilhe",
+    description:
+      "Gerencie medições, RDO offline e Valor Agregado (EVM), entregando transparência total pelo Portal do Cliente.",
+  },
+];
+
+interface PricingTier {
+  id: string;
+  name: string;
+  tagline: string;
+  monthlyPrice: number;
+  annualPrice: number;
+  highlighted?: boolean;
+  badge?: string;
+  cta: string;
+  features: string[];
+}
+
+const PRICING_TIERS: PricingTier[] = [
+  {
+    id: "free",
+    name: "Gratuito",
+    tagline: "Para engenheiros autônomos e validação técnica.",
+    monthlyPrice: 0,
+    annualPrice: 0,
+    cta: "Começar grátis",
+    features: [
+      "Até 3 obras ativas no navegador",
+      "Orçamento Paramétrico CUB-SINDUSCON",
+      "Planilha EAP com cálculo em Decimal.js",
+      "BDI TCU 2622/2013 e Encargos Sociais",
+      "Uso 100% offline com IndexedDB",
+    ],
   },
   {
-    feature: "Explosão de Curva ABC de Insumos",
-    manual: "Difícil de manter com composições auxiliares multi-nível",
-    pro: "Explosão recursiva automática com proteção contra ciclos e Pareto",
+    id: "pro",
+    name: "Profissional",
+    tagline: "Para escritórios de engenharia e licitantes.",
+    monthlyPrice: 149,
+    annualPrice: 119,
+    highlighted: true,
+    badge: "Mais popular",
+    cta: "Criar conta Profissional",
+    features: [
+      "Obras e revisões ilimitadas",
+      "Importação Multi-Bases (SINAPI, SEINFRA, ORSE)",
+      "Visualizador BIM/IFC 3D + QTO automático",
+      "Gantt CPM, Valor Agregado (EVM) e Concorrência",
+      "Exportação Excel CAIXA/TCU com fórmulas nativas",
+      "Portal do Cliente compartilhável",
+    ],
   },
   {
-    feature: "BDI Padrão × BDI Diferenciado (Materiais/Equip.)",
-    manual: "Fórmulas duplicadas manualmente em cada linha",
-    pro: "Acórdão TCU 2622/2013 nativo com aplicação por item ou em lote",
-  },
-  {
-    feature: "Integração Orçamento → Compras → Financeiro",
-    manual: "Planilhas desconectadas entre orçamento e canteiro",
-    pro: "Saldo a comprar da Curva ABC, Mapa de Cotação, OCs, RDO e Fluxo de Caixa",
+    id: "enterprise",
+    name: "Empresa",
+    tagline: "Para construtoras com equipes multi-obra.",
+    monthlyPrice: 389,
+    annualPrice: 311,
+    cta: "Começar com Empresa",
+    features: [
+      "Tudo do plano Profissional",
+      "Multi-tenant em nuvem com papéis (RBAC)",
+      "RDO com storage S3/R2 de fotos em obra",
+      "Trilha de auditoria e convites por e-mail",
+      "Acesso API & integração com extrator multi-bases",
+      "Suporte prioritário para licitações",
+    ],
   },
 ];
 
 const FAQ_ITEMS = [
   {
-    q: "Como importo as bases oficiais geradas pelo extrator-multi-bases?",
-    a: "Abra o módulo 'Bases de Dados' dentro da plataforma e selecione qualquer arquivo .sqlite gerado pelo extrator_multi_bases_v1_1 (SINAPI, SEINFRA/CE, SICRO, ORSE etc.). A leitura ocorre localmente via WebAssembly (sql.js), preservando o isolamento de source_key, competência, UF, regime e price_status — sem enviar seus arquivos para terceiros.",
+    q: "Preciso instalar algum programa no computador?",
+    a: "Não. O OrçaObras Pro funciona direto no navegador e pode ser instalado como aplicativo (PWA) no Windows, Mac ou celular, continuando operacional mesmo sem internet no canteiro de obras.",
   },
   {
-    q: "O OrçaObras Pro funciona offline direto no navegador?",
-    a: "Sim. No Modo Local, seus orçamentos, composições próprias, configurações da empresa e bases importadas ficam salvos no IndexedDB do seu navegador com backup/restauração em JSON. Quando quiser colaboração em equipe, basta conectar a URL do backend SaaS na tela Conta, Nuvem & Equipe.",
+    q: "As fórmulas de BDI e Encargos seguem o padrão da CAIXA e do TCU?",
+    a: "Sim. O cálculo do BDI segue rigorosamente o Acórdão TCU 2622/2013 (com faixas por tipologia de obra), os Encargos Sociais separam grupos A–D e as planilhas Excel exportadas preservam fórmulas nativas auditáveis.",
   },
   {
-    q: "O sistema segue o Acórdão TCU 2622/2013 e a Lei 14.133/2021?",
-    a: "Sim. A calculadora de BDI implementa a fórmula oficial do Acórdão TCU 2622/2013 com verificação das faixas (1º Quartil, Médio e 3º Quartil) por tipologia de obra e suporte a BDI Diferenciado. O módulo de Aditivos Contratuais calcula acréscimos e supressões sem compensação conforme o Art. 125 da Lei 14.133/2021, com alertas de 25% e 50%.",
+    q: "Posso importar minhas próprias bases SINAPI, SEINFRA ou planilhas Excel?",
+    a: "Sim. Você pode importar arquivos Excel (.xlsx), bancos SQLite do extrator multi-bases e modelos 3D .ifc, além de alternar entre regime desonerado e não desonerado com rastreabilidade completa.",
   },
   {
-    q: "O Excel exportado vem com fórmulas reais ou apenas valores estáticos?",
-    a: "Vem com fórmulas nativas do Excel (SUM, ROUND, fórmula do BDI TCU, Encargos Grupos A–D, Curva ABC e Curva S no Cronograma), além da folha de rosto vinculada às abas — pronto para conferência por órgãos públicos, bancos e equipes de orçamento.",
+    q: "Como funciona o Portal do Cliente?",
+    a: "Com um clique você gera um link somente leitura ou um arquivo HTML autônomo com o avanço físico-financeiro, Curva S e medições da obra — ocultando automaticamente custos internos e margens de BDI.",
   },
   {
-    q: "Posso importar quantitativos de modelos BIM (.ifc)?",
-    a: "Sim. O módulo BIM / IFC (QTO) lê arquivos IFC2x3 e IFC4 diretamente no navegador (além de planilhas do Revit/Navisworks), agrupa elementos por pavimento e classe IFC e permite vincular cada quantitativo a um serviço da planilha preenchendo automaticamente a Memória de Cálculo com a tag [BIM].",
+    q: "Onde meus orçamentos ficam salvos?",
+    a: "No modo local, seus dados ficam protegidos no IndexedDB do seu navegador com exportação de backup a qualquer momento. No modo nuvem, são sincronizados com isolamento por organização.",
   },
   {
-    q: "Como funciona para rodar em servidor próprio com minha marca e equipe?",
-    a: "O repositório inclui o backend completo em FastAPI (backend/app/), worker mensal de atualização de bases, PostgreSQL multi-schema, docker-compose.yml e guia de deploy (backend/DEPLOY.md) para VPS Docker, Railway ou Render com domínio próprio e HTTPS.",
+    q: "Posso testar a plataforma antes de assinar um plano?",
+    a: "Sim. Crie sua conta gratuita em menos de 30 segundos ou entre pela conta demonstração na tela de login para explorar todos os módulos com uma obra real pré-carregada.",
   },
 ];
 
 export const LandingView: React.FC<LandingViewProps> = ({
-  onEnterApp,
+  onOpenAuth,
+  onEnterAppIfAuthenticated,
   themeMode,
   onCycleTheme,
 }) => {
-  const [activePillarId, setActivePillarId] = useState<string>(PILLARS[0].id);
-  const [billingCycle, setBillingCycle] = useState<"MONTHLY" | "ANNUAL">("ANNUAL");
-  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
-
-  const activePillar = PILLARS.find((p) => p.id === activePillarId) ?? PILLARS[0];
-  const plans = [SAAS_PLANS.FREE, SAAS_PLANS.PRO, SAAS_PLANS.EMPRESA];
+  const [annualBilling, setAnnualBilling] = useState(true);
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   const ThemeIcon = themeMode === "dark" ? Moon : themeMode === "system" ? Monitor : Sun;
 
+  const formatBrl = (value: number) =>
+    value === 0 ? "R$ 0" : `R$ ${value.toLocaleString("pt-BR")}`;
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Fixed Navbar */}
-      <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/90">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-white text-slate-900 antialiased selection:bg-brand-600 selection:text-white dark:bg-slate-950 dark:text-slate-100">
+      {/* Top Navbar */}
+      <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/85 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
           <a href="#topo" className="focus:outline-none">
-            <BrandLogo size="md" showSubtitle subtitle="Engenharia de Custos • Multi-Bases" />
+            <BrandLogo size="md" variant="auto" />
           </a>
 
-          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 md:flex">
-            <a href="#recursos" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">
+          <nav
+            aria-label="Navegação principal"
+            className="hidden items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300 md:flex"
+          >
+            <a href="#recursos" className="transition-colors hover:text-slate-950 dark:hover:text-white">
               Recursos
             </a>
-            <a href="#comparativo" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">
-              Licitações
+            <a href="#diferenciais" className="transition-colors hover:text-slate-950 dark:hover:text-white">
+              Diferenciais
             </a>
-            <a href="#diferenciais" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">
-              Engenharia
-            </a>
-            <a href="#planos" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">
+            <a href="#planos" className="transition-colors hover:text-slate-950 dark:hover:text-white">
               Planos
             </a>
-            <a href="#faq" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">
+            <a href="#faq" className="transition-colors hover:text-slate-950 dark:hover:text-white">
               FAQ
             </a>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <button
+              type="button"
               onClick={onCycleTheme}
-              title={`Tema atual: ${getThemeLabel(themeMode)} (clique para alternar)`}
-              aria-label="Alternar tema claro ou escuro"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors"
+              title={`Alternar tema (${getThemeLabel(themeMode)})`}
+              aria-label="Alternar tema"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               <ThemeIcon className="h-4 w-4" />
-              <span className="hidden xl:inline">{getThemeLabel(themeMode)}</span>
             </button>
 
-            <button
-              onClick={() => onEnterApp("conta-equipe")}
-              className="hidden rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 sm:inline-flex transition-colors"
-            >
-              Entrar
-            </button>
-
-            <button
-              onClick={() => onEnterApp("dashboard")}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 transition-colors"
-            >
-              <span>Abrir App Grátis</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
+            {onEnterAppIfAuthenticated ? (
+              <button
+                type="button"
+                onClick={onEnterAppIfAuthenticated}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200"
+              >
+                <span>Ir para o painel</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth("login")}
+                  className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  Entrar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth("register")}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-brand-700"
+                >
+                  <span>Criar conta grátis</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
 
       {/* Hero Section */}
-      <section
-        id="topo"
-        className="relative overflow-hidden border-b border-slate-200/80 bg-gradient-to-b from-white via-slate-50 to-slate-100/70 dark:border-slate-800/80 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900/80"
-      >
-        {/* Subtle technical blueprint grid */}
+      <section id="topo" className="relative overflow-hidden border-b border-slate-100 dark:border-slate-900">
+        {/* Subtle architectural radial glow & fine grid */}
         <div
-          className="pointer-events-none absolute inset-0 opacity-[0.04] dark:opacity-[0.07]"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(37,99,235,0.08),_transparent_60%)] dark:bg-[radial-gradient(ellipse_at_top,_rgba(59,130,246,0.14),_transparent_58%)]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-[0.035] dark:opacity-[0.06]"
           style={{
             backgroundImage:
-              "linear-gradient(to right, #2563eb 1px, transparent 1px), linear-gradient(to bottom, #2563eb 1px, transparent 1px)",
-            backgroundSize: "36px 36px",
+              "linear-gradient(to right, currentColor 1px, transparent 1px), linear-gradient(to bottom, currentColor 1px, transparent 1px)",
+            backgroundSize: "48px 48px",
           }}
         />
 
-        <div className="relative mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
-          <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12">
-            {/* Hero Copy */}
-            <div className="lg:col-span-6 space-y-6">
-              <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-brand-200 bg-brand-50 px-3.5 py-1.5 text-xs font-semibold text-brand-800 dark:border-brand-800/80 dark:bg-brand-950/80 dark:text-brand-300">
+        <div className="relative mx-auto max-w-7xl px-4 pb-20 pt-16 sm:px-6 sm:pb-24 sm:pt-20 lg:px-8 lg:pb-28 lg:pt-24">
+          <div className="grid items-center gap-12 lg:grid-cols-12 lg:gap-10">
+            {/* Left Copy Column */}
+            <div className="lg:col-span-6">
+              <div className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/90 px-3.5 py-1.5 text-xs font-semibold tracking-wide text-slate-700 shadow-xs dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
                 <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                <span>SINAPI • SEINFRA/CE • SICRO • ORSE • TCU 2622/2013 • Lei 14.133/2021</span>
+                <span>Engenharia de Custos • SINAPI • Lei 14.133</span>
               </div>
 
-              <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-5xl sm:leading-[1.1]">
-                Orçamentação de obras com rigor técnico, da{" "}
-                <span className="text-brand-600 dark:text-brand-400">EAP à medição em campo</span>.
+              <h1 className="mt-6 text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white sm:text-5xl lg:text-[3.25rem] lg:leading-[1.08]">
+                Orçamentos de obras com{" "}
+                <span className="bg-gradient-to-r from-brand-600 to-sky-600 bg-clip-text text-transparent dark:from-blue-400 dark:to-amber-300">
+                  precisão de engenharia
+                </span>
+                , do CUB à entrega.
               </h1>
 
-              <p className="max-w-xl text-base leading-relaxed text-slate-600 dark:text-slate-300 sm:text-lg">
-                Plataforma completa para engenheiros orçamentistas, construtoras e licitantes:
-                planilha estilo Excel com precisão decimal, Memória de Cálculo, BIM/IFC, Gantt CPM,
-                Diário de Obra, Compras e importação direta dos bancos <code>.sqlite</code> oficiais.
+              <p className="mt-5 max-w-xl text-base leading-relaxed text-slate-600 dark:text-slate-400 sm:text-lg">
+                Centralize bases oficiais SINAPI e SEINFRA, modelagem paramétrica, Valor Agregado (EVM) e Portal do Cliente em uma plataforma limpa, rápida e pronta para licitações.
               </p>
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <div className="mt-8 flex flex-wrap items-center gap-3">
                 <button
-                  onClick={() => onEnterApp("dashboard")}
-                  className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand-600/20 hover:bg-brand-700 transition-all"
+                  type="button"
+                  onClick={() => (onEnterAppIfAuthenticated ? onEnterAppIfAuthenticated() : onOpenAuth("register"))}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-6 py-3.5 text-sm font-semibold text-white shadow-md shadow-brand-600/20 transition-all hover:bg-brand-700 hover:shadow-lg hover:shadow-brand-600/25"
                 >
-                  <span>Testar Plataforma Agora — Grátis</span>
+                  <span>{onEnterAppIfAuthenticated ? "Acessar minha área" : "Começar gratuitamente"}</span>
                   <ArrowRight className="h-4 w-4" />
                 </button>
-                <button
-                  onClick={() => onEnterApp("planilha")}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-3.5 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 transition-all"
-                >
-                  <FileSpreadsheet className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-                  <span>Explorar Orçamento Exemplo</span>
-                </button>
+
+                {!onEnterAppIfAuthenticated && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth("login")}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-6 py-3.5 text-sm font-semibold text-slate-800 shadow-xs transition-colors hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Lock className="h-4 w-4 text-slate-400" />
+                    <span>Já tenho conta</span>
+                  </button>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                  Sem cadastro obrigatório para testar
+              {/* 3 Clean Trust Pills */}
+              <div className="mt-9 flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50/90 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  BDI TCU 2622/2013
                 </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                  Dados salvos localmente (IndexedDB)
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50/90 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                  <Layers className="h-3.5 w-3.5 text-brand-600 dark:text-blue-400" />
+                  Multi-bases SINAPI &amp; SEINFRA
                 </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                  Backend FastAPI + Docker incluso
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50/90 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                  <WifiOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                  100% Offline em Obra
                 </span>
               </div>
             </div>
 
-            {/* Rich App Preview Card */}
+            {/* Right Visual Showcase — Calm 3-Card Executive Composition (NO Spreadsheet) */}
             <div className="lg:col-span-6">
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/10 dark:border-slate-800 dark:bg-slate-900 dark:shadow-black/50">
-                {/* Mock Window Chrome */}
-                <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-4 py-2.5 text-xs text-slate-300 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500/80" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-amber-400/80" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
-                    <span className="ml-2 font-mono text-[11px] text-slate-400">
-                      Residência Unifamiliar 140m² — SINAPI 2026-02 (CE • Não Desonerada)
-                    </span>
-                  </div>
-                  <span className="rounded bg-brand-600/30 px-2 py-0.5 font-mono text-[10px] font-semibold text-brand-300">
-                    BDI 24,23%
-                  </span>
-                </div>
+              <div className="relative mx-auto max-w-lg lg:max-w-none">
+                {/* Ambient subtle backdrop */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-4 rounded-3xl bg-gradient-to-tr from-brand-500/10 via-sky-400/5 to-amber-400/10 blur-2xl dark:from-blue-500/15 dark:to-amber-500/10"
+                />
 
-                {/* Preview Body */}
-                <div className="p-4 sm:p-5 space-y-4">
-                  {/* Top KPI Strip */}
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                        Total c/ BDI
+                <div className="relative space-y-4">
+                  {/* Card 1: Executive Project Health */}
+                  <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-xl shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900/95 dark:shadow-black/30">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          <Building2 className="h-3.5 w-3.5 text-brand-600 dark:text-blue-400" />
+                          <span>Painel Executivo da Obra</span>
+                        </div>
+                        <h2 className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
+                          Residencial Vista Mar — Torre A
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          SINAPI CE • Regime Desonerado • 4.280 m²
+                        </p>
                       </div>
-                      <div className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white sm:text-base">
-                        R$ 418.920,45
-                      </div>
-                      <div className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                        R$ 2.992,29 / m²
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                        Auditoria Edital
-                      </div>
-                      <div className="mt-1 flex items-baseline gap-1.5">
-                        <span className="font-mono text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400 sm:text-base">
-                          96 / 100
-                        </span>
-                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-                          TCU OK
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-slate-500">0 itens sem preço</div>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                        Curva ABC (A)
-                      </div>
-                      <div className="mt-1 font-mono text-sm font-bold tabular-nums text-brand-600 dark:text-brand-400 sm:text-base">
-                        79,4%
-                      </div>
-                      <div className="text-[10px] text-slate-500">12 insumos críticos</div>
-                    </div>
-                  </div>
-
-                  {/* Mini EAP Table */}
-                  <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-100 text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:bg-slate-800/80 dark:text-slate-300">
-                        <tr>
-                          <th className="px-3 py-2">Item / Serviço</th>
-                          <th className="px-2 py-2 text-center">Base</th>
-                          <th className="px-2 py-2 text-right">Qtd</th>
-                          <th className="px-3 py-2 text-right">Total c/ BDI</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        <tr className="bg-brand-50/50 font-semibold text-slate-800 dark:bg-brand-950/30 dark:text-slate-100">
-                          <td className="px-3 py-1.5" colSpan={3}>
-                            02. SUPRAESTRUTURA EM CONCRETO ARMADO
-                          </td>
-                          <td className="px-3 py-1.5 text-right font-mono tabular-nums">
-                            R$ 94.312,80
-                          </td>
-                        </tr>
-                        <tr className="bg-white dark:bg-slate-900">
-                          <td className="px-3 py-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-[10px] text-slate-400">2.1</span>
-                              <span className="truncate font-medium text-slate-800 dark:text-slate-200">
-                                Concreto estrutural fck 25 MPa bombeado
-                              </span>
-                              <span className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                                MC
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-2 py-2 text-center font-mono text-[10px] text-brand-600 dark:text-brand-400">
-                            SINAPI 92720
-                          </td>
-                          <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                            42,50 m³
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                            R$ 36.185,20
-                          </td>
-                        </tr>
-                        <tr className="bg-white dark:bg-slate-900">
-                          <td className="px-3 py-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-[10px] text-slate-400">2.2</span>
-                              <span className="truncate font-medium text-slate-800 dark:text-slate-200">
-                                Armação de pilares e vigas aço CA-50
-                              </span>
-                              <span className="shrink-0 rounded bg-indigo-100 px-1 py-0.5 text-[9px] font-bold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
-                                BIM
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-2 py-2 text-center font-mono text-[10px] text-brand-600 dark:text-brand-400">
-                            SINAPI 92762
-                          </td>
-                          <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                            3.120 kg
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                            R$ 41.890,60
-                          </td>
-                        </tr>
-                        <tr className="bg-white dark:bg-slate-900">
-                          <td className="px-3 py-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-[10px] text-slate-400">2.3</span>
-                              <span className="truncate font-medium text-slate-800 dark:text-slate-200">
-                                Fôrma de madeira compensada plastificada
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-2 py-2 text-center font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
-                            SEINFRA C1372
-                          </td>
-                          <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                            185,00 m²
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                            R$ 16.237,00
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Mini Curva ABC bar */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      <span className="inline-flex items-center gap-1.5">
-                        <BarChart3 className="h-3.5 w-3.5 text-brand-500" />
-                        Distribuição Curva ABC (Explosão Analítica)
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        No prazo
                       </span>
-                      <span className="font-mono text-[10px] text-slate-500">A: 79% • B: 15% • C: 6%</span>
                     </div>
-                    <div className="mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                      <div className="bg-brand-600" style={{ width: "79%" }} />
-                      <div className="bg-amber-500" style={{ width: "15%" }} />
-                      <div className="bg-emerald-500" style={{ width: "6%" }} />
+
+                    <div className="mt-6 grid grid-cols-12 items-center gap-5">
+                      {/* Minimalist SVG Progress Ring */}
+                      <div className="col-span-5 flex items-center gap-3.5">
+                        <div className="relative h-20 w-20 shrink-0">
+                          <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden="true">
+                            <circle
+                              cx="40"
+                              cy="40"
+                              r="33"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="7"
+                              className="text-slate-100 dark:text-slate-800"
+                            />
+                            <circle
+                              cx="40"
+                              cy="40"
+                              r="33"
+                              fill="none"
+                              stroke="url(#heroRingGrad)"
+                              strokeWidth="7"
+                              strokeLinecap="round"
+                              strokeDasharray={2 * Math.PI * 33}
+                              strokeDashoffset={2 * Math.PI * 33 * (1 - 0.64)}
+                            />
+                            <defs>
+                              <linearGradient id="heroRingGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                                <stop offset="0%" stopColor="#2563EB" />
+                                <stop offset="100%" stopColor="#10B981" />
+                              </linearGradient>
+                            </defs>
+                          </svg>
+                          <div className="absolute inset-0 flex flex-col items-center justify-center">
+                            <span className="text-lg font-extrabold tabular-nums text-slate-900 dark:text-white">
+                              64%
+                            </span>
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                            Avanço Físico
+                          </div>
+                          <div className="mt-0.5 text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                            R$ 8,42 mi
+                          </div>
+                          <div className="text-[11px] text-slate-400">de R$ 13,15 mi</div>
+                        </div>
+                      </div>
+
+                      {/* Clean EVM Sparkline & CPI/SPI Badges */}
+                      <div className="col-span-7 space-y-3">
+                        <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-950/70">
+                          <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <span>Curva S • Valor Agregado</span>
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">+2,4% eficiência</span>
+                          </div>
+                          <svg viewBox="0 0 220 52" className="h-12 w-full" aria-hidden="true">
+                            <path
+                              d="M 4 46 C 45 44, 80 34, 125 22 C 165 12, 192 8, 216 6"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeDasharray="4 4"
+                              className="text-slate-300 dark:text-slate-700"
+                            />
+                            <path
+                              d="M 4 46 C 45 42, 82 31, 125 19 C 150 13, 165 11, 178 9"
+                              fill="none"
+                              stroke="#2563EB"
+                              strokeWidth="2.8"
+                              strokeLinecap="round"
+                            />
+                            <circle cx="178" cy="9" r="4" fill="#2563EB" />
+                            <circle cx="178" cy="9" r="7" fill="#2563EB" fillOpacity="0.18" />
+                          </svg>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50/80 px-2.5 py-1 text-xs font-semibold tabular-nums text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            CPI 1,04
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200/80 bg-blue-50/80 px-2.5 py-1 text-xs font-semibold tabular-nums text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/60 dark:text-blue-300">
+                            SPI 0,99
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold tabular-nums text-slate-700 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-300">
+                            BDI 24,80%
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card 2: BDI & Compliance Pill Card */}
+                  <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-lg shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900/95 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/70 dark:text-emerald-400">
+                        <FileCheck2 className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            Auditoria Pré-Licitação
+                          </span>
+                          <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                            98/100
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Conforme Acórdão TCU 2622/2013 • Lei 14.133/2021
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Pronto para envio</span>
+                    </div>
+                  </div>
+
+                  {/* Card 3: Clean Visual Workflow Strip */}
+                  <div className="rounded-2xl border border-slate-200/90 bg-slate-50/90 p-3.5 dark:border-slate-800 dark:bg-slate-900/70">
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      {[
+                        { step: "01", label: "CUB Paramétrico", icon: Ruler },
+                        { step: "02", label: "EAP Analítica", icon: Calculator },
+                        { step: "03", label: "Gantt & EVM", icon: Activity },
+                        { step: "04", label: "Portal do Cliente", icon: Share2 },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <div
+                            key={item.label}
+                            className="flex flex-col gap-1.5 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-950/80"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-blue-950/70 dark:text-blue-400">
+                                <Icon className="h-3.5 w-3.5" />
+                              </span>
+                              <span className="font-mono text-[10px] font-bold text-slate-400">{item.step}</span>
+                            </div>
+                            <span className="text-[11px] font-semibold leading-tight text-slate-700 dark:text-slate-200">
+                              {item.label}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -558,386 +543,213 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </div>
       </section>
 
-      {/* Engineering Differentials Strip */}
-      <section id="diferenciais" className="border-b border-slate-200 bg-white py-12 dark:border-slate-800 dark:bg-slate-900/50">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-5">
-            {[
-              {
-                icon: Calculator,
-                title: "Aritmética Decimal.js",
-                desc: "Zero erro de centavos em multiplicações, BDI e somas de etapas.",
-              },
-              {
-                icon: Database,
-                title: "Bases Isoladas",
-                desc: "SINAPI, SEINFRA, SICRO e ORSE separados por source_key sem misturar códigos.",
-              },
-              {
-                icon: ClipboardCheck,
-                title: "Respeito a price_status",
-                desc: "Diferencia preço disponível, zero publicado (PUBLISHED_ZERO) e sem custo.",
-              },
-              {
-                icon: Layers,
-                title: "SQLite no Navegador",
-                desc: "Importe os bancos .sqlite do extrator-multi-bases sem precisar de servidor.",
-              },
-              {
-                icon: GitBranch,
-                title: "Pronto para Escala",
-                desc: "Backend FastAPI + PostgreSQL multi-schema + Docker inclusos no repositório.",
-              },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <div
-                  key={item.title}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600/10 text-brand-600 dark:bg-brand-500/20 dark:text-brand-400">
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <h3 className="mt-3 text-sm font-bold text-slate-900 dark:text-white">
-                    {item.title}
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                    {item.desc}
-                  </p>
+      {/* Value Pillars Section (#recursos) */}
+      <section id="recursos" className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8 lg:py-24">
+        <div className="mx-auto max-w-2xl text-center">
+          <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-blue-400">
+            Recursos
+          </span>
+          <h2 className="mt-2.5 text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white sm:text-4xl">
+            Tudo o que sua equipe de engenharia precisa em um só lugar
+          </h2>
+          <p className="mt-3 text-base text-slate-600 dark:text-slate-400">
+            Sem planilhas soltas, fórmulas quebradas ou retrabalho entre orçamento, planejamento e canteiro.
+          </p>
+        </div>
+
+        <div className="mt-14 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          {FEATURES.map((feat) => {
+            const Icon = feat.icon;
+            return (
+              <div
+                key={feat.title}
+                className="group rounded-2xl border border-slate-200/90 bg-white p-6 transition-all hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-lg hover:shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700"
+              >
+                <div className={`inline-flex h-11 w-11 items-center justify-center rounded-xl ${feat.accent}`}>
+                  <Icon className="h-5 w-5" />
                 </div>
-              );
-            })}
+                <h3 className="mt-4 text-base font-bold text-slate-900 dark:text-white">
+                  {feat.title}
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                  {feat.description}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Workflow / "Como funciona" Section (#diferenciais) */}
+      <section
+        id="diferenciais"
+        className="border-y border-slate-200/80 bg-slate-50/70 py-20 dark:border-slate-800/80 dark:bg-slate-900/40 lg:py-24"
+      >
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="mx-auto max-w-2xl text-center">
+            <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-blue-400">
+              Como funciona
+            </span>
+            <h2 className="mt-2.5 text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white sm:text-4xl">
+              Da estimativa inicial ao boletim de medição em 3 passos
+            </h2>
+          </div>
+
+          <div className="mt-14 grid gap-6 lg:grid-cols-3">
+            {WORKFLOW_STEPS.map((item) => (
+              <div
+                key={item.step}
+                className="relative rounded-2xl border border-slate-200/90 bg-white p-7 shadow-xs dark:border-slate-800 dark:bg-slate-950/80"
+              >
+                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 font-mono text-sm font-bold text-amber-400 dark:bg-slate-800">
+                  {item.step}
+                </div>
+                <h3 className="mt-5 text-lg font-bold text-slate-900 dark:text-white">
+                  {item.title}
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                  {item.description}
+                </p>
+              </div>
+            ))}
           </div>
         </div>
       </section>
 
-      {/* Interactive 6-Pillar Showcase */}
-      <section id="recursos" className="py-16 lg:py-24">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-3xl text-center">
-            <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-brand-400">
-              Plataforma Ponta a Ponta
-            </span>
-            <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-4xl">
-              6 pilares integrados para dominar todo o ciclo da obra
-            </h2>
-            <p className="mt-3 text-sm text-slate-600 dark:text-slate-400 sm:text-base">
-              Selecione qualquer módulo abaixo para conhecer os recursos técnicos e abrir direto na plataforma.
-            </p>
-          </div>
+      {/* Pricing Section (#planos) */}
+      <section id="planos" className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8 lg:py-24">
+        <div className="mx-auto max-w-2xl text-center">
+          <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-blue-400">
+            Planos
+          </span>
+          <h2 className="mt-2.5 text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white sm:text-4xl">
+            Preços transparentes para cada porte de obra
+          </h2>
+          <p className="mt-3 text-base text-slate-600 dark:text-slate-400">
+            Comece gratuitamente e evolua conforme o volume de licitações e obras da sua equipe.
+          </p>
 
-          {/* Pillar Selector Tabs */}
-          <div className="mt-10 flex flex-wrap justify-center gap-2">
-            {PILLARS.map((pillar) => {
-              const Icon = pillar.icon;
-              const active = pillar.id === activePillar.id;
-              return (
-                <button
-                  key={pillar.id}
-                  onClick={() => setActivePillarId(pillar.id)}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold transition-all sm:text-sm ${
-                    active
-                      ? "border-brand-600 bg-brand-600 text-white shadow-md shadow-brand-600/20"
-                      : "border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:text-brand-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-brand-700 dark:hover:text-brand-300"
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  <span>{pillar.shortLabel}</span>
-                </button>
-              );
-            })}
+          {/* Mensal / Anual Toggle */}
+          <div className="mt-7 inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setAnnualBilling(false)}
+              className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
+                !annualBilling
+                  ? "bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+              }`}
+            >
+              Mensal
+            </button>
+            <button
+              type="button"
+              onClick={() => setAnnualBilling(true)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
+                annualBilling
+                  ? "bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+              }`}
+            >
+              <span>Anual</span>
+              <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                -20%
+              </span>
+            </button>
           </div>
+        </div>
 
-          {/* Active Pillar Card */}
-          <div className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="grid grid-cols-1 lg:grid-cols-12">
-              <div className="p-6 sm:p-10 lg:col-span-7 space-y-5">
-                <div className="inline-flex items-center gap-2 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900 dark:bg-amber-950/70 dark:text-amber-300">
-                  <activePillar.icon className="h-3.5 w-3.5" />
-                  <span>{activePillar.badge}</span>
+        <div className="mt-12 grid gap-6 lg:grid-cols-3">
+          {PRICING_TIERS.map((tier) => {
+            const price = annualBilling ? tier.annualPrice : tier.monthlyPrice;
+            return (
+              <div
+                key={tier.id}
+                className={`relative flex flex-col rounded-2xl border p-7 transition-all ${
+                  tier.highlighted
+                    ? "border-brand-600 bg-white shadow-xl shadow-brand-600/10 ring-1 ring-brand-600 dark:border-blue-500 dark:bg-slate-900 dark:ring-blue-500"
+                    : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/60"
+                }`}
+              >
+                {tier.badge && (
+                  <span className="absolute -top-3 left-7 rounded-full bg-brand-600 px-3 py-0.5 text-[11px] font-bold text-white shadow-xs">
+                    {tier.badge}
+                  </span>
+                )}
+
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">{tier.name}</h3>
+                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{tier.tagline}</p>
+
+                  <div className="mt-6 flex items-baseline gap-1.5">
+                    <span className="text-4xl font-extrabold tracking-tight tabular-nums text-slate-950 dark:text-white">
+                      {formatBrl(price)}
+                    </span>
+                    <span className="text-sm text-slate-500 dark:text-slate-400">/mês</span>
+                  </div>
                 </div>
 
-                <h3 className="text-xl font-extrabold text-slate-900 dark:text-white sm:text-2xl">
-                  {activePillar.title}
-                </h3>
-
-                <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300 sm:text-base">
-                  {activePillar.description}
-                </p>
-
-                <ul className="space-y-2.5 pt-1">
-                  {activePillar.highlights.map((h) => (
-                    <li
-                      key={h}
-                      className="flex items-start gap-2.5 text-sm text-slate-700 dark:text-slate-200"
-                    >
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                      <span>{h}</span>
+                <ul className="mt-6 flex-1 space-y-3 text-sm text-slate-600 dark:text-slate-300">
+                  {tier.features.map((feat) => (
+                    <li key={feat} className="flex items-start gap-2.5">
+                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>{feat}</span>
                     </li>
                   ))}
                 </ul>
 
-                <div className="pt-3">
-                  <button
-                    onClick={() => onEnterApp(activePillar.targetTab)}
-                    className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-brand-700 transition-colors"
-                  >
-                    <span>{activePillar.ctaLabel}</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-col justify-between border-t border-slate-200 bg-slate-900 p-6 text-slate-100 sm:p-10 lg:col-span-5 lg:border-l lg:border-t-0 dark:border-slate-800">
-                <div>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-brand-400">
-                    Especificação do Módulo
-                  </div>
-                  <div className="mt-1 text-lg font-bold text-white">{activePillar.label}</div>
-                  <div className="mt-6 space-y-3">
-                    {activePillar.metrics.map((m) => (
-                      <div
-                        key={m.label}
-                        className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-3"
-                      >
-                        <span className="text-xs text-slate-400">{m.label}</span>
-                        <span className="font-mono text-xs font-bold text-amber-400">{m.value}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="mt-8 rounded-xl border border-brand-800/60 bg-brand-950/50 p-4 text-xs text-slate-300">
-                  <div className="font-semibold text-white">Pronto para testar agora</div>
-                  <p className="mt-1 leading-relaxed text-slate-400">
-                    O aplicativo já vem com uma obra residencial demonstrativa completa (EAP,
-                    Gantt, RDO, Compras, Medições e Financeiro) para você avaliar este módulo em
-                    segundos.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Practical Comparison Table */}
-      <section
-        id="comparativo"
-        className="border-y border-slate-200 bg-white py-16 dark:border-slate-800 dark:bg-slate-900/50 lg:py-20"
-      >
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-2xl text-center">
-            <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-brand-400">
-              Comparativo Prático
-            </span>
-            <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-              Planilhas Manuais vs. OrçaObras Pro
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              Elimine fórmulas quebradas, retrabalho na troca de competência SINAPI e desclassificações em licitações.
-            </p>
-          </div>
-
-          <div className="mt-10 overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <table className="w-full min-w-[640px] text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wider text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                <tr>
-                  <th className="px-5 py-4">Desafio no Orçamento</th>
-                  <th className="px-5 py-4 text-rose-700 dark:text-rose-400">Planilhas Manuais</th>
-                  <th className="px-5 py-4 text-brand-700 dark:text-brand-400">OrçaObras Pro</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {COMPARISON_ROWS.map((row) => (
-                  <tr key={row.feature} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                    <td className="px-5 py-3.5 font-semibold text-slate-900 dark:text-white">
-                      {row.feature}
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-600 dark:text-slate-400">
-                      <span className="inline-flex items-start gap-2">
-                        <X className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-                        <span>{row.manual}</span>
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 font-medium text-slate-800 dark:text-slate-100">
-                      <span className="inline-flex items-start gap-2">
-                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                        <span>{row.pro}</span>
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      {/* Pricing Section */}
-      <section id="planos" className="py-16 lg:py-24">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-2xl text-center">
-            <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-brand-400">
-              Planos & Assinatura
-            </span>
-            <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-4xl">
-              Comece grátis no navegador e escale com sua equipe
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              Planos transparentes alinhados à estrutura SaaS do OrçaObras Pro (Pix, Boleto e Cartão via Asaas ou Stripe).
-            </p>
-
-            {/* Billing Cycle Toggle */}
-            <div className="mt-6 inline-flex items-center rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
-              <button
-                onClick={() => setBillingCycle("MONTHLY")}
-                className={`rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
-                  billingCycle === "MONTHLY"
-                    ? "bg-brand-600 text-white shadow-sm"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
-                }`}
-              >
-                Mensal
-              </button>
-              <button
-                onClick={() => setBillingCycle("ANNUAL")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
-                  billingCycle === "ANNUAL"
-                    ? "bg-brand-600 text-white shadow-sm"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
-                }`}
-              >
-                <span>Anual</span>
-                <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-300">
-                  -20%
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-12 grid grid-cols-1 gap-6 lg:grid-cols-3">
-            {plans.map((plan) => {
-              const price =
-                billingCycle === "ANNUAL"
-                  ? Math.round(plan.priceAnnualBrl / 12)
-                  : plan.priceMonthlyBrl;
-              const isPro = Boolean(plan.highlighted);
-
-              return (
-                <div
-                  key={plan.key}
-                  className={`relative flex flex-col justify-between rounded-2xl border p-6 sm:p-8 ${
-                    isPro
-                      ? "border-brand-500 bg-slate-900 text-white shadow-2xl shadow-brand-900/20 ring-2 ring-brand-500/40"
-                      : "border-slate-200 bg-white text-slate-900 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-white"
+                <button
+                  type="button"
+                  onClick={() => (onEnterAppIfAuthenticated ? onEnterAppIfAuthenticated() : onOpenAuth("register"))}
+                  className={`mt-8 w-full rounded-xl px-4 py-3 text-sm font-semibold transition-colors ${
+                    tier.highlighted
+                      ? "bg-brand-600 text-white hover:bg-brand-700 shadow-sm"
+                      : "border border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
                   }`}
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-lg font-extrabold">{plan.name}</h3>
-                      {isPro && (
-                        <span className="rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold text-slate-950">
-                          Mais Escolhido
-                        </span>
-                      )}
-                    </div>
-                    <p
-                      className={`mt-1.5 text-xs ${
-                        isPro ? "text-slate-300" : "text-slate-500 dark:text-slate-400"
-                      }`}
-                    >
-                      {plan.tagline}
-                    </p>
-
-                    <div className="mt-6 flex items-baseline gap-1">
-                      <span className="text-sm font-semibold opacity-75">R$</span>
-                      <span className="font-mono text-4xl font-extrabold tabular-nums">
-                        {price}
-                      </span>
-                      <span className="text-xs opacity-75">/mês</span>
-                    </div>
-                    <div
-                      className={`mt-1 text-[11px] ${
-                        isPro ? "text-slate-400" : "text-slate-500 dark:text-slate-400"
-                      }`}
-                    >
-                      {plan.priceMonthlyBrl === 0
-                        ? "Gratuito para sempre no modo local"
-                        : billingCycle === "ANNUAL"
-                        ? `Cobrança anual de R$ ${plan.priceAnnualBrl.toLocaleString("pt-BR")}/ano`
-                        : "Cobrança mensal sem fidelidade"}
-                    </div>
-
-                    <ul className="mt-6 space-y-2.5 text-sm">
-                      {plan.features.map((feat) => (
-                        <li key={feat} className="flex items-start gap-2.5">
-                          <CheckCircle2
-                            className={`mt-0.5 h-4 w-4 shrink-0 ${
-                              isPro ? "text-amber-400" : "text-emerald-500"
-                            }`}
-                          />
-                          <span className={isPro ? "text-slate-200" : "text-slate-700 dark:text-slate-300"}>
-                            {feat}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <button
-                    onClick={() => onEnterApp(plan.key === "FREE" ? "dashboard" : "planos")}
-                    className={`mt-8 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold transition-colors ${
-                      isPro
-                        ? "bg-brand-500 text-white hover:bg-brand-400"
-                        : "border border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
-                    }`}
-                  >
-                    <span>
-                      {plan.key === "FREE" ? "Começar Grátis Agora" : `Escolher ${plan.name}`}
-                    </span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                  {tier.cta}
+                </button>
+              </div>
+            );
+          })}
         </div>
       </section>
 
-      {/* FAQ Accordion */}
+      {/* FAQ Section (#faq) */}
       <section
         id="faq"
-        className="border-t border-slate-200 bg-white py-16 dark:border-slate-800 dark:bg-slate-900/50 lg:py-20"
+        className="border-t border-slate-200/80 bg-slate-50/70 py-20 dark:border-slate-800/80 dark:bg-slate-900/40 lg:py-24"
       >
-        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
           <div className="text-center">
-            <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-brand-400">
-              Dúvidas Técnicas
+            <span className="text-xs font-bold uppercase tracking-widest text-brand-600 dark:text-blue-400">
+              Dúvidas frequentes
             </span>
-            <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-              Perguntas Frequentes
+            <h2 className="mt-2.5 text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+              Perguntas frequentes
             </h2>
           </div>
 
-          <div className="mt-10 divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mt-10 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/80">
             {FAQ_ITEMS.map((item, idx) => {
-              const isOpen = openFaqIdx === idx;
+              const isOpen = openFaq === idx;
               return (
                 <div key={item.q}>
                   <button
-                    onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
-                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left text-sm font-bold text-slate-900 hover:bg-slate-50 dark:text-white dark:hover:bg-slate-800/50 sm:px-6"
+                    type="button"
+                    onClick={() => setOpenFaq(isOpen ? null : idx)}
+                    className="flex w-full items-center justify-between gap-4 px-6 py-4.5 text-left text-sm font-semibold text-slate-900 transition-colors hover:text-brand-600 dark:text-white dark:hover:text-blue-400"
+                    aria-expanded={isOpen}
                   >
                     <span>{item.q}</span>
                     <ChevronDown
                       className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
-                        isOpen ? "rotate-180 text-brand-500" : ""
+                        isOpen ? "rotate-180 text-brand-600" : ""
                       }`}
                     />
                   </button>
                   {isOpen && (
-                    <div className="px-5 pb-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300 sm:px-6">
+                    <div className="px-6 pb-5 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                       {item.a}
                     </div>
                   )}
@@ -948,104 +760,68 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </div>
       </section>
 
-      {/* Final CTA */}
-      <section className="bg-slate-900 py-14 text-white">
-        <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-6 px-4 text-center sm:px-6 lg:flex-row lg:text-left">
-          <div>
+      {/* Final CTA Banner */}
+      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
+        <div className="relative overflow-hidden rounded-3xl bg-slate-950 px-6 py-14 text-center text-white shadow-2xl sm:px-12">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_rgba(37,99,235,0.35),_transparent_55%)]"
+          />
+          <div className="relative mx-auto max-w-2xl">
             <h2 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
-              Pronto para montar seu próximo orçamento com padrão profissional?
+              Pronto para elevar o padrão dos seus orçamentos de obra?
             </h2>
-            <p className="mt-2 text-sm text-slate-300">
-              Abra a plataforma agora mesmo, teste o orçamento demonstrativo ou importe seus bancos{" "}
-              <code>.sqlite</code> do extrator.
+            <p className="mt-3 text-sm text-slate-300 sm:text-base">
+              Acesse sua conta ou crie um cadastro gratuito para desbloquear toda a plataforma de engenharia de custos.
             </p>
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => (onEnterAppIfAuthenticated ? onEnterAppIfAuthenticated() : onOpenAuth("register"))}
+                className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-brand-500"
+              >
+                <span>{onEnterAppIfAuthenticated ? "Abrir meu painel" : "Criar conta gratuita"}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+              {!onEnterAppIfAuthenticated && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth("login")}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-100 transition-colors hover:bg-slate-800"
+                >
+                  <span>Entrar</span>
+                </button>
+              )}
+            </div>
           </div>
-          <button
-            onClick={() => onEnterApp("dashboard")}
-            className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-amber-500 px-6 py-3.5 text-sm font-extrabold text-slate-950 shadow-lg hover:bg-amber-400 transition-colors"
-          >
-            <HardHat className="h-4 w-4" />
-            <span>Acessar OrçaObras Pro</span>
-            <ArrowRight className="h-4 w-4" />
-          </button>
         </div>
       </section>
 
-      {/* Footer */}
-      <footer className="border-t border-slate-800 bg-slate-950 py-10 text-xs text-slate-400">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 gap-8 md:grid-cols-4">
-            <div className="md:col-span-2 space-y-3">
-              <BrandLogo variant="dark" size="sm" showSubtitle subtitle="Engenharia de Custos • Multi-Bases" />
-              <p className="max-w-md leading-relaxed text-slate-400">
-                Plataforma web de orçamentação de obras, planejamento CPM, execução de campo e
-                licitações públicas. Compatível com os bancos SQLite do projeto{" "}
-                <code className="text-slate-300">extrator-multi-bases</code>.
-              </p>
-            </div>
-
-            <div>
-              <div className="font-bold uppercase tracking-wider text-slate-200">Módulos</div>
-              <ul className="mt-3 space-y-2">
-                <li>
-                  <button onClick={() => onEnterApp("planilha")} className="hover:text-white">
-                    Planilha EAP &amp; Memória
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => onEnterApp("bim")} className="hover:text-white">
-                    BIM / IFC (QTO)
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => onEnterApp("gantt")} className="hover:text-white">
-                    Gantt (CPM) &amp; Curva S
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => onEnterApp("relatorios")} className="hover:text-white">
-                    Auditoria &amp; Pacote Licitação
-                  </button>
-                </li>
-              </ul>
-            </div>
-
-            <div>
-              <div className="font-bold uppercase tracking-wider text-slate-200">Projeto &amp; Docs</div>
-              <ul className="mt-3 space-y-2">
-                <li>
-                  <a
-                    href="https://github.com/Simplesmente100/orcamento-obras"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-white"
-                  >
-                    Repositório no GitHub
-                  </a>
-                </li>
-                <li>
-                  <button onClick={() => onEnterApp("bases")} className="hover:text-white">
-                    Importar Bases (.sqlite)
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => onEnterApp("conta-equipe")} className="hover:text-white">
-                    Conectar Backend SaaS
-                  </button>
-                </li>
-              </ul>
-            </div>
+      {/* Clean Footer */}
+      <footer className="border-t border-slate-200/80 bg-white dark:border-slate-800/80 dark:bg-slate-950">
+        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 py-8 sm:flex-row sm:px-6 lg:px-8">
+          <div className="flex flex-col items-center gap-1 sm:items-start">
+            <BrandLogo size="sm" variant="auto" />
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Engenharia de custos, planejamento e controle de obras no padrão CAIXA e TCU.
+            </p>
           </div>
-
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-6 text-[11px] text-slate-500">
-            <span>
-              © {new Date().getFullYear()} OrçaObras Pro. Modo demonstração/local executa 100% no
-              navegador; preços oficiais devem ser importados via arquivos SQLite do extrator.
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-slate-400">
-              <Building2 className="h-3.5 w-3.5 text-amber-500" />
-              Engenharia Civil &amp; Licitações Brasil
-            </span>
+          <div className="flex items-center gap-5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            <button
+              type="button"
+              onClick={() => onOpenAuth("login")}
+              className="transition-colors hover:text-slate-900 dark:hover:text-white"
+            >
+              Entrar
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAuth("register")}
+              className="transition-colors hover:text-slate-900 dark:hover:text-white"
+            >
+              Criar conta
+            </button>
+            <span>© {new Date().getFullYear()} OrçaObras Pro</span>
           </div>
         </div>
       </footer>

@@ -4,8 +4,33 @@ import { AppProvider, useApp } from "./context/AppContext";
 import { Layout } from "./components/Layout";
 import { OnboardingChecklist } from "./components/OnboardingChecklist";
 import { DashboardView } from "./components/DashboardView";
+import { decodePortalSnapshot, extractPortalTokenFromHash, type ClientPortalSnapshot } from "./lib/clientPortal";
+import {
+  clearAuthSession,
+  loadAuthSession,
+  resolveAuthSurface,
+  type AuthMode,
+  type AuthSession,
+  type AuthSurface,
+} from "./lib/authSession";
+import {
+  applyThemeToDocument,
+  cycleTheme,
+  getStoredTheme,
+  saveTheme,
+  type ThemeMode,
+} from "./lib/theme";
+import {
+  computeOnboardingChecklist,
+  loadOnboardingState,
+  saveOnboardingState,
+  shouldAutoOpenWizard,
+  type OnboardingProfile,
+  type OnboardingState,
+} from "./lib/onboarding";
 
 const LandingView = lazy(() => import("./components/LandingView").then((m) => ({ default: m.LandingView })));
+const AuthView = lazy(() => import("./components/AuthView").then((m) => ({ default: m.AuthView })));
 const OnboardingWizard = lazy(() => import("./components/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard })));
 const HelpShortcutsModal = lazy(() => import("./components/HelpShortcutsModal").then((m) => ({ default: m.HelpShortcutsModal })));
 const BudgetsView = lazy(() => import("./components/BudgetsView").then((m) => ({ default: m.BudgetsView })));
@@ -43,35 +68,15 @@ const ViewSkeleton: React.FC = () => (
     </div>
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
       {[0, 1, 2, 3].map((i) => (
-        <div key={i} className="h-24 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
+        <div key={i} className="h-24 rounded-xl bg-slate-200/80 dark:bg-slate-800/80" />
       ))}
     </div>
-    <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900" />
+    <div className="h-64 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
   </div>
 );
-import { decodePortalSnapshot, extractPortalTokenFromHash, type ClientPortalSnapshot } from "./lib/clientPortal";
-import {
-  applyThemeToDocument,
-  cycleTheme,
-  getStoredTheme,
-  saveTheme,
-  type ThemeMode,
-} from "./lib/theme";
-import {
-  computeOnboardingChecklist,
-  hasEnteredApp,
-  loadOnboardingState,
-  markAppEntered,
-  resolveInitialSurface,
-  saveOnboardingState,
-  shouldAutoOpenWizard,
-  type AppSurface,
-  type OnboardingProfile,
-  type OnboardingState,
-} from "./lib/onboarding";
 
 const AppShell: React.FC = () => {
-  const { activeTab, setActiveTab, company, activeBudget, budgets, importedBases } = useApp();
+  const { activeTab, setActiveTab, company, activeBudget, budgets, importedBases, setCloudSession } = useApp();
 
   const [portalSnapshot, setPortalSnapshot] = useState<ClientPortalSnapshot | null>(() => {
     if (typeof window === "undefined") return null;
@@ -88,28 +93,30 @@ const AppShell: React.FC = () => {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  const handleExitPortal = () => {
-    if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    }
-    setPortalSnapshot(null);
-    markAppEntered();
-    setSurface("app");
-  };
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession());
 
-  const [surface, setSurface] = useState<AppSurface>(() => {
-    if (typeof window === "undefined") return "landing";
-    return resolveInitialSurface(
-      window.location.search,
-      window.location.hash,
-      hasEnteredApp()
-    );
-  });
+  const initialResolved = useMemo(() => {
+    if (typeof window === "undefined") {
+      return { surface: "landing" as AuthSurface, authMode: "login" as AuthMode };
+    }
+    return resolveAuthSurface(window.location.search, window.location.hash, loadAuthSession());
+  }, []);
+
+  const [surface, setSurface] = useState<AuthSurface>(initialResolved.surface);
+  const [authMode, setAuthMode] = useState<AuthMode>(initialResolved.authMode);
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredTheme());
   const [onboarding, setOnboarding] = useState<OnboardingState>(() => loadOnboardingState());
   const [wizardOpen, setWizardOpen] = useState<boolean>(false);
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
+
+  const handleExitPortal = () => {
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    setPortalSnapshot(null);
+    setSurface(authSession ? "app" : "landing");
+  };
 
   // Apply theme & listen to system color scheme when in "system" mode
   useEffect(() => {
@@ -130,16 +137,16 @@ const AppShell: React.FC = () => {
     saveOnboardingState(onboarding);
   }, [onboarding]);
 
-  // Auto-open onboarding wizard on first entry into the App surface
+  // Auto-open onboarding wizard on first entry into the App surface (only when authenticated)
   useEffect(() => {
-    if (surface === "app" && shouldAutoOpenWizard(onboarding)) {
+    if (surface === "app" && authSession && shouldAutoOpenWizard(onboarding)) {
       setWizardOpen(true);
     }
-  }, [surface, onboarding]);
+  }, [surface, authSession, onboarding]);
 
   // Track organic milestone visits for real checklist progress
   useEffect(() => {
-    if (surface !== "app") return;
+    if (surface !== "app" || !authSession) return;
     setOnboarding((prev) => {
       const nextActions = { ...prev.completedActions };
       let changed = false;
@@ -162,11 +169,11 @@ const AppShell: React.FC = () => {
       if (!changed) return prev;
       return { ...prev, completedActions: nextActions };
     });
-  }, [surface, activeTab, importedBases.length]);
+  }, [surface, authSession, activeTab, importedBases.length]);
 
   // Global "?" shortcut to open Help modal (outside text inputs) and Esc to close
   useEffect(() => {
-    if (surface !== "app") return;
+    if (surface !== "app" || !authSession) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && helpOpen) {
         setHelpOpen(false);
@@ -188,7 +195,7 @@ const AppShell: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [surface, helpOpen]);
+  }, [surface, authSession, helpOpen]);
 
   const checklist = useMemo(
     () =>
@@ -206,12 +213,26 @@ const AppShell: React.FC = () => {
     setThemeMode((prev) => cycleTheme(prev));
   };
 
-  const handleEnterApp = (initialTab?: ActiveTab) => {
-    markAppEntered();
-    if (initialTab) {
-      setActiveTab(initialTab);
-    }
+  const handleOpenAuth = (mode: AuthMode) => {
+    setAuthMode(mode);
+    setSurface("auth");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleAuthenticated = (session: AuthSession) => {
+    setAuthSession(session);
+    setActiveTab("dashboard");
     setSurface("app");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleLogout = () => {
+    clearAuthSession();
+    setCloudSession(null);
+    setAuthSession(null);
+    setWizardOpen(false);
+    setHelpOpen(false);
+    setSurface("landing");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -244,6 +265,7 @@ const AppShell: React.FC = () => {
     setWizardOpen(false);
   };
 
+  // Shared Client Portal link (#portal=...) always works read-only without login
   if (portalSnapshot) {
     return (
       <Suspense fallback={<div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center text-slate-500 text-sm">Carregando Portal do Cliente...</div>}>
@@ -252,13 +274,32 @@ const AppShell: React.FC = () => {
     );
   }
 
-  if (surface === "landing") {
+  // Dedicated Auth Screen (Login / Register / Forgot Password)
+  if (surface === "auth") {
     return (
-      <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando OrçaObras Pro...</div>}><LandingView
-        onEnterApp={handleEnterApp}
-        themeMode={themeMode}
-        onCycleTheme={handleCycleTheme}
-      /></Suspense>
+      <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando acesso...</div>}>
+        <AuthView
+          initialMode={authMode}
+          themeMode={themeMode}
+          onCycleTheme={handleCycleTheme}
+          onBackToLanding={handleGoToLanding}
+          onAuthenticated={handleAuthenticated}
+        />
+      </Suspense>
+    );
+  }
+
+  // Strict Public Gate: unauthenticated users ALWAYS see LandingView, never the workspace
+  if (surface === "landing" || !authSession) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando OrçaObras Pro...</div>}>
+        <LandingView
+          onOpenAuth={handleOpenAuth}
+          onEnterAppIfAuthenticated={authSession ? () => setSurface("app") : undefined}
+          themeMode={themeMode}
+          onCycleTheme={handleCycleTheme}
+        />
+      </Suspense>
     );
   }
 
@@ -345,30 +386,40 @@ const AppShell: React.FC = () => {
         onCycleTheme={handleCycleTheme}
         onOpenHelp={() => setHelpOpen(true)}
         onGoToLanding={handleGoToLanding}
+        authSession={authSession}
+        onLogout={handleLogout}
       >
         <Suspense fallback={<ViewSkeleton />}>{renderActiveView()}</Suspense>
       </Layout>
 
-      {wizardOpen && <Suspense fallback={null}><OnboardingWizard
-        open={wizardOpen}
-        onComplete={handleCompleteWizard}
-        onSkip={handleSkipWizard}
-      /></Suspense>}
+      {wizardOpen && (
+        <Suspense fallback={null}>
+          <OnboardingWizard
+            open={wizardOpen}
+            onComplete={handleCompleteWizard}
+            onSkip={handleSkipWizard}
+          />
+        </Suspense>
+      )}
 
-      {helpOpen && <Suspense fallback={null}><HelpShortcutsModal
-        open={helpOpen}
-        onClose={() => setHelpOpen(false)}
-        onReopenOnboarding={() => setWizardOpen(true)}
-        onRestoreChecklist={() => {
-          setOnboarding((prev) => ({
-            ...prev,
-            checklistDismissed: false,
-            checklistCollapsed: false,
-          }));
-          setActiveTab("dashboard");
-        }}
-        onGoToLanding={handleGoToLanding}
-      /></Suspense>}
+      {helpOpen && (
+        <Suspense fallback={null}>
+          <HelpShortcutsModal
+            open={helpOpen}
+            onClose={() => setHelpOpen(false)}
+            onReopenOnboarding={() => setWizardOpen(true)}
+            onRestoreChecklist={() => {
+              setOnboarding((prev) => ({
+                ...prev,
+                checklistDismissed: false,
+                checklistCollapsed: false,
+              }));
+              setActiveTab("dashboard");
+            }}
+            onGoToLanding={handleGoToLanding}
+          />
+        </Suspense>
+      )}
     </>
   );
 };
