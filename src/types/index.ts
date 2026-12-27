@@ -1,0 +1,254 @@
+export type RegimeType = "DESONERADA" | "SEM_DESONERACAO";
+export type PriceStatus = "AVAILABLE" | "PUBLISHED_ZERO" | "SEM_CUSTO" | "MISSING" | "UNAVAILABLE";
+export type ItemKind = "INSUMO" | "COMPOSICAO";
+export type ResourceCategory = "MATERIAL" | "MAO_DE_OBRA" | "EQUIPAMENTO" | "SERVICO" | "OUTROS";
+
+export interface BaseReference {
+  reference_key: string;
+  reference_code: string;
+  region: string;
+  regime: string;
+  published_at?: string | null;
+  imported_at: string;
+  status: string;
+}
+
+export interface BaseItem {
+  reference_key: string;
+  code: string;
+  description: string;
+  description_norm: string;
+  unit: string;
+  category: ResourceCategory | string;
+  item_group?: string | null;
+  price_origin?: string | null;
+  status?: string | null;
+}
+
+export interface ItemPrice {
+  reference_key: string;
+  code: string;
+  region: string;
+  regime: RegimeType | string;
+  locality_key?: string;
+  locality?: string | null;
+  unit_price: string | null;
+  currency: string;
+  price_status: PriceStatus | string;
+  price_origin?: string | null;
+}
+
+export interface BaseComposition {
+  reference_key: string;
+  code: string;
+  description: string;
+  description_norm: string;
+  unit: string;
+  category?: string | null;
+  status?: string | null;
+}
+
+export interface CompositionPrice {
+  reference_key: string;
+  code: string;
+  region: string;
+  regime: RegimeType | string;
+  locality_key?: string;
+  locality?: string | null;
+  base_unit_cost: string | null;
+  currency: string;
+  price_status: PriceStatus | string;
+  as_percent?: string | null;
+}
+
+export interface CompositionItem {
+  reference_key: string;
+  composition_code: string;
+  sequence_no: number;
+  item_type: ItemKind;
+  item_code: string;
+  description: string;
+  unit: string;
+  coefficient: string;
+  situation?: string | null;
+  /** Optional explicit unit price override for custom compositions */
+  unit_price?: string | null;
+  category?: ResourceCategory | string;
+}
+
+export interface PriceBaseDataset {
+  source_key: string;
+  label: string;
+  isDemo?: boolean;
+  isCustom?: boolean;
+  isImportedSqlite?: boolean;
+  importedAt?: string;
+  fileName?: string;
+  references: BaseReference[];
+  regions: string[];
+  regimes: RegimeType[];
+  items: BaseItem[];
+  item_prices: ItemPrice[];
+  compositions: BaseComposition[];
+  composition_prices: CompositionPrice[];
+  composition_items: CompositionItem[];
+}
+
+export interface CatalogJsonEntry {
+  source_key: string;
+  label: string;
+  database: string;
+  driver: string;
+  updated_at?: string;
+  database_sha256?: string;
+  database_size_bytes?: number;
+  references: Array<{
+    reference_key: string;
+    reference_code?: string;
+    reference?: string;
+    region: string;
+    regime: string;
+    counts?: Record<string, number>;
+  }>;
+}
+
+export interface CatalogJson {
+  schema_version: string;
+  updated_at?: string;
+  bases: CatalogJsonEntry[];
+}
+
+export interface BdiParams {
+  obraType: string;
+  ac: string; // Administração Central (%)
+  sg: string; // Seguro e Garantia (%)
+  r: string;  // Risco (%)
+  df: string; // Despesas Financeiras (%)
+  l: string;  // Lucro (%)
+  pis: string; // PIS (%)
+  cofins: string; // COFINS (%)
+  iss: string; // ISS (%)
+  cprb: string; // CPRB - Contribuição Previdenciária sobre Receita Bruta (%)
+}
+
+export interface EncargosItem {
+  id: string;
+  group: "A" | "B" | "C" | "D";
+  code: string;
+  description: string;
+  horista: string;
+  mensalista: string;
+}
+
+export interface EncargosConfig {
+  regime: RegimeType;
+  items: EncargosItem[];
+}
+
+export interface BudgetLineItem {
+  id: string;
+  kind: ItemKind;
+  source_key: string;
+  reference_key: string;
+  region: string;
+  regime: RegimeType;
+  code: string;
+  description: string;
+  unit: string;
+  quantity: string;
+  /** Official unit price from base (decimal string or null) */
+  baseUnitPrice: string | null;
+  priceStatus: PriceStatus;
+  /** Optional manual override price (decimal string or null) */
+  manualUnitPrice: string | null;
+  useDifferentiatedBdi: boolean;
+  category?: ResourceCategory | string;
+}
+
+export interface BudgetStage {
+  id: string;
+  parentId: string | null;
+  name: string;
+  order: number;
+  items: BudgetLineItem[];
+}
+
+export interface ScheduleAllocation {
+  /** stageId -> array of monthly percentages as decimal strings (length = months) */
+  [stageId: string]: string[];
+}
+
+export interface MeasurementEntry {
+  itemId: string;
+  quantityMeasured: string;
+}
+
+export interface MeasurementBulletin {
+  id: string;
+  number: number;
+  title: string;
+  date: string;
+  periodStart: string;
+  periodEnd: string;
+  notes: string;
+  entries: Record<string, string>; // itemId -> quantityMeasured in this bulletin
+}
+
+export interface Budget {
+  id: string;
+  name: string;
+  client: string;
+  city: string;
+  uf: string;
+  obraType: string;
+  areaM2: string;
+  responsavelTecnico: string;
+  creaCau: string;
+  defaultSourceKey: string;
+  defaultReferenceKey: string;
+  defaultRegion: string;
+  defaultRegime: RegimeType;
+  bdiPadrao: string; // percentage e.g. "24.23"
+  bdiDiferenciado: string; // percentage e.g. "14.02"
+  bdiParams: BdiParams;
+  bdiDiffParams: BdiParams;
+  encargos: EncargosConfig;
+  stages: BudgetStage[];
+  scheduleMonths: number;
+  schedule: ScheduleAllocation;
+  measurements: MeasurementBulletin[];
+  createdAt: string;
+  updatedAt: string;
+  notes?: string;
+}
+
+export interface CompanySettings {
+  razaoSocial: string;
+  cnpj: string;
+  endereco: string;
+  cidadeUf: string;
+  telefone: string;
+  email: string;
+  responsavelTecnico: string;
+  creaCau: string;
+  logoDataUrl: string | null;
+}
+
+export interface ApiConfig {
+  enabled: boolean;
+  baseUrl: string;
+}
+
+export type ActiveTab =
+  | "dashboard"
+  | "orcamentos"
+  | "planilha"
+  | "composicoes"
+  | "bdi"
+  | "encargos"
+  | "curva-abc"
+  | "cronograma"
+  | "medicoes"
+  | "bases"
+  | "relatorios"
+  | "empresa";
