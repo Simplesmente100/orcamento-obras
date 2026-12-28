@@ -55,6 +55,8 @@ class Settings:
     db_pool_timeout: int = 30
     sentry_dsn: str | None = None
     auto_create_tables: bool = False
+    # Sprint B2 (#8) — Acesso autenticado às bases por padrão
+    public_bases: bool = False
 
     @property
     def is_production(self) -> bool:
@@ -169,4 +171,5 @@ def load_settings() -> Settings:
         db_pool_timeout=int(os.environ.get("DB_POOL_TIMEOUT", "30")),
         sentry_dsn=os.environ.get("SENTRY_DSN") or None,
         auto_create_tables=os.environ.get("ORCAOBRAS_AUTO_CREATE_TABLES", "0").lower() in ("1", "true", "yes"),
+        public_bases=os.environ.get("ORCAOBRAS_PUBLIC_BASES", "0").lower() in ("1", "true", "yes"),
     )

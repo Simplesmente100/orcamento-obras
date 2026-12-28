@@ -15,7 +15,7 @@ from .database import Base, build_engine, build_session_factory, check_alembic_s
 from .email_service import EmailService
 from .observability import MetricsRegistry, RequestContextMiddleware, init_sentry
 from .routers import audit, auth, bases, billing, budgets, media, organizations
-from .security import AuthRateLimiter
+from .security import AuthRateLimiter, RateLimiter
 from .storage import MediaStorage
 
 logger = logging.getLogger("orcaobras.api")
@@ -67,7 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="OrçaObras Pro SaaS API",
-        version="4.2.0",
+        version="4.3.0",
         description=(
             "Plataforma SaaS multi-tenant de orçamentação de obras com autenticação JWT com rotação de refresh tokens, "
             "RBAC, trilha de auditoria, cobrança Asaas/Stripe idempotente, storage S3/R2, e-mail em fila "
@@ -79,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.rate_limiter = AuthRateLimiter(cfg.auth_rate_limit_per_min, redis_url=cfg.redis_url)
+    app.state.bases_rate_limiter = RateLimiter(60, redis_url=cfg.redis_url)
     app.state.media_storage = MediaStorage(cfg)
     app.state.email_service = EmailService(cfg)
     app.state.metrics = metrics
@@ -157,7 +158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok" if db_ok else "degraded",
             "service": "orcaobras-pro-api",
-            "version": "4.2.0",
+            "version": "4.3.0",
             "database": {"connected": db_ok, "dialect": dialect},
             "media_storage": app.state.media_storage.mode,
             "email_provider": app.state.email_service.provider,

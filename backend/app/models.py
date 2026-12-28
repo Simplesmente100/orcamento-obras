@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -89,7 +90,7 @@ class CloudBudget(Base):
 
     id: Mapped[str] = mapped_column(String(120), primary_key=True, default=new_uuid)
     organization_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+        String(36), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True, index=True, nullable=False
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     uf: Mapped[str] = mapped_column(String(10), default="CE", nullable=False)
@@ -245,4 +246,72 @@ class EmailVerificationToken(Base):
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BudgetStage(Base):
+    __tablename__ = "budget_stages"
+    __table_args__ = (
+        Index("ix_budget_stages_org_budget", "organization_id", "budget_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    budget_id: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    stage_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    total_direct: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    total_with_bdi: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class BudgetItem(Base):
+    __tablename__ = "budget_items"
+    __table_args__ = (
+        Index("ix_budget_items_org_budget", "organization_id", "budget_id"),
+        Index("ix_budget_items_org_source", "organization_id", "source_key"),
+        Index("ix_budget_items_org_status", "organization_id", "price_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    budget_id: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    stage_code: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    item_code: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    source_key: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    reference_key: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    unit: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), default=Decimal("0"), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 6), default=Decimal("0"), nullable=False)
+    total_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    price_status: Mapped[str] = mapped_column(String(32), default="AVAILABLE", nullable=False)
+
+
+class BudgetRevision(Base):
+    __tablename__ = "budget_revisions"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "budget_id", "revision_code", name="uq_budget_revision_code"),
+        Index("ix_budget_revisions_org_budget", "organization_id", "budget_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    budget_id: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    revision_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    total_direct: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    total_with_bdi: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

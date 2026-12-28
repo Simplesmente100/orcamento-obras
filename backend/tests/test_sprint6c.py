@@ -93,6 +93,14 @@ def test_media_upload_get_delete_and_org_isolation(tmp_path: Path):
     headers_a = {"Authorization": f"Bearer {sess_a['access_token']}"}
     headers_b = {"Authorization": f"Bearer {sess_b['access_token']}"}
 
+    # Sprint B2 (#9): budget_id precisa pertencer à organização autenticada
+    bud_resp = client.post(
+        "/api/v1/budgets",
+        headers=headers_a,
+        json={"id": "bud-1", "name": "Obra RDO A", "uf": "CE", "payload": {}},
+    )
+    assert bud_resp.status_code == 201, bud_resp.text
+
     # Tiny 1x1 JPEG-like payload via data_url
     sample_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
     data_url = "data:image/jpeg;base64," + base64.b64encode(sample_bytes).decode("ascii")
@@ -253,7 +261,9 @@ def test_seed_cloud_bases_and_catalog_status(tmp_path: Path):
     app = create_app(_make_settings(tmp_path, bases_dir=bases_dir))
     client = TestClient(app)
 
-    status_resp = client.get("/api/bases/catalog/status")
+    sess = _register(client, "bases.cloud@obra.com.br", "Construtora Bases Cloud")
+    headers = {"Authorization": f"Bearer {sess['access_token']}"}
+    status_resp = client.get("/api/bases/catalog/status", headers=headers)
     assert status_resp.status_code == 200, status_resp.text
     st = status_resp.json()
     assert st["sources_count"] == 2
@@ -265,6 +275,7 @@ def test_seed_cloud_bases_and_catalog_status(tmp_path: Path):
     # Query SINAPI compositions (both AVAILABLE and SEM_CUSTO)
     comp_resp = client.get(
         "/api/bases/sinapi/compositions",
+        headers=headers,
         params={
             "reference_key": "sinapi:2026-10:CE:SEM_DESONERACAO",
             "region": "CE",
@@ -272,7 +283,7 @@ def test_seed_cloud_bases_and_catalog_status(tmp_path: Path):
         },
     )
     assert comp_resp.status_code == 200, comp_resp.text
-    comps = comp_resp.json()
+    comps = comp_resp.json()["items"]
     assert len(comps) >= 6
     statuses = {c["price_status"] for c in comps}
     assert "AVAILABLE" in statuses

@@ -1,19 +1,53 @@
-"""Rotas de consulta às bases oficiais (/api/bases/*) e status do pipeline mensal."""
+"""Rotas autenticadas de consulta às bases oficiais (/api/bases/*), cotas por plano, cache TTL e paginação por cursor (Sprint B2)."""
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..bases_service import load_catalog, load_file_sync_runs, norm_text, query_base
+from ..bases_service import (
+    decode_cursor,
+    encode_cursor,
+    get_bases_cache,
+    load_catalog,
+    load_file_sync_runs,
+    norm_text,
+    query_base,
+)
 from ..config import Settings
-from ..deps import get_db, get_settings
+from ..deps import AuthContext, bearer_scheme, get_current_context, get_db, get_settings
 from ..models import BaseSyncRun
+from ..plans import get_plan
 
 router = APIRouter(tags=["bases"])
+
+
+def _require_bases_access(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AuthContext | None:
+    """Exige Bearer auth por padrão (ORCAOBRAS_PUBLIC_BASES=0) e aplica cota de consultas por plano."""
+    if settings.public_bases and (credentials is None or not credentials.credentials):
+        return None
+
+    ctx = get_current_context(request=request, credentials=credentials, db=db, settings=settings)
+    plan = get_plan(ctx.organization.plan_key)
+    request.app.state.bases_rate_limiter.check(
+        f"org:{ctx.organization.id}:bases",
+        max_requests=plan.bases_rate_limit_per_min,
+        detail=(
+            f"Limite de consultas às bases do plano {plan.name} atingido "
+            f"({plan.bases_rate_limit_per_min} req/min). Aguarde 1 minuto ou faça upgrade."
+        ),
+    )
+    return ctx
 
 
 def _inspect_sqlite_counts(db_path: Path) -> tuple[int, int, str | None]:
@@ -35,8 +69,11 @@ def _inspect_sqlite_counts(db_path: Path) -> tuple[int, int, str | None]:
 
 
 @router.get("/api/bases")
-def list_bases(settings: Settings = Depends(get_settings)):
-    catalog = load_catalog(settings.bases_dir)
+def list_bases(
+    _ctx: AuthContext | None = Depends(_require_bases_access),
+    settings: Settings = Depends(get_settings),
+):
+    catalog = load_catalog(settings.bases_dir, redis_url=settings.redis_url)
     return {
         "schema_version": catalog.get("schema_version", "1.0"),
         "updated_at": catalog.get("updated_at"),
@@ -47,10 +84,11 @@ def list_bases(settings: Settings = Depends(get_settings)):
 
 @router.get("/api/bases/catalog/status")
 def catalog_status(
+    _ctx: AuthContext | None = Depends(_require_bases_access),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
-    catalog = load_catalog(settings.bases_dir)
+    catalog = load_catalog(settings.bases_dir, redis_url=settings.redis_url)
     sources = []
     total_items = 0
     total_compositions = 0
@@ -103,7 +141,17 @@ def catalog_status(
 
 
 @router.get("/api/bases/{source_key}/references")
-def list_references(source_key: str, settings: Settings = Depends(get_settings)):
+def list_references(
+    source_key: str,
+    _ctx: AuthContext | None = Depends(_require_bases_access),
+    settings: Settings = Depends(get_settings),
+):
+    cache = get_bases_cache(settings.redis_url)
+    cache_key = f"refs:{settings.bases_dir.resolve()}:{source_key}"
+    cached = cache.get(cache_key)
+    if isinstance(cached, list):
+        return cached
+
     sqlite_sql = """
         SELECT reference_key, reference_code, region, regime, published_at, imported_at, status
         FROM base_references
@@ -114,14 +162,30 @@ def list_references(source_key: str, settings: Settings = Depends(get_settings))
         FROM {schema}.base_references
         ORDER BY reference_code DESC, region, regime
     """
-    return query_base(
+    rows = query_base(
         bases_dir=settings.bases_dir,
         bases_pg_url=settings.bases_pg_url,
         source_key=source_key,
         sqlite_sql=sqlite_sql,
         pg_sql_template=pg_sql,
         params={},
+        redis_url=settings.redis_url,
     )
+    cache.set(cache_key, rows)
+    return rows
+
+
+def _paginate_rows(rows: list[dict[str, Any]], limit: int, offset: int, used_cursor: bool) -> dict[str, Any]:
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cursor = encode_cursor(str(page[-1]["code"])) if (has_more and page) else None
+    return {
+        "items": page,
+        "next_cursor": next_cursor,
+        "limit": limit,
+        "offset": 0 if used_cursor else offset,
+        "count": len(page),
+    }
 
 
 @router.get("/api/bases/{source_key}/items")
@@ -132,9 +196,17 @@ def search_items(
     regime: str = Query("SEM_DESONERACAO"),
     q: str = Query(""),
     limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    cursor: str | None = Query(None),
+    _ctx: AuthContext | None = Depends(_require_bases_access),
     settings: Settings = Depends(get_settings),
 ):
-    pattern = f"%{norm_text(q)}%"
+    q_clean = q.strip()
+    pattern = f"%{norm_text(q_clean)}%"
+    cursor_code = decode_cursor(cursor) if cursor else ""
+    fetch_limit = limit + 1
+    eff_offset = 0 if cursor else offset
+
     sqlite_sql = """
         SELECT i.code, i.description, i.unit, i.category,
                p.region, p.regime, p.locality, p.unit_price, p.price_status
@@ -145,14 +217,32 @@ def search_items(
          AND p.region = :region
          AND p.regime = :regime
         WHERE i.reference_key = :reference_key
+          AND (:cursor_code = '' OR i.code > :cursor_code)
           AND (:q = '' OR i.description_norm LIKE :pattern OR i.code LIKE :pattern)
         ORDER BY i.code
-        LIMIT :limit
+        LIMIT :fetch_limit OFFSET :eff_offset
     """
-    pg_sql = sqlite_sql.replace("FROM items i", "FROM {schema}.items i").replace(
-        "LEFT JOIN item_prices p", "LEFT JOIN {schema}.item_prices p"
-    )
-    return query_base(
+    pg_sql = """
+        SELECT i.code, i.description, i.unit, i.category,
+               p.region, p.regime, p.locality, p.unit_price, p.price_status
+        FROM {schema}.items i
+        LEFT JOIN {schema}.item_prices p
+          ON p.reference_key = i.reference_key
+         AND p.code = i.code
+         AND p.region = :region
+         AND p.regime = :regime
+        WHERE i.reference_key = :reference_key
+          AND (:cursor_code = '' OR i.code > :cursor_code)
+          AND (
+              :q = ''
+              OR to_tsvector('portuguese', i.description) @@ plainto_tsquery('portuguese', :q)
+              OR i.description_norm ILIKE :pattern
+              OR i.code ILIKE :pattern
+          )
+        ORDER BY i.code
+        LIMIT :fetch_limit OFFSET :eff_offset
+    """
+    rows = query_base(
         bases_dir=settings.bases_dir,
         bases_pg_url=settings.bases_pg_url,
         source_key=source_key,
@@ -162,11 +252,15 @@ def search_items(
             "reference_key": reference_key,
             "region": region.upper(),
             "regime": regime.upper(),
-            "q": q.strip(),
+            "q": q_clean,
             "pattern": pattern,
-            "limit": limit,
+            "cursor_code": cursor_code,
+            "fetch_limit": fetch_limit,
+            "eff_offset": eff_offset,
         },
+        redis_url=settings.redis_url,
     )
+    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor))
 
 
 @router.get("/api/bases/{source_key}/compositions")
@@ -177,9 +271,17 @@ def search_compositions(
     regime: str = Query("SEM_DESONERACAO"),
     q: str = Query(""),
     limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    cursor: str | None = Query(None),
+    _ctx: AuthContext | None = Depends(_require_bases_access),
     settings: Settings = Depends(get_settings),
 ):
-    pattern = f"%{norm_text(q)}%"
+    q_clean = q.strip()
+    pattern = f"%{norm_text(q_clean)}%"
+    cursor_code = decode_cursor(cursor) if cursor else ""
+    fetch_limit = limit + 1
+    eff_offset = 0 if cursor else offset
+
     sqlite_sql = """
         SELECT c.code, c.description, c.unit, c.category,
                p.region, p.regime, p.locality, p.base_unit_cost, p.price_status, p.as_percent
@@ -190,14 +292,32 @@ def search_compositions(
          AND p.region = :region
          AND p.regime = :regime
         WHERE c.reference_key = :reference_key
+          AND (:cursor_code = '' OR c.code > :cursor_code)
           AND (:q = '' OR c.description_norm LIKE :pattern OR c.code LIKE :pattern)
         ORDER BY c.code
-        LIMIT :limit
+        LIMIT :fetch_limit OFFSET :eff_offset
     """
-    pg_sql = sqlite_sql.replace("FROM compositions c", "FROM {schema}.compositions c").replace(
-        "LEFT JOIN composition_prices p", "LEFT JOIN {schema}.composition_prices p"
-    )
-    return query_base(
+    pg_sql = """
+        SELECT c.code, c.description, c.unit, c.category,
+               p.region, p.regime, p.locality, p.base_unit_cost, p.price_status, p.as_percent
+        FROM {schema}.compositions c
+        LEFT JOIN {schema}.composition_prices p
+          ON p.reference_key = c.reference_key
+         AND p.code = c.code
+         AND p.region = :region
+         AND p.regime = :regime
+        WHERE c.reference_key = :reference_key
+          AND (:cursor_code = '' OR c.code > :cursor_code)
+          AND (
+              :q = ''
+              OR to_tsvector('portuguese', c.description) @@ plainto_tsquery('portuguese', :q)
+              OR c.description_norm ILIKE :pattern
+              OR c.code ILIKE :pattern
+          )
+        ORDER BY c.code
+        LIMIT :fetch_limit OFFSET :eff_offset
+    """
+    rows = query_base(
         bases_dir=settings.bases_dir,
         bases_pg_url=settings.bases_pg_url,
         source_key=source_key,
@@ -207,11 +327,15 @@ def search_compositions(
             "reference_key": reference_key,
             "region": region.upper(),
             "regime": regime.upper(),
-            "q": q.strip(),
+            "q": q_clean,
             "pattern": pattern,
-            "limit": limit,
+            "cursor_code": cursor_code,
+            "fetch_limit": fetch_limit,
+            "eff_offset": eff_offset,
         },
+        redis_url=settings.redis_url,
     )
+    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor))
 
 
 @router.get("/api/bases/{source_key}/compositions/{code}/items")
@@ -219,6 +343,7 @@ def composition_items(
     source_key: str,
     code: str,
     reference_key: str = Query(..., min_length=1),
+    _ctx: AuthContext | None = Depends(_require_bases_access),
     settings: Settings = Depends(get_settings),
 ):
     sqlite_sql = """
@@ -236,15 +361,17 @@ def composition_items(
         sqlite_sql=sqlite_sql,
         pg_sql_template=pg_sql,
         params={"reference_key": reference_key, "code": str(code)},
+        redis_url=settings.redis_url,
     )
 
 
 @router.get("/api/v1/bases/sync-status")
 def bases_sync_status(
+    _ctx: AuthContext | None = Depends(_require_bases_access),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
-    catalog = load_catalog(settings.bases_dir)
+    catalog = load_catalog(settings.bases_dir, redis_url=settings.redis_url)
     db_runs = db.execute(
         select(BaseSyncRun).order_by(BaseSyncRun.started_at.desc()).limit(30)
     ).scalars().all()

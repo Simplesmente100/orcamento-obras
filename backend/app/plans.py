@@ -21,6 +21,7 @@ class PlanSpec:
     monthly_auto_bases: bool
     audit_retention_days: int
     api_access: bool
+    bases_rate_limit_per_min: int
     features: list[str]
 
 
@@ -38,6 +39,7 @@ PLANS: dict[str, PlanSpec] = {
         monthly_auto_bases=False,
         audit_retention_days=30,
         api_access=False,
+        bases_rate_limit_per_min=60,
         features=[
             "Até 3 obras ativas",
             "1 usuário (Proprietário)",
@@ -59,6 +61,7 @@ PLANS: dict[str, PlanSpec] = {
         monthly_auto_bases=True,
         audit_retention_days=365,
         api_access=True,
+        bases_rate_limit_per_min=300,
         features=[
             "Até 50 obras ativas sincronizadas na nuvem",
             "Até 10 membros com papéis RBAC",
@@ -80,6 +83,7 @@ PLANS: dict[str, PlanSpec] = {
         monthly_auto_bases=True,
         audit_retention_days=1825,
         api_access=True,
+        bases_rate_limit_per_min=1200,
         features=[
             "Até 500 obras ativas e 100 usuários com RBAC completo",
             "Todas as bases oficiais em PostgreSQL multi-schema",
@@ -121,3 +125,7 @@ def enforce_member_quota(plan_key: str, active_member_count: int) -> None:
                 "Faça upgrade para adicionar mais membros."
             ),
         )
+
+
+def get_bases_rate_limit(plan_key: str) -> int:
+    return get_plan(plan_key).bases_rate_limit_per_min

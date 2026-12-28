@@ -513,7 +513,7 @@ def test_b1_alembic_upgrade_head_0003_and_no_implicit_create_all(tmp_path: Path)
     finally:
         conn.close()
 
-    assert rev == "0003_sprint_b1_security_billing"
+    assert rev == "0004_sprint_b2_budgets_revisions"
     assert {"refresh_tokens", "webhook_events", "email_verification_tokens"}.issubset(tables)
     assert "email_verified_at" in user_cols
 
@@ -522,7 +522,7 @@ def test_b1_alembic_upgrade_head_0003_and_no_implicit_create_all(tmp_path: Path)
     client = TestClient(app)
     rz = client.get("/readyz")
     assert rz.status_code == 200
-    assert rz.json()["checks"]["alembic"]["current"] == "0003_sprint_b1_security_billing"
+    assert rz.json()["checks"]["alembic"]["current"] == "0004_sprint_b2_budgets_revisions"
     assert rz.json()["checks"]["alembic"]["up_to_date"] is True
 
     # On a brand-new unmigrated DB with auto_create_tables=False, create_app MUST NOT call create_all

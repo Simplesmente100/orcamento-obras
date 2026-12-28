@@ -1,13 +1,59 @@
-"""Armazenamento de mídia S3 / Cloudflare R2 com fallback automático em disco local."""
+"""Armazenamento de mídia S3 / Cloudflare R2 com fallback automático em disco local e Presigned PUT (Sprint B2)."""
 from __future__ import annotations
 
 import logging
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
+
 from .config import Settings
 
 logger = logging.getLogger("orcaobras.storage")
+
+
+def validate_magic_bytes(data: bytes, declared_mime: str) -> None:
+    """Valida a assinatura binária (magic bytes) contra o MIME declarado (JPEG, PNG, WebP, PDF)."""
+    mime = (declared_mime or "").split(";")[0].strip().lower()
+    if not data:
+        raise HTTPException(status_code=400, detail="Arquivo vazio não pode ser enviado.")
+
+    if mime == "image/jpeg":
+        if not data.startswith(b"\xff\xd8\xff"):
+            raise HTTPException(
+                status_code=400,
+                detail="Assinatura binária inválida: o arquivo não é um JPEG válido.",
+            )
+        return
+
+    if mime == "image/png":
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(
+                status_code=400,
+                detail="Assinatura binária inválida: o arquivo não é um PNG válido.",
+            )
+        return
+
+    if mime == "image/webp":
+        if not (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+            raise HTTPException(
+                status_code=400,
+                detail="Assinatura binária inválida: o arquivo não é um WebP válido.",
+            )
+        return
+
+    if mime == "application/pdf":
+        if not data.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=400,
+                detail="Assinatura binária inválida: o arquivo não é um PDF válido.",
+            )
+        return
+
+    raise HTTPException(
+        status_code=400,
+        detail=f"Tipo de arquivo não suportado para validação de assinatura ({mime or 'desconhecido'}).",
+    )
 
 
 class MediaStorage:
@@ -67,6 +113,18 @@ class MediaStorage:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    def head_object(self, storage_key: str) -> int | None:
+        if self.is_s3:
+            try:
+                resp = self._s3_client.head_object(Bucket=self.bucket, Key=storage_key)
+                return int(resp.get("ContentLength", 0))
+            except Exception:
+                return None
+        target = self._local_path(storage_key)
+        if not target.exists():
+            return None
+        return target.stat().st_size
+
     def get_object(self, storage_key: str) -> bytes | None:
         if self.is_s3:
             try:
@@ -78,6 +136,44 @@ class MediaStorage:
         if not target.exists():
             return None
         return target.read_bytes()
+
+    def generate_presigned_put(
+        self,
+        storage_key: str,
+        content_type: str,
+        max_bytes: int,
+        upload_token: str,
+        expires_in: int = 900,
+    ) -> dict[str, Any]:
+        """Gera URL pré-assinada PUT no S3/R2 ou endpoint local assinado em modo fallback."""
+        if self.is_s3:
+            params: dict[str, Any] = {
+                "Bucket": self.bucket,
+                "Key": storage_key,
+                "ContentType": content_type,
+            }
+            url = self._s3_client.generate_presigned_url(
+                "put_object",
+                Params=params,
+                ExpiresIn=expires_in,
+                HttpMethod="PUT",
+            )
+            return {
+                "method": "PUT",
+                "upload_url": url,
+                "headers": {"Content-Type": content_type},
+                "max_bytes": max_bytes,
+                "expires_in": expires_in,
+                "storage_mode": "s3_r2",
+            }
+        return {
+            "method": "PUT",
+            "upload_url": f"/api/v1/media/direct-upload/{upload_token}",
+            "headers": {"Content-Type": content_type},
+            "max_bytes": max_bytes,
+            "expires_in": expires_in,
+            "storage_mode": "local_disk",
+        }
 
     def get_redirect_url(self, storage_key: str, expires_in: int = 3600) -> str | None:
         if not self.is_s3:

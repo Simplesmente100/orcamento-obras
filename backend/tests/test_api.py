@@ -192,7 +192,8 @@ def test_multi_tenant_isolation_between_organizations(client: TestClient):
     # Org B cannot list, read, update or delete Org A's budget
     list_b = client.get("/api/v1/budgets", headers=_auth(org_b["access_token"]))
     assert list_b.status_code == 200
-    assert list_b.json() == []
+    assert list_b.json()["items"] == []
+    assert list_b.json()["total"] == 0
 
     get_b = client.get(f"/api/v1/budgets/{budget_id}", headers=_auth(org_b["access_token"]))
     assert get_b.status_code == 404
@@ -394,34 +395,43 @@ def test_billing_plans_quotas_and_webhooks(client: TestClient):
 
 
 def test_bases_contract_and_invalid_source_key(client: TestClient):
-    bases = client.get("/api/bases")
+    # Sprint B2 (#8): /api/bases* exige Bearer auth por padrão
+    assert client.get("/api/bases").status_code == 401
+    user = _register(client, "bases-contract@obra.com", "Org Bases")
+    headers = _auth(user["access_token"])
+
+    bases = client.get("/api/bases", headers=headers)
     assert bases.status_code == 200
     assert bases.json()["bases"][0]["source_key"] == "sinapi"
 
-    refs = client.get("/api/bases/sinapi/references")
+    refs = client.get("/api/bases/sinapi/references", headers=headers)
     assert refs.status_code == 200
     assert refs.json()[0]["reference_key"] == "sinapi_2026_02"
 
     items = client.get(
         "/api/bases/sinapi/items",
+        headers=headers,
         params={"reference_key": "sinapi_2026_02", "region": "CE", "regime": "SEM_DESONERACAO", "q": "cimento"},
     )
     assert items.status_code == 200
-    assert items.json()[0]["code"] == "00001379"
-    assert items.json()[0]["price_status"] == "AVAILABLE"
+    items_data = items.json()
+    assert items_data["items"][0]["code"] == "00001379"
+    assert items_data["items"][0]["price_status"] == "AVAILABLE"
+    assert "next_cursor" in items_data
 
     comp_items = client.get(
         "/api/bases/sinapi/compositions/87529/items",
+        headers=headers,
         params={"reference_key": "sinapi_2026_02"},
     )
     assert comp_items.status_code == 200
     assert comp_items.json()[0]["item_code"] == "00001379"
 
     # Invalid / unknown source_key must be rejected
-    assert client.get("/api/bases/inexistente/references").status_code == 404
-    assert client.get("/api/bases/sinapi;DROP/references").status_code == 400
+    assert client.get("/api/bases/inexistente/references", headers=headers).status_code == 404
+    assert client.get("/api/bases/sinapi;DROP/references", headers=headers).status_code == 400
 
     # Sync status endpoint
-    sync_status = client.get("/api/v1/bases/sync-status")
+    sync_status = client.get("/api/v1/bases/sync-status", headers=headers)
     assert sync_status.status_code == 200
     assert sync_status.json()["catalog_bases_count"] == 1

@@ -34,6 +34,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "budget:read",
         "budget:write",
         "budget:delete",
+        "budgets:read",
+        "budgets:write",
+        "rdo:write",
         "team:manage",
         "billing:manage",
         "audit:read",
@@ -42,6 +45,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "budget:read",
         "budget:write",
         "budget:delete",
+        "budgets:read",
+        "budgets:write",
+        "rdo:write",
         "team:manage",
         "billing:manage",
         "audit:read",
@@ -49,13 +55,20 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "ORCAMENTISTA": {
         "budget:read",
         "budget:write",
+        "budgets:read",
+        "budgets:write",
+        "rdo:write",
     },
     "ENGENHEIRO": {
         "budget:read",
         "budget:write",
+        "budgets:read",
+        "budgets:write",
+        "rdo:write",
     },
     "VISUALIZADOR": {
         "budget:read",
+        "budgets:read",
     },
 }
 
@@ -152,6 +165,16 @@ def require_role_permission(role: str, permission: str) -> None:
         )
 
 
+def require_any_permission(role: str, permissions: tuple[str, ...]) -> None:
+    perms = ROLE_PERMISSIONS.get(role, set())
+    if not any(p in perms for p in permissions):
+        joined = " ou ".join(permissions)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Papel '{role}' não possui permissão ({joined}).",
+        )
+
+
 class AuthRateLimiter:
     """Rate limiter distribuído (Redis INCR + EXPIRE) com fallback em memória para dev/testes."""
 
@@ -183,19 +206,27 @@ class AuthRateLimiter:
     def backend(self) -> str:
         return "redis" if self._redis is not None else "memory"
 
-    def _check_redis(self, key: str) -> bool:
+    def _check_redis(
+        self,
+        key: str,
+        *,
+        max_requests: int | None = None,
+        detail: str | None = None,
+    ) -> bool:
         if self._redis is None:
             return False
+        limit = max_requests if max_requests is not None else self.max_requests
+        err_detail = detail or "Muitas tentativas de autenticação. Aguarde 1 minuto."
         bucket = int(time.time() // 60)
         redis_key = f"orcaobras:rl:{key}:{bucket}"
         try:
             count = self._redis.incr(redis_key)
             if int(count) == 1:
                 self._redis.expire(redis_key, 60)
-            if int(count) > self.max_requests:
+            if int(count) > limit:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Muitas tentativas de autenticação. Aguarde 1 minuto.",
+                    detail=err_detail,
                 )
             return True
         except HTTPException:
@@ -204,25 +235,42 @@ class AuthRateLimiter:
             logger.warning("Falha no Redis rate limiter (%s); usando fallback em memória.", exc)
             return False
 
-    def check(self, key: str) -> None:
-        if self._check_redis(key):
+    def check(
+        self,
+        key: str,
+        *,
+        max_requests: int | None = None,
+        detail: str | None = None,
+    ) -> None:
+        limit = max_requests if max_requests is not None else self.max_requests
+        err_detail = detail or "Muitas tentativas de autenticação. Aguarde 1 minuto."
+        if self._check_redis(key, max_requests=limit, detail=err_detail):
             return
         now = time.time()
         window_start = now - 60.0
         q = self._hits[key]
         while q and q[0] < window_start:
             q.popleft()
-        if len(q) >= self.max_requests:
+        if len(q) >= limit:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Muitas tentativas de autenticação. Aguarde 1 minuto.",
+                detail=err_detail,
             )
         q.append(now)
 
-    def check_many(self, keys: list[str]) -> None:
+    def check_many(
+        self,
+        keys: list[str],
+        *,
+        max_requests: int | None = None,
+        detail: str | None = None,
+    ) -> None:
         for k in keys:
             if k:
-                self.check(k)
+                self.check(k, max_requests=max_requests, detail=detail)
 
     def reset(self) -> None:
         self._hits.clear()
+
+
+RateLimiter = AuthRateLimiter
