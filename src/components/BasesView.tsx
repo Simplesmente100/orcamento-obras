@@ -220,7 +220,7 @@ export const BasesView: React.FC = () => {
               <input
                 value={apiUrl}
                 onChange={(e) => setApiUrl(e.target.value)}
-                placeholder="http://localhost:8000"
+                placeholder="https://orcaobras-api.vercel.app"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
               />
             </div>

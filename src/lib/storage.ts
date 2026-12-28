@@ -26,9 +26,12 @@ export const DEFAULT_COMPANY: CompanySettings = {
   logoDataUrl: null,
 };
 
+/** API em nuvem publicada gratuitamente na Vercel (plano Hobby). */
+export const DEFAULT_CLOUD_API_URL = "https://orcaobras-api.vercel.app";
+
 export const DEFAULT_API_CONFIG: ApiConfig = {
-  enabled: false,
-  baseUrl: "http://localhost:8000",
+  enabled: true,
+  baseUrl: DEFAULT_CLOUD_API_URL,
 };
 
 function openStateDb(): Promise<IDBDatabase | null> {
@@ -174,7 +177,13 @@ export function loadApiConfig(): ApiConfig {
   try {
     const raw = localStorage.getItem(KEYS.API_CONFIG);
     if (!raw) return DEFAULT_API_CONFIG;
-    return { ...DEFAULT_API_CONFIG, ...JSON.parse(raw) };
+    const stored = JSON.parse(raw) as Partial<ApiConfig>;
+    // Configuração antiga padrão (API local desativada em http://localhost:8000) passa a usar a API em nuvem.
+    const storedUrl = (stored.baseUrl ?? "").trim().replace(/\/+$/, "");
+    if (!stored.enabled && (!storedUrl || storedUrl === "http://localhost:8000" || storedUrl === "http://127.0.0.1:8000")) {
+      return DEFAULT_API_CONFIG;
+    }
+    return { ...DEFAULT_API_CONFIG, ...stored };
   } catch {
     return DEFAULT_API_CONFIG;
   }

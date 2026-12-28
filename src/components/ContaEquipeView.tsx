@@ -49,7 +49,7 @@ export const ContaEquipeView: React.FC = () => {
     syncWithCloud,
   } = useApp();
 
-  const [apiUrl, setApiUrl] = useState(apiConfig.baseUrl || "http://localhost:8000");
+  const [apiUrl, setApiUrl] = useState(apiConfig.baseUrl || "https://orcaobras-api.vercel.app");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
@@ -248,7 +248,7 @@ export const ContaEquipeView: React.FC = () => {
             type="url"
             value={apiUrl}
             onChange={(e) => setApiUrl(e.target.value)}
-            placeholder="https://api.seudominio.com.br ou http://localhost:8000"
+            placeholder="https://orcaobras-api.vercel.app ou http://localhost:8000"
             className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none"
           />
           <button
