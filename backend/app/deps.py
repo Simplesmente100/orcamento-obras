@@ -1,6 +1,7 @@
 """Dependências FastAPI para sessão de banco, configurações e contexto autenticado."""
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
 from typing import Generator
 
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from .config import Settings
 from .models import Organization, OrganizationMember, User
+from .observability import set_request_actor
 from .security import decode_jwt
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -37,11 +39,43 @@ def get_db(request: Request) -> Generator[Session, None, None]:
         db.close()
 
 
+def _is_trusted_proxy(client_host: str | None, trusted_proxies: tuple[str, ...]) -> bool:
+    if not client_host or not trusted_proxies:
+        return False
+    if "*" in trusted_proxies:
+        return True
+    if client_host in trusted_proxies:
+        return True
+    try:
+        addr = ipaddress.ip_address(client_host)
+    except ValueError:
+        return False
+    for entry in trusted_proxies:
+        try:
+            if "/" in entry:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            else:
+                if addr == ipaddress.ip_address(entry):
+                    return True
+        except ValueError:
+            continue
+    return False
+
+
 def get_client_ip(request: Request) -> str | None:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else None
+    """Só confia em X-Forwarded-For quando o peer direto está em TRUSTED_PROXIES."""
+    direct_host = request.client.host if request.client else None
+    settings = getattr(request.app.state, "settings", None)
+    trusted = getattr(settings, "trusted_proxies", ("127.0.0.1", "::1"))
+
+    if _is_trusted_proxy(direct_host, trusted):
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            first_ip = forwarded.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+    return direct_host
 
 
 def get_current_context(
@@ -80,6 +114,7 @@ def get_current_context(
     if membership is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Associação à organização não ativa.")
 
+    set_request_actor(user.id, org.id)
     return AuthContext(
         user=user,
         organization=org,

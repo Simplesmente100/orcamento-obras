@@ -1,57 +1,58 @@
-"""Autenticação PBKDF2, JWT HS256 (RFC 7519), RBAC e rate limiting."""
+"""Segurança: Argon2id/PBKDF2-SHA256, JWT HS256 com jti, RBAC e rate limiting (Redis + fallback)."""
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
 import json
-import os
+import logging
+import secrets
 import time
 from collections import defaultdict, deque
 from typing import Any
+from uuid import uuid4
 
 from fastapi import HTTPException, status
 
-VALID_ROLES = ("OWNER", "ADMIN", "ORCAMENTISTA", "ENGENHEIRO_OBRA", "VISUALIZADOR")
+logger = logging.getLogger("orcaobras.security")
+
+try:
+    from argon2 import PasswordHasher as _Argon2Hasher
+    from argon2.exceptions import VerifyMismatchError as _Argon2Mismatch
+
+    _ARGON2: _Argon2Hasher | None = _Argon2Hasher()
+except ImportError:  # pragma: no cover
+    _ARGON2 = None
+    _Argon2Mismatch = Exception
+
+PBKDF2_ITERATIONS = 200_000
+
+VALID_ROLES = ("OWNER", "ADMIN", "ORCAMENTISTA", "ENGENHEIRO", "VISUALIZADOR")
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "OWNER": {
         "budget:read",
         "budget:write",
         "budget:delete",
-        "rdo:write",
-        "measurement:write",
-        "procurement:write",
-        "finance:write",
         "team:manage",
         "billing:manage",
         "audit:read",
-        "bases:sync",
     },
     "ADMIN": {
         "budget:read",
         "budget:write",
         "budget:delete",
-        "rdo:write",
-        "measurement:write",
-        "procurement:write",
-        "finance:write",
         "team:manage",
         "billing:manage",
         "audit:read",
-        "bases:sync",
     },
     "ORCAMENTISTA": {
         "budget:read",
         "budget:write",
-        "measurement:write",
-        "procurement:write",
     },
-    "ENGENHEIRO_OBRA": {
+    "ENGENHEIRO": {
         "budget:read",
-        "rdo:write",
-        "measurement:write",
-        "procurement:write",
+        "budget:write",
     },
     "VISUALIZADOR": {
         "budget:read",
@@ -59,35 +60,33 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
 }
 
 
-def has_permission(role: str, permission: str) -> bool:
-    return permission in ROLE_PERMISSIONS.get(role, set())
-
-
-def require_role_permission(role: str, permission: str) -> None:
-    if not has_permission(role, permission):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Papel '{role}' não possui permissão '{permission}'.",
-        )
-
-
 def hash_password(password: str) -> str:
-    salt = os.urandom(16)
-    iterations = 200_000
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
-    return f"pbkdf2_sha256${iterations}${salt.hex()}${dk.hex()}"
+    """Usa Argon2id quando argon2-cffi está instalado; caso contrário PBKDF2-SHA256 200k."""
+    if _ARGON2 is not None:
+        return _ARGON2.hash(password)
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt}${dk.hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    try:
-        scheme, iter_str, salt_hex, dk_hex = stored_hash.split("$", 3)
-        if scheme != "pbkdf2_sha256":
+    """Verifica senha suportando hashes Argon2id e PBKDF2-SHA256 legados."""
+    if stored_hash.startswith("$argon2"):
+        if _ARGON2 is None:
             return False
-        iterations = int(iter_str)
-        salt = bytes.fromhex(salt_hex)
-        expected = bytes.fromhex(dk_hex)
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
-        return hmac.compare_digest(actual, expected)
+        try:
+            return bool(_ARGON2.verify(stored_hash, password))
+        except _Argon2Mismatch:
+            return False
+        except Exception:
+            return False
+
+    try:
+        algo, iter_str, salt, digest_hex = stored_hash.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), int(iter_str))
+        return hmac.compare_digest(dk.hex(), digest_hex)
     except Exception:
         return False
 
@@ -96,15 +95,21 @@ def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _b64url_decode(segment: str) -> bytes:
-    padding = "=" * (-len(segment) % 4)
-    return base64.urlsafe_b64decode(segment + padding)
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + padding)
 
 
-def encode_jwt(payload: dict[str, Any], secret: str, ttl_seconds: int, token_type: str) -> str:
+def encode_jwt(payload: dict[str, Any], secret: str, ttl_seconds: int, token_type: str = "access") -> str:
     now = int(time.time())
     header = {"alg": "HS256", "typ": "JWT"}
-    body = {**payload, "type": token_type, "iat": now, "exp": now + ttl_seconds}
+    body = {
+        **payload,
+        "type": token_type,
+        "iat": now,
+        "exp": now + ttl_seconds,
+        "jti": payload.get("jti") or uuid4().hex,
+    }
     h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
     b_b64 = _b64url_encode(json.dumps(body, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{h_b64}.{b_b64}".encode("ascii")
@@ -138,14 +143,70 @@ def decode_jwt(token: str, secret: str, expected_type: str = "access") -> dict[s
     return payload
 
 
-class AuthRateLimiter:
-    """Sliding-window in-memory rate limiter para rotas de autenticação."""
+def require_role_permission(role: str, permission: str) -> None:
+    perms = ROLE_PERMISSIONS.get(role, set())
+    if permission not in perms:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Papel '{role}' não possui permissão '{permission}'.",
+        )
 
-    def __init__(self, max_requests_per_minute: int = 60) -> None:
+
+class AuthRateLimiter:
+    """Rate limiter distribuído (Redis INCR + EXPIRE) com fallback em memória para dev/testes."""
+
+    def __init__(
+        self,
+        max_requests_per_minute: int = 20,
+        redis_url: str | None = None,
+        redis_client: Any = None,
+    ) -> None:
         self.max_requests = max_requests_per_minute
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._redis: Any = redis_client
+
+        if self._redis is None and redis_url:
+            try:
+                import redis  # type: ignore
+
+                self._redis = redis.Redis.from_url(
+                    redis_url,
+                    decode_responses=True,
+                    socket_connect_timeout=1.5,
+                    socket_timeout=1.5,
+                )
+            except Exception as exc:  # pragma: no cover
+                logger.warning("Redis indisponível para rate limiting (%s); usando fallback em memória.", exc)
+                self._redis = None
+
+    @property
+    def backend(self) -> str:
+        return "redis" if self._redis is not None else "memory"
+
+    def _check_redis(self, key: str) -> bool:
+        if self._redis is None:
+            return False
+        bucket = int(time.time() // 60)
+        redis_key = f"orcaobras:rl:{key}:{bucket}"
+        try:
+            count = self._redis.incr(redis_key)
+            if int(count) == 1:
+                self._redis.expire(redis_key, 60)
+            if int(count) > self.max_requests:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Muitas tentativas de autenticação. Aguarde 1 minuto.",
+                )
+            return True
+        except HTTPException:
+            raise
+        except Exception as exc:  # pragma: no cover
+            logger.warning("Falha no Redis rate limiter (%s); usando fallback em memória.", exc)
+            return False
 
     def check(self, key: str) -> None:
+        if self._check_redis(key):
+            return
         now = time.time()
         window_start = now - 60.0
         q = self._hits[key]
@@ -157,6 +218,11 @@ class AuthRateLimiter:
                 detail="Muitas tentativas de autenticação. Aguarde 1 minuto.",
             )
         q.append(now)
+
+    def check_many(self, keys: list[str]) -> None:
+        for k in keys:
+            if k:
+                self.check(k)
 
     def reset(self) -> None:
         self._hits.clear()

@@ -146,18 +146,21 @@ def test_forgot_and_reset_password_flow(tmp_path: Path):
 
     _register(client, "lucas@construtora.com.br", "Construtora Fortaleza", password="OldPassword123")
 
-    # Non-existent email still returns 200 without leaking
+    # Non-existent email still returns 200 without leaking (only verification email from register in outbox)
+    before_count = len(app.state.email_service.outbox)
     resp_unknown = client.post("/api/v1/auth/forgot-password", json={"email": "naoexiste@x.com"})
     assert resp_unknown.status_code == 200
-    assert len(app.state.email_service.outbox) == 0
+    assert len(app.state.email_service.outbox) == before_count
 
-    # Real email enqueues dev outbox email with reset token
+    # Real email enqueues dev outbox email with reset token in body (never in metadata — B1 #16)
     resp_forgot = client.post("/api/v1/auth/forgot-password", json={"email": "lucas@construtora.com.br"})
     assert resp_forgot.status_code == 200
-    assert len(app.state.email_service.outbox) == 1
-    sent = app.state.email_service.outbox[0]
+    reset_emails = [m for m in app.state.email_service.outbox if m.metadata.get("type") == "password_reset"]
+    assert len(reset_emails) == 1
+    sent = reset_emails[0]
     assert sent.to == "lucas@construtora.com.br"
-    token = sent.metadata["token"]
+    assert "token" not in sent.metadata
+    token = sent.text.split("Token: ")[-1].strip()
     assert token
 
     # Reset password
@@ -213,8 +216,10 @@ def test_org_invite_and_accept_invite_flow(tmp_path: Path):
         },
     )
     assert inv_resp.status_code == 201, inv_resp.text
-    assert len(app.state.email_service.outbox) == 1
-    invite_token = app.state.email_service.outbox[0].metadata["token"]
+    invite_emails = [m for m in app.state.email_service.outbox if m.metadata.get("type") == "org_invite"]
+    assert len(invite_emails) == 1
+    assert "token" not in invite_emails[0].metadata
+    invite_token = invite_emails[0].text.split("Token: ")[-1].strip()
 
     accept_resp = client.post(
         "/api/v1/org/accept-invite",

@@ -17,7 +17,7 @@ from ..email_service import render_invite_email
 from ..models import Organization, OrganizationMember, OrgInvitation, User, utcnow
 from ..plans import enforce_member_quota, get_plan
 from ..security import VALID_ROLES, hash_password, require_role_permission
-from .auth import _session_payload
+from .auth import issue_session_payload
 
 router = APIRouter(prefix="/api/v1", tags=["organizations"])
 
@@ -276,7 +276,12 @@ def send_org_invite(
         subject=subject,
         html=html,
         text=text,
-        metadata={"type": "org_invite", "invitation_id": invitation.id, "token": raw_token},
+        metadata={
+            "type": "org_invite",
+            "invitation_id": invitation.id,
+            "org_id": ctx.organization.id,
+            "expires_in_minutes": 10080,
+        },
     )
 
     return {
@@ -299,6 +304,8 @@ def accept_org_invite(
     settings: Settings = Depends(get_settings),
 ):
     ip = get_client_ip(request) or "unknown"
+    request.app.state.rate_limiter.check(f"accept_invite:ip:{ip}")
+
     token_hash = _hash_token(body.token.strip())
     invitation = db.execute(
         select(OrgInvitation).where(OrgInvitation.token_hash == token_hash)
@@ -324,9 +331,12 @@ def accept_org_invite(
             email=invitation.email,
             full_name=(body.full_name or invitation.display_name or invitation.email.split("@")[0]).strip(),
             password_hash=hash_password(body.password),
+            email_verified_at=utcnow(),
         )
         db.add(user)
         db.flush()
+    elif user.email_verified_at is None:
+        user.email_verified_at = utcnow()
 
     membership = db.execute(
         select(OrganizationMember).where(
@@ -351,6 +361,15 @@ def accept_org_invite(
         membership.status = "ACTIVE"
 
     invitation.accepted_at = utcnow()
+    payload, _ = issue_session_payload(
+        db,
+        user,
+        org,
+        membership,
+        settings,
+        ip_address=ip,
+        user_agent=request.headers.get("user-agent"),
+    )
     record_audit(
         db,
         organization_id=org.id,
@@ -363,7 +382,7 @@ def accept_org_invite(
         ip_address=ip,
     )
     db.commit()
-    return _session_payload(user, org, membership, settings)
+    return payload
 
 
 @router.patch("/members/{member_id}")

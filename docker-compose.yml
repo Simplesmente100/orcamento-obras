@@ -14,6 +14,16 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   api:
     build:
       context: ./backend
@@ -22,14 +32,20 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
+      ORCAOBRAS_ENV: ${ORCAOBRAS_ENV:-dev}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
       ORCAOBRAS_BASES_PG_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       ORCAOBRAS_BASES_DIR: /data/bases
       ORCAOBRAS_SEED_CLOUD_BASES: ${ORCAOBRAS_SEED_CLOUD_BASES:-true}
       MEDIA_LOCAL_DIR: /data/media
-      ORCAOBRAS_JWT_SECRET: ${ORCAOBRAS_JWT_SECRET:-troque-esta-chave-em-producao}
+      ORCAOBRAS_JWT_SECRET: ${ORCAOBRAS_JWT_SECRET:-dev-local-jwt-secret-please-replace-with-32-plus-bytes}
       ORCAOBRAS_CORS_ORIGINS: ${ORCAOBRAS_CORS_ORIGINS:-http://localhost:8080,https://simplesmente100.github.io}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12}
+      SENTRY_DSN: ${SENTRY_DSN:-}
       EMAIL_PROVIDER: ${EMAIL_PROVIDER:-dev}
       EMAIL_FROM: ${EMAIL_FROM:-OrçaObras Pro <noreply@orcaobras.pro>}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
@@ -40,9 +56,9 @@ services:
       S3_REGION: ${S3_REGION:-auto}
       S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
       ASAAS_API_KEY: ${ASAAS_API_KEY:-}
-      ASAAS_WEBHOOK_TOKEN: ${ASAAS_WEBHOOK_TOKEN:-troque-token-asaas}
+      ASAAS_WEBHOOK_TOKEN: ${ASAAS_WEBHOOK_TOKEN:-dev-asaas-webhook-token}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
-      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_troque_stripe}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_dev_orcaobras_test}
     volumes:
       - bases_data:/data/bases
       - media_data:/data/media

@@ -1,9 +1,13 @@
-"""Configurações de ambiente do backend SaaS OrçaObras Pro."""
+"""Configurações de ambiente do backend SaaS OrçaObras Pro (Sprint B1)."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+DEFAULT_JWT_SECRET = "dev-insecure-change-in-production-orcaobras-pro-secret-key"
+DEFAULT_ASAAS_WEBHOOK_TOKEN = "dev-asaas-webhook-token"
+DEFAULT_STRIPE_WEBHOOK_SECRET = "whsec_dev_orcaobras_test"
 
 
 @dataclass(frozen=True)
@@ -39,30 +43,104 @@ class Settings:
     smtp_user: str | None = None
     smtp_password: str | None = None
     smtp_use_tls: bool = True
+    # Sprint B1 — Ambiente, Segurança, Pool, Redis, Proxy & Observabilidade
+    orcaobras_env: str = "dev"
+    require_s3_in_production: bool = True
+    redis_url: str | None = None
+    trusted_proxies: tuple[str, ...] = ("127.0.0.1", "::1")
+    stripe_webhook_tolerance_seconds: int = 300
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_recycle: int = 1800
+    db_pool_timeout: int = 30
+    sentry_dsn: str | None = None
+    auto_create_tables: bool = False
+
+    @property
+    def is_production(self) -> bool:
+        return self.orcaobras_env.strip().lower() in ("production", "prod")
+
+
+def validate_production_settings(settings: Settings) -> None:
+    """Valida configurações obrigatórias em produção e bloqueia segredos inseguros no boot."""
+    if not settings.is_production:
+        return
+
+    errors: list[str] = []
+
+    jwt_secret = (settings.jwt_secret or "").strip()
+    if (
+        not jwt_secret
+        or jwt_secret == DEFAULT_JWT_SECRET
+        or len(jwt_secret.encode("utf-8")) < 32
+        or "dev-insecure" in jwt_secret.lower()
+        or "troque" in jwt_secret.lower()
+    ):
+        errors.append("JWT_SECRET/ORCAOBRAS_JWT_SECRET deve ser definido com pelo menos 32 bytes e diferente do padrão dev")
+
+    asaas_tok = (settings.asaas_webhook_token or "").strip()
+    if not asaas_tok or asaas_tok == DEFAULT_ASAAS_WEBHOOK_TOKEN or "troque" in asaas_tok.lower():
+        errors.append("ASAAS_WEBHOOK_TOKEN não pode usar o valor padrão de desenvolvimento em produção")
+
+    stripe_sec = (settings.stripe_webhook_secret or "").strip()
+    if not stripe_sec or stripe_sec == DEFAULT_STRIPE_WEBHOOK_SECRET or "troque" in stripe_sec.lower():
+        errors.append("STRIPE_WEBHOOK_SECRET não pode usar o valor padrão de desenvolvimento em produção")
+
+    cleaned_origins = [o.strip() for o in (settings.cors_origins or []) if o.strip()]
+    if not cleaned_origins or "*" in cleaned_origins:
+        errors.append("CORS_ORIGINS/ORCAOBRAS_CORS_ORIGINS deve listar origens explícitas (sem '*') em produção")
+
+    if settings.require_s3_in_production and not (settings.s3_bucket or "").strip():
+        errors.append("S3_BUCKET é obrigatório em produção quando ORCAOBRAS_REQUIRE_S3_IN_PROD=true")
+
+    if errors:
+        raise RuntimeError("Configuração insegura para produção: " + "; ".join(errors))
+
+
+def _parse_access_ttl_seconds() -> int:
+    if os.environ.get("ORCAOBRAS_JWT_ACCESS_TTL"):
+        return int(os.environ["ORCAOBRAS_JWT_ACCESS_TTL"])
+    minutes = int(os.environ.get("ORCAOBRAS_JWT_ACCESS_TTL_MINUTES", "15"))
+    return minutes * 60
 
 
 def load_settings() -> Settings:
-    raw_origins = os.environ.get("ORCAOBRAS_CORS_ORIGINS") or os.environ.get("CORS_ORIGINS") or "*"
-    origins = [o.strip() for o in raw_origins.split(",") if o.strip()] or ["*"]
+    env_name = os.environ.get("ORCAOBRAS_ENV", "dev").strip().lower() or "dev"
+    raw_origins = os.environ.get("ORCAOBRAS_CORS_ORIGINS") or os.environ.get("CORS_ORIGINS")
+    if raw_origins is None:
+        origins = [] if env_name in ("production", "prod") else ["*"]
+    else:
+        origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+
     jwt_secret = (
         os.environ.get("ORCAOBRAS_JWT_SECRET")
         or os.environ.get("JWT_SECRET")
-        or "dev-insecure-change-in-production-orcaobras-pro-secret-key"
+        or DEFAULT_JWT_SECRET
     )
+
+    raw_proxies = os.environ.get("TRUSTED_PROXIES", "127.0.0.1,::1")
+    trusted_proxies = tuple(p.strip() for p in raw_proxies.split(",") if p.strip())
+
+    asaas_api_url = (
+        os.environ.get("ASAAS_API_BASE_URL")
+        or os.environ.get("ASAAS_API_URL")
+        or "https://api.asaas.com/v3"
+    )
+
     return Settings(
         database_url=os.environ.get("DATABASE_URL", "sqlite:///./orcaobras_saas.db"),
         bases_dir=Path(os.environ.get("ORCAOBRAS_BASES_DIR", "./output/bases")).resolve(),
         bases_pg_url=os.environ.get("ORCAOBRAS_BASES_PG_URL") or None,
         jwt_secret=jwt_secret,
-        jwt_access_ttl_seconds=int(os.environ.get("ORCAOBRAS_JWT_ACCESS_TTL", "3600")),
+        jwt_access_ttl_seconds=_parse_access_ttl_seconds(),
         jwt_refresh_ttl_seconds=int(os.environ.get("ORCAOBRAS_JWT_REFRESH_TTL", str(60 * 60 * 24 * 14))),
         cors_origins=origins,
-        auth_rate_limit_per_min=int(os.environ.get("ORCAOBRAS_AUTH_RATE_LIMIT", "60")),
+        auth_rate_limit_per_min=int(os.environ.get("ORCAOBRAS_AUTH_RATE_LIMIT", "20")),
         asaas_api_key=os.environ.get("ASAAS_API_KEY") or None,
-        asaas_api_url=os.environ.get("ASAAS_API_URL", "https://sandbox.asaas.com/api/v3"),
-        asaas_webhook_token=os.environ.get("ASAAS_WEBHOOK_TOKEN", "dev-asaas-webhook-token"),
+        asaas_api_url=asaas_api_url,
+        asaas_webhook_token=os.environ.get("ASAAS_WEBHOOK_TOKEN", DEFAULT_ASAAS_WEBHOOK_TOKEN),
         stripe_secret_key=os.environ.get("STRIPE_SECRET_KEY") or None,
-        stripe_webhook_secret=os.environ.get("STRIPE_WEBHOOK_SECRET", "whsec_dev_orcaobras_test"),
+        stripe_webhook_secret=os.environ.get("STRIPE_WEBHOOK_SECRET", DEFAULT_STRIPE_WEBHOOK_SECRET),
         app_base_url=os.environ.get("ORCAOBRAS_APP_URL", "https://simplesmente100.github.io/orcamento-obras"),
         s3_bucket=os.environ.get("S3_BUCKET") or None,
         s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL") or None,
@@ -79,4 +157,16 @@ def load_settings() -> Settings:
         smtp_user=os.environ.get("SMTP_USER") or None,
         smtp_password=os.environ.get("SMTP_PASSWORD") or None,
         smtp_use_tls=os.environ.get("SMTP_USE_TLS", "true").lower() not in ("0", "false", "no"),
+        orcaobras_env=env_name,
+        require_s3_in_production=os.environ.get("ORCAOBRAS_REQUIRE_S3_IN_PROD", "true").lower()
+        not in ("0", "false", "no"),
+        redis_url=os.environ.get("REDIS_URL") or None,
+        trusted_proxies=trusted_proxies,
+        stripe_webhook_tolerance_seconds=int(os.environ.get("STRIPE_WEBHOOK_TOLERANCE_SECONDS", "300")),
+        db_pool_size=int(os.environ.get("DB_POOL_SIZE", "10")),
+        db_max_overflow=int(os.environ.get("DB_MAX_OVERFLOW", "20")),
+        db_pool_recycle=int(os.environ.get("DB_POOL_RECYCLE", "1800")),
+        db_pool_timeout=int(os.environ.get("DB_POOL_TIMEOUT", "30")),
+        sentry_dsn=os.environ.get("SENTRY_DSN") or None,
+        auto_create_tables=os.environ.get("ORCAOBRAS_AUTO_CREATE_TABLES", "0").lower() in ("1", "true", "yes"),
     )

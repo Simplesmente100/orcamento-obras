@@ -1,4 +1,4 @@
-# Blueprint de produção — OrçaObras Pro API (Fly.io)
+# Blueprint de produção — OrçaObras Pro API (Fly.io — Sprint B1)
 app = "orcaobras-pro-api"
 primary_region = "gru"
 
@@ -7,11 +7,14 @@ primary_region = "gru"
 
 [env]
   PORT = "8000"
+  ORCAOBRAS_ENV = "production"
   ORCAOBRAS_BASES_DIR = "/data/bases"
   ORCAOBRAS_SEED_CLOUD_BASES = "true"
   MEDIA_LOCAL_DIR = "/data/media"
   ORCAOBRAS_CORS_ORIGINS = "https://simplesmente100.github.io"
   ORCAOBRAS_APP_URL = "https://simplesmente100.github.io/orcamento-obras"
+  ORCAOBRAS_AUTH_RATE_LIMIT = "20"
+  TRUSTED_PROXIES = "172.16.0.0/12,127.0.0.1,::1"
   EMAIL_PROVIDER = "resend"
   S3_REGION = "auto"
 
@@ -20,7 +23,8 @@ primary_region = "gru"
   force_https = true
   auto_stop_machines = "stop"
   auto_start_machines = true
-  min_machines_running = 0
+  # Produção sempre quente (para staging com scale-to-zero, altere para 0):
+  min_machines_running = 1
   processes = ["app"]
 
   [[http_service.checks]]
@@ -28,7 +32,7 @@ primary_region = "gru"
     interval = "30s"
     method = "GET"
     timeout = "5s"
-    path = "/api/health"
+    path = "/healthz"
 
 [[mounts]]
   source = "orcaobras_data"
