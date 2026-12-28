@@ -9,6 +9,15 @@ import { resolveCompositionTree } from "./compositions";
 import { evaluateMemoryLine } from "./formulaEval";
 import { d, formatBRL, formatNumber } from "./decimal";
 import { getPriceStatusMeta } from "./priceStatus";
+import {
+  EXPORT_TEMPLATES,
+  buildExportBudgetSlice,
+  getCompositionIntegrityLabel,
+  resolveEncargosExportMeta,
+  resolveExportHeaderMeta,
+  validateLogoDataUrl,
+  type ExportTemplateKey,
+} from "./exportCommon";
 
 export type PdfSectionKey =
   | "capa"
@@ -21,27 +30,31 @@ export type PdfSectionKey =
   | "cronograma"
   | "memoria"
   | "memorial"
-  | "medicoes";
+  | "medicoes"
+  | "precos_manuais";
 
 export interface PdfExportOptions {
-  sections: PdfSectionKey[];
+  sections?: PdfSectionKey[];
+  template?: ExportTemplateKey;
+  selectedStageIds?: string[];
   orientation?: "portrait" | "landscape";
   documentTitle?: string;
   showSignatureBlock?: boolean;
 }
 
 export const ALL_PDF_SECTIONS: Array<{ key: PdfSectionKey; label: string; desc: string }> = [
-  { key: "capa", label: "Capa & Resumo Executivo", desc: "Identificação da obra, totais e resumo por etapa" },
+  { key: "capa", label: "Capa & Resumo Executivo", desc: "Identificação da obra, contratante, RT/CREA/ART, totais e resumo por etapa" },
   { key: "sintetico", label: "Planilha Sintética (EAP)", desc: "Todos os serviços, fontes, BDI e subtotais" },
-  { key: "analitico", label: "Planilha Analítica (CPU)", desc: "Composições unitárias com coeficientes e insumos" },
-  { key: "bdi", label: "Composição do BDI (TCU 2622/2013)", desc: "Quadro oficial Padrão e Diferenciado com faixas TCU" },
-  { key: "encargos", label: "Encargos Sociais (Grupos A–D)", desc: "Quadro completo Horista e Mensalista" },
+  { key: "analitico", label: "Planilha Analítica (CPU)", desc: "Composições unitárias com coeficientes, insumos e integridade" },
+  { key: "bdi", label: "Composição do BDI (TCU 2622/2013)", desc: "Quadro oficial Padrão e Diferenciado com validação e faixas TCU" },
+  { key: "encargos", label: "Encargos Sociais (Grupos A–D)", desc: "Quadro completo Horista/Mensalista com UF, vigência e fonte" },
   { key: "abc_insumos", label: "Curva ABC de Insumos", desc: "Explosão analítica classificada em A/B/C" },
   { key: "abc_servicos", label: "Curva ABC de Serviços", desc: "Serviços ordenados por representatividade" },
   { key: "cronograma", label: "Cronograma Físico-Financeiro", desc: "Desembolso mensal e Curva S acumulada" },
-  { key: "memoria", label: "Memória de Cálculo", desc: "Levantamento de quantitativos e origem BIM" },
+  { key: "memoria", label: "Memória de Cálculo", desc: "Levantamento de quantitativos, fórmulas e origem BIM" },
   { key: "memorial", label: "Memorial Descritivo", desc: "Especificações técnicas por item" },
   { key: "medicoes", label: "Boletins de Medição", desc: "Resumo previsto × realizado" },
+  { key: "precos_manuais", label: "Preços Manuais / Cotações", desc: "Rastreabilidade de alterações manuais e justificativas" },
 ];
 
 const BRAND_RGB: [number, number, number] = [15, 23, 42]; // slate-900
@@ -57,12 +70,12 @@ function drawHeader(
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 12;
 
-  // Logo if valid data URL
+  const meta = resolveExportHeaderMeta(budget, company);
   let textStartX = margin;
-  if (company.logoDataUrl && company.logoDataUrl.startsWith("data:image/")) {
+  const parsedLogo = validateLogoDataUrl(company.logoDataUrl);
+  if (parsedLogo.valid && parsedLogo.jsPdfFormat && company.logoDataUrl) {
     try {
-      const imgType = company.logoDataUrl.includes("image/png") ? "PNG" : "JPEG";
-      doc.addImage(company.logoDataUrl, imgType, margin, 9, 18, 12);
+      doc.addImage(company.logoDataUrl, parsedLogo.jsPdfFormat, margin, 8.5, 18, 12);
       textStartX = margin + 21;
     } catch {
       // Ignore invalid logo image safely
@@ -70,28 +83,34 @@ function drawHeader(
   }
 
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(10);
+  doc.setFontSize(9.8);
   doc.setTextColor(...BRAND_RGB);
-  doc.text(company.razaoSocial || "OrçaObras Pro Engenharia", textStartX, 13);
+  doc.text(meta.empresaRazaoSocial, textStartX, 12.5);
 
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.3);
   doc.setTextColor(71, 85, 105);
   doc.text(
     [
-      company.cnpj ? `CNPJ: ${company.cnpj}` : "",
-      company.creaCau ? `Registro: ${company.creaCau}` : "",
-      company.cidadeUf || "",
+      meta.empresaCnpj ? `CNPJ: ${meta.empresaCnpj}` : "",
+      meta.creaCau ? `RT: ${meta.responsavelNome} (${meta.creaCau})` : `RT: ${meta.responsavelNome}`,
+      meta.artRrt ? `ART/RRT: ${meta.artRrt}` : "",
     ]
       .filter(Boolean)
       .join("  •  "),
     textStartX,
-    17.5
+    17
   );
   doc.text(
-    `Obra: ${budget.name}  |  Base: ${budget.defaultSourceKey.toUpperCase()} (${budget.defaultReferenceKey}) • ${budget.defaultRegion} • ${budget.defaultRegime}`,
+    [
+      `Obra: ${meta.obraNome}`,
+      meta.processoLicitacao ? `Processo/Edital: ${meta.processoLicitacao}` : "",
+      `Base: ${meta.baseReferencia}`,
+    ]
+      .filter(Boolean)
+      .join("  |  "),
     textStartX,
-    21.5
+    21.2
   );
 
   // Right-aligned document title badge
@@ -149,15 +168,27 @@ function addSectionTitle(doc: jsPDF, y: number, title: string, subtitle?: string
 }
 
 export function generateBudgetPdf(
-  budget: Budget,
+  rawBudget: Budget,
   bases: PriceBaseDataset[],
   company: CompanySettings,
-  options: PdfExportOptions
+  options: PdfExportOptions = {}
 ): jsPDF {
+  const templateKey: ExportTemplateKey = options.template ?? "LICITACAO_CAIXA";
+  const templateSpec = EXPORT_TEMPLATES[templateKey];
   const orientation = options.orientation ?? "landscape";
   const doc = new jsPDF({ orientation, unit: "mm", format: "a4" });
-  const sections = options.sections.length > 0 ? options.sections : (["capa", "sintetico"] as PdfSectionKey[]);
-  const docTitle = options.documentTitle || "ORÇAMENTO DE OBRA — PADRÃO EDITAL";
+
+  const isFilteredByStages =
+    Array.isArray(options.selectedStageIds) && options.selectedStageIds.length > 0;
+  const budget = buildExportBudgetSlice(rawBudget, options.selectedStageIds);
+  const meta = resolveExportHeaderMeta(budget, company);
+  const encMeta = resolveEncargosExportMeta(budget);
+
+  const sections: PdfSectionKey[] =
+    options.sections && options.sections.length > 0
+      ? options.sections
+      : (templateSpec.defaultPdfSections as PdfSectionKey[]);
+  const docTitle = options.documentTitle || templateSpec.defaultDocumentTitle;
 
   const engine = evaluateBudgetEngine(budget, bases);
   const summary = engine.summary;
@@ -181,22 +212,36 @@ export function generateBudgetPdf(
   // 1. CAPA & RESUMO
   if (sections.includes("capa")) {
     let y = startSection(
-      "RESUMO EXECUTIVO DO ORÇAMENTO",
-      `Cliente: ${budget.client || "Não informado"} • Local: ${budget.city}/${budget.uf} • Área: ${formatNumber(budget.areaM2, 2)} m²`
+      templateKey === "PROPOSTA_COMERCIAL"
+        ? "PROPOSTA COMERCIAL — RESUMO EXECUTIVO"
+        : templateKey === "LEI_14133"
+          ? "ORÇAMENTO ESTIMADO DE REFERÊNCIA (LEI Nº 14.133/2021)"
+          : "RESUMO EXECUTIVO DO ORÇAMENTO",
+      `Contratante: ${meta.contratante}${meta.contratanteDoc ? " (" + meta.contratanteDoc + ")" : ""} • Local: ${meta.obraLocal} • Área: ${formatNumber(budget.areaM2, 2)} m²${isFilteredByStages ? " • [ETAPAS SELECIONADAS]" : ""}`
     );
+
+    const rtFormatted = [
+      meta.responsavelNome,
+      meta.responsavelTitulo,
+      meta.creaCau,
+      meta.artRrt ? `ART/RRT: ${meta.artRrt}` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
 
     autoTable(doc, {
       startY: y,
       margin: { left: 12, right: 12 },
       theme: "grid",
-      styles: { fontSize: 8.5, cellPadding: 2.5 },
+      styles: { fontSize: 8.2, cellPadding: 2.2 },
       headStyles: { fillColor: BRAND_RGB, textColor: 255 },
-      head: [["Indicador Financeiro", "Valor", "Referência Técnica", "Valor"]],
+      head: [["Indicador Financeiro", "Valor", "Identificação & Referência Técnica", "Informação"]],
       body: [
-        ["Total Sem BDI", formatBRL(summary.totalWithoutBdi), "Base Oficial Padrão", `${budget.defaultSourceKey.toUpperCase()} (${budget.defaultReferenceKey})`],
-        ["Total de BDI", formatBRL(summary.totalBdi), "UF / Regime Tributário", `${budget.defaultRegion} • ${budget.defaultRegime}`],
-        ["VALOR GLOBAL COM BDI", formatBRL(summary.totalWithBdi), "BDI Padrão / Diferenciado", `${budget.bdiPadrao}% / ${budget.bdiDiferenciado}%`],
-        ["Custo por m² (c/ BDI)", `${formatBRL(summary.costPerM2WithBdi)}/m²`, "Responsável Técnico", `${budget.responsavelTecnico} (${budget.creaCau})`],
+        ["Total Sem BDI", formatBRL(summary.totalWithoutBdi), "Obra / Local", `${meta.obraNome} — ${meta.obraLocal}`],
+        ["Total de BDI", formatBRL(summary.totalBdi), "Contratante", meta.contratanteDoc ? `${meta.contratante} (${meta.contratanteDoc})` : meta.contratante],
+        ["VALOR GLOBAL COM BDI", formatBRL(summary.totalWithBdi), "Edital / Processo", meta.processoLicitacao || "—"],
+        ["Custo por m² (c/ BDI)", `${formatBRL(summary.costPerM2WithBdi)}/m²`, "Base / UF / Regime", meta.baseReferencia],
+        ["BDI Padrão / Diferenciado", `${budget.bdiPadrao}% / ${budget.bdiDiferenciado}%`, "Responsável Técnico", rtFormatted],
       ],
     });
 
@@ -235,6 +280,23 @@ export function generateBudgetPdf(
         ],
       ],
     });
+
+    const afterStageY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150) + 5;
+    if (afterStageY < doc.internal.pageSize.getHeight() - 25) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(...BRAND_RGB);
+      doc.text(templateSpec.declarationTitle, 12, afterStageY);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.5);
+      doc.setTextColor(71, 85, 105);
+      const wrapped = doc.splitTextToSize(
+        templateSpec.declarationText,
+        doc.internal.pageSize.getWidth() - 24
+      );
+      doc.text(wrapped, 12, afterStageY + 4);
+    }
   }
 
   // 2. PLANILHA SINTÉTICA
@@ -311,10 +373,12 @@ export function generateBudgetPdf(
   // 3. ANALÍTICO (CPU)
   if (sections.includes("analitico")) {
     const y = startSection(
-      "PLANILHA ANALÍTICA — COMPOSIÇÕES DE PREÇO UNITÁRIO (CPU)",
-      "Detalhamento de coeficientes e insumos das composições utilizadas no orçamento"
+      "PLANILHA ANALÍTICA — COMPOSIÇÕES DE CUSTOS UNITÁRIOS (CPU)",
+      `Total de Composições: ${engine.compositionStats.total} • Completas: ${engine.compositionStats.complete} • Parciais: ${engine.compositionStats.partial} • Sem custo/analítico: ${engine.compositionStats.noCost + engine.compositionStats.noAnalytic}`
     );
 
+    const WARN_FILL: [number, number, number] = [254, 243, 199];
+    const WARN_TXT: [number, number, number] = [146, 64, 14];
     const anaBody: Array<Array<string | { content: string; styles?: Record<string, unknown>; colSpan?: number }>> = [];
     const seen = new Set<string>();
     for (const st of summary.flatStages) {
@@ -324,21 +388,49 @@ export function generateBudgetPdf(
         if (seen.has(k)) continue;
         seen.add(k);
         const base = bases.find((b) => b.source_key === ci.item.source_key);
-        if (!base) continue;
-        const tree = engine.compositions[ci.item.id] ?? resolveCompositionTree(base, ci.item.code, ci.item.reference_key, ci.item.region, ci.item.regime);
+        const tree =
+          engine.compositions[ci.item.id] ??
+          (base
+            ? resolveCompositionTree(base, ci.item.code, ci.item.reference_key, ci.item.region, ci.item.regime)
+            : null);
+        const integrityLabel = tree
+          ? getCompositionIntegrityLabel(tree.integrityStatus)
+          : "SEM ANALÍTICO";
         anaBody.push([
-          { content: `${ci.item.source_key.toUpperCase()} ${ci.item.code} — ${ci.item.description} (${ci.item.unit})`, colSpan: 5, styles: { fontStyle: "bold", fillColor: LIGHT_BG } },
-          { content: formatBRL(ci.effectiveUnitPrice ?? tree.calculatedUnitCost), styles: { fontStyle: "bold", halign: "right", fillColor: LIGHT_BG } },
+          {
+            content: `${ci.item.source_key.toUpperCase()} ${ci.item.code} — ${ci.item.description} (${ci.item.unit})`,
+            colSpan: 5,
+            styles: { fontStyle: "bold", fillColor: LIGHT_BG },
+          },
+          {
+            content: integrityLabel,
+            styles: {
+              fontStyle: "bold",
+              fillColor: tree?.integrityStatus === "COMPLETE" ? LIGHT_BG : WARN_FILL,
+              textColor: tree?.integrityStatus === "COMPLETE" ? BRAND_RGB : WARN_TXT,
+            },
+          },
+          {
+            content: formatBRL(ci.effectiveUnitPrice ?? tree?.calculatedUnitCost ?? d(0)),
+            styles: { fontStyle: "bold", halign: "right", fillColor: LIGHT_BG },
+          },
         ]);
-        for (const node of tree.nodes) {
-          anaBody.push([
-            node.item.item_type === "COMPOSICAO" ? "CPU" : "INS",
-            node.item.item_code,
-            node.item.description,
-            node.item.unit,
-            formatNumber(node.item.coefficient, 4),
-            node.unitCost !== null ? formatBRL(node.partialCost) : "Sem custo",
-          ]);
+        if (tree) {
+          for (const node of tree.nodes) {
+            const missing = node.unitCost === null;
+            const rowStyle = missing
+              ? { fillColor: WARN_FILL, textColor: WARN_TXT, fontStyle: "bold" }
+              : undefined;
+            anaBody.push([
+              { content: node.item.item_type === "COMPOSICAO" ? "CPU" : "INS", styles: rowStyle },
+              { content: node.item.item_code, styles: rowStyle },
+              { content: node.item.description, styles: rowStyle },
+              { content: node.item.unit, styles: rowStyle },
+              { content: formatNumber(node.item.coefficient, 4), styles: { ...rowStyle, halign: "right" } },
+              { content: missing ? "SEM PREÇO" : formatBRL(node.unitCost!), styles: { ...rowStyle, halign: "right" } },
+              { content: missing ? "R$ 0,00" : formatBRL(node.partialCost), styles: { ...rowStyle, halign: "right" } },
+            ]);
+          }
         }
       }
     }
@@ -347,11 +439,11 @@ export function generateBudgetPdf(
       startY: y,
       margin: { left: 12, right: 12, top: 28, bottom: 15 },
       rowPageBreak: "avoid",
-      styles: { fontSize: 7.2, cellPadding: 1.6 },
+      styles: { fontSize: 7.1, cellPadding: 1.5 },
       headStyles: { fillColor: BRAND_RGB, textColor: 255 },
-      columnStyles: { 4: { halign: "right" }, 5: { halign: "right" } },
-      head: [["Tipo", "Código", "Descrição do Insumo / Composição Auxiliar", "Und", "Coeficiente", "Custo (R$)"]],
-      body: anaBody.length > 0 ? anaBody : [["—", "—", "Nenhuma composição analítica encontrada.", "—", "—", "—"]],
+      columnStyles: { 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" } },
+      head: [["Tipo", "Código", "Descrição do Insumo / Subcomposição", "Und", "Coef.", "Preço Unit.", "Custo Total"]],
+      body: anaBody.length > 0 ? anaBody : [["—", "—", "Nenhuma composição analítica encontrada.", "—", "—", "—", "—"]],
       didDrawPage: (data) => {
         if (data.pageNumber > 1) drawHeader(doc, budget, company, docTitle);
       },
@@ -382,6 +474,18 @@ export function generateBudgetPdf(
         ["PIS / COFINS / ISS / CPRB", "I", `${bdiStd.totalTributosPercent.toFixed(2)}%`, `${bdiDiff.totalTributosPercent.toFixed(2)}%`],
         ["BDI CALCULADO (FÓRMULA TCU)", "BDI", `${bdiStd.bdiPercent.toFixed(2)}%`, `${bdiDiff.bdiPercent.toFixed(2)}%`],
         ["BDI ADOTADO NA PLANILHA", "ADOTADO", `${budget.bdiPadrao}%`, `${budget.bdiDiferenciado}%`],
+        [
+          "STATUS DE VALIDAÇÃO MATEMÁTICA",
+          engine.bdi.isValid ? "VÁLIDO" : "INVÁLIDO",
+          bdiStd.valid ? "OK" : (bdiStd.errors[0]?.message ?? "Erro"),
+          bdiDiff.valid ? "OK" : (bdiDiff.errors[0]?.message ?? "Erro"),
+        ],
+        [
+          "FAIXA REFERENCIAL TCU (Q1 / MÉDIO / Q3)",
+          "TCU",
+          bdiStd.range ? `${bdiStd.range.q1}% / ${bdiStd.range.medio}% / ${bdiStd.range.q3}%` : "N/D",
+          bdiDiff.range ? `${bdiDiff.range.q1}% / ${bdiDiff.range.medio}% / ${bdiDiff.range.q3}%` : "N/D",
+        ],
       ],
     });
   }
@@ -389,22 +493,46 @@ export function generateBudgetPdf(
   // 5. ENCARGOS SOCIAIS
   if (sections.includes("encargos")) {
     const y = startSection(
-      `QUADRO DE ENCARGOS SOCIAIS — ${budget.encargos.regime}`,
-      `Total Horista: ${encTotals.total.horista.toFixed(2)}% • Total Mensalista: ${encTotals.total.mensalista.toFixed(2)}%`
+      `DEMONSTRATIVO DE ENCARGOS SOCIAIS — UF: ${encMeta.uf} • REGIME: ${encMeta.regime}`,
+      `Ref.: ${encMeta.reference} • Vigência: ${encMeta.effectiveDate} • Fonte: ${encMeta.source} • Horista: ${encTotals.total.horista.toFixed(2)}% | Mensalista: ${encTotals.total.mensalista.toFixed(2)}%`
     );
+
+    const encBody: string[][] = [];
+    for (const grp of ["A", "B", "C", "D"] as const) {
+      const grpItems = budget.encargos.items.filter((i) => i.group === grp);
+      for (const it of grpItems) {
+        encBody.push([it.group, it.code, it.description, `${it.horista}%`, `${it.mensalista}%`]);
+      }
+      const gTot =
+        grp === "A"
+          ? encTotals.groupA
+          : grp === "B"
+            ? encTotals.groupB
+            : grp === "C"
+              ? encTotals.groupC
+              : encTotals.groupD;
+      encBody.push([grp, `SUB-${grp}`, `Subtotal Grupo ${grp}`, `${gTot.horista.toFixed(2)}%`, `${gTot.mensalista.toFixed(2)}%`]);
+    }
+    encBody.push([
+      "TOTAL",
+      "GERAL",
+      "TOTAL GERAL DOS ENCARGOS SOCIAIS",
+      `${encTotals.total.horista.toFixed(2)}%`,
+      `${encTotals.total.mensalista.toFixed(2)}%`,
+    ]);
 
     autoTable(doc, {
       startY: y,
       margin: { left: 12, right: 12, top: 28, bottom: 15 },
       rowPageBreak: "avoid",
-      styles: { fontSize: 7.5, cellPadding: 1.7 },
+      styles: { fontSize: 7.4, cellPadding: 1.6 },
       headStyles: { fillColor: BRAND_RGB, textColor: 255 },
       columnStyles: { 3: { halign: "right" }, 4: { halign: "right" } },
       head: [["Grupo", "Código", "Descrição do Encargo", "Horista (%)", "Mensalista (%)"]],
-      body: [
-        ...budget.encargos.items.map((it) => [it.group, it.code, it.description, `${it.horista}%`, `${it.mensalista}%`]),
-        ["TOTAL", "GERAL", "TOTAL DOS ENCARGOS SOCIAIS", `${encTotals.total.horista.toFixed(2)}%`, `${encTotals.total.mensalista.toFixed(2)}%`],
-      ],
+      body: encBody,
+      didDrawPage: (data) => {
+        if (data.pageNumber > 1) drawHeader(doc, budget, company, docTitle);
+      },
     });
   }
 
@@ -576,13 +704,51 @@ export function generateBudgetPdf(
     });
   }
 
+  // 12. RASTREABILIDADE DE PREÇOS MANUAIS / COTAÇÕES
+  if (sections.includes("precos_manuais")) {
+    const y = startSection(
+      "RASTREABILIDADE DE PREÇOS MANUAIS E COTAÇÕES",
+      `Itens com preço manual ativo: ${engine.manualPrices.activeManualCount} • Total de registros auditados: ${engine.manualPrices.items.length}`
+    );
+    const mpBody: string[][] = [];
+    for (const entry of engine.manualPrices.items) {
+      const latest = entry.history[entry.history.length - 1];
+      mpBody.push([
+        entry.stageName,
+        entry.item.code,
+        entry.item.description,
+        entry.officialPrice !== null ? formatBRL(entry.officialPrice) : "Sem preço",
+        entry.currentManualPrice !== null ? formatBRL(entry.currentManualPrice) : "—",
+        entry.deltaPercent !== null ? `${entry.deltaPercent.toFixed(2)}%` : "—",
+        latest?.changedBy || meta.responsavelNome,
+        latest?.justification || "Ajuste manual",
+      ]);
+    }
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 12, right: 12, top: 28, bottom: 15 },
+      rowPageBreak: "avoid",
+      styles: { fontSize: 7.2, cellPadding: 1.6 },
+      headStyles: { fillColor: BRAND_RGB, textColor: 255 },
+      columnStyles: { 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" } },
+      head: [["Etapa", "Código", "Descrição", "Preço Oficial", "Preço Manual", "Var. (%)", "Responsável", "Justificativa"]],
+      body:
+        mpBody.length > 0
+          ? mpBody
+          : [["—", "—", "Nenhuma alteração manual de preço registrada — 100% aderente às bases oficiais.", "—", "—", "—", "—", "—"]],
+      didDrawPage: (data) => {
+        if (data.pageNumber > 1) drawHeader(doc, budget, company, docTitle);
+      },
+    });
+  }
+
   // Signature block on final page
   if (options.showSignatureBlock !== false) {
     const pageW = doc.internal.pageSize.getWidth();
     const pageH = doc.internal.pageSize.getHeight();
     const lastY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
     let sigY = lastY + 22;
-    if (sigY > pageH - 25) {
+    if (sigY > pageH - 28) {
       doc.addPage();
       drawHeader(doc, budget, company, docTitle);
       sigY = 55;
@@ -601,14 +767,26 @@ export function generateBudgetPdf(
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8.5);
     doc.setTextColor(...BRAND_RGB);
-    doc.text(budget.responsavelTecnico || "Responsável Técnico", (leftX1 + leftX2) / 2, sigY + 4.5, { align: "center" });
-    doc.text(budget.client || "Contratante / Fiscalização", (rightX1 + rightX2) / 2, sigY + 4.5, { align: "center" });
+    doc.text(meta.responsavelNome, (leftX1 + leftX2) / 2, sigY + 4.5, { align: "center" });
+    doc.text(meta.contratante !== "—" ? meta.contratante : "Contratante / Fiscalização", (rightX1 + rightX2) / 2, sigY + 4.5, { align: "center" });
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`${budget.creaCau || "CREA/CAU"} • Orçamentista / RT`, (leftX1 + leftX2) / 2, sigY + 8.5, { align: "center" });
-    doc.text("Aprovação / Recebimento", (rightX1 + rightX2) / 2, sigY + 8.5, { align: "center" });
+    const rtLine = [
+      meta.responsavelTitulo || "Responsável Técnico",
+      meta.creaCau || "CREA/CAU",
+      meta.artRrt ? `ART/RRT: ${meta.artRrt}` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+    doc.text(rtLine, (leftX1 + leftX2) / 2, sigY + 8.5, { align: "center" });
+    doc.text(
+      meta.contratanteDoc ? `Contratante • ${meta.contratanteDoc}` : "Aprovação / Recebimento",
+      (rightX1 + rightX2) / 2,
+      sigY + 8.5,
+      { align: "center" }
+    );
   }
 
   addPageFooters(doc, budget);
@@ -619,7 +797,7 @@ export function downloadBudgetPdf(
   budget: Budget,
   bases: PriceBaseDataset[],
   company: CompanySettings,
-  options: PdfExportOptions
+  options: PdfExportOptions = {}
 ): void {
   const doc = generateBudgetPdf(budget, bases, company, options);
   const safeName = budget.name
@@ -627,5 +805,27 @@ export function downloadBudgetPdf(
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-zA-Z0-9_-]+/g, "_")
     .slice(0, 40);
-  doc.save(`${safeName || "orcamento"}_Edital.pdf`);
+  const suffixMap: Record<ExportTemplateKey, string> = {
+    LICITACAO_CAIXA: "_CAIXA_Edital",
+    LEI_14133: "_Lei14133",
+    PROPOSTA_COMERCIAL: "_Proposta_Comercial",
+    COMPOSICOES_CPU: "_Composicoes_CPU",
+  };
+  const suffix = options.template ? suffixMap[options.template] : "_Edital";
+  doc.save(`${safeName || "orcamento"}${suffix}.pdf`);
+}
+
+export function downloadCpuReportPdf(
+  budget: Budget,
+  bases: PriceBaseDataset[],
+  company: CompanySettings,
+  options: Omit<PdfExportOptions, "template" | "sections"> = {}
+): void {
+  downloadBudgetPdf(budget, bases, company, {
+    ...options,
+    template: "COMPOSICOES_CPU",
+    sections: ["analitico"],
+    documentTitle:
+      options.documentTitle || EXPORT_TEMPLATES.COMPOSICOES_CPU.defaultDocumentTitle,
+  });
 }

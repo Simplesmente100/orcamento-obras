@@ -24,7 +24,9 @@ export const DEFAULT_COMPANY: CompanySettings = {
   telefone: "(85) 3214-8800",
   email: "orcamentos@engenhariamodelo.com.br",
   responsavelTecnico: "Eng. Civil Lucas Moreira",
+  responsavelTitulo: "Engenheiro Civil",
   creaCau: "CREA-CE 123456-D",
+  artRrt: "",
   logoDataUrl: null,
 };
 

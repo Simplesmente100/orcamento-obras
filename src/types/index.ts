@@ -366,8 +366,13 @@ export interface Budget {
   uf: string;
   obraType: string;
   areaM2: string;
+  obraEndereco?: string;
+  clientDocument?: string;
+  processoLicitacao?: string;
   responsavelTecnico: string;
+  responsavelTitulo?: string;
   creaCau: string;
+  artRrt?: string;
   defaultSourceKey: string;
   defaultReferenceKey: string;
   defaultRegion: string;
@@ -417,7 +422,9 @@ export interface CompanySettings {
   telefone: string;
   email: string;
   responsavelTecnico: string;
+  responsavelTitulo?: string;
   creaCau: string;
+  artRrt?: string;
   logoDataUrl: string | null;
 }
 

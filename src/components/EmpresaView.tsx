@@ -1,16 +1,24 @@
 import React, { useRef, useState } from "react";
 import { CheckCircle2, ImagePlus, Save, Trash2 } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { validateLogoFile } from "../lib/exportCommon";
 
 export const EmpresaView: React.FC = () => {
   const { company, updateCompany } = useApp();
   const [form, setForm] = useState(company);
   const [saved, setSaved] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const check = validateLogoFile(file);
+    if (!check.valid) {
+      setLogoError(check.error ?? "Arquivo de logotipo inválido.");
+      return;
+    }
+    setLogoError(null);
     const reader = new FileReader();
     reader.onload = () => {
       setForm({ ...form, logoDataUrl: String(reader.result) });
@@ -53,7 +61,7 @@ export const EmpresaView: React.FC = () => {
             )}
           </div>
           <div className="space-y-2">
-            <input ref={fileRef} type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+            <input ref={fileRef} type="file" accept="image/png,image/jpeg" onChange={handleLogoUpload} className="hidden" />
             <div className="flex gap-2">
               <button
                 type="button"
@@ -74,7 +82,10 @@ export const EmpresaView: React.FC = () => {
                 </button>
               )}
             </div>
-            <p className="text-[11px] text-slate-500">PNG ou JPG. Salvo localmente no navegador.</p>
+            <p className="text-[11px] text-slate-500">PNG ou JPG (máx. 2 MB). Renderizado no cabeçalho do Excel e do PDF.</p>
+            {logoError && (
+              <p className="text-xs font-medium text-rose-600">{logoError}</p>
+            )}
           </div>
         </div>
 
@@ -137,10 +148,28 @@ export const EmpresaView: React.FC = () => {
             />
           </div>
           <div>
+            <label className="block text-xs font-semibold text-slate-700">Título Profissional</label>
+            <input
+              value={form.responsavelTitulo ?? ""}
+              placeholder="Ex.: Engenheiro Civil / Arquiteto"
+              onChange={(e) => setForm({ ...form, responsavelTitulo: e.target.value })}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
             <label className="block text-xs font-semibold text-slate-700">CREA / CAU</label>
             <input
               value={form.creaCau}
               onChange={(e) => setForm({ ...form, creaCau: e.target.value })}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">ART / RRT Padrão</label>
+            <input
+              value={form.artRrt ?? ""}
+              placeholder="Ex.: ART-CE 2026-004812"
+              onChange={(e) => setForm({ ...form, artRrt: e.target.value })}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>

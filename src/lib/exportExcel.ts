@@ -9,11 +9,28 @@ import { resolveCompositionTree } from "./compositions";
 import { evaluateMemoryLine } from "./formulaEval";
 import { d } from "./decimal";
 import { getPriceStatusMeta } from "./priceStatus";
+import {
+  EXPORT_TEMPLATES,
+  buildExportBudgetSlice,
+  getCompositionIntegrityLabel,
+  resolveEncargosExportMeta,
+  resolveExportHeaderMeta,
+  validateLogoDataUrl,
+  type ExportTemplateKey,
+} from "./exportCommon";
 
-export type ExcelExportMode = "STANDARD" | "LICITACAO_CAIXA";
+export type ExcelExportMode =
+  | "STANDARD"
+  | "LICITACAO_CAIXA"
+  | "LEI_14133"
+  | "PROPOSTA_COMERCIAL"
+  | "COMPOSICOES_CPU";
 
 export interface ExcelExportOptions {
   mode?: ExcelExportMode;
+  selectedStageIds?: string[];
+  protectFormulas?: boolean;
+  protectionPassword?: string;
 }
 
 const FMT_BRL = '"R$" #,##0.00';
@@ -168,11 +185,58 @@ function configureSheetPrint(
 }
 
 function parseLogoDataUrl(dataUrl: string | null | undefined): { base64: string; extension: "png" | "jpeg" } | null {
-  if (!dataUrl || typeof dataUrl !== "string") return null;
-  const match = new RegExp("^data:image/(png|jpeg|jpg);base64,(.+)$", "i").exec(dataUrl.trim());
-  if (!match) return null;
-  const ext = match[1].toLowerCase() === "png" ? "png" : "jpeg";
-  return { base64: match[2], extension: ext };
+  const parsed = validateLogoDataUrl(dataUrl);
+  if (!parsed.valid || !parsed.base64 || !parsed.extension) return null;
+  return { base64: parsed.base64, extension: parsed.extension };
+}
+
+const WARN_BG = "FFFEF3C7";
+const WARN_TEXT = "FF92400E";
+
+function styleMissingInputRow(ws: ExcelJS.Worksheet, rowIdx: number, colCount: number): void {
+  const row = ws.getRow(rowIdx);
+  for (let c = 1; c <= colCount; c++) {
+    const cell = row.getCell(c);
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: WARN_BG } };
+    cell.font = { name: "Calibri", size: 9.5, bold: c === 3 || c === 7 || c === 9, color: { argb: WARN_TEXT } };
+  }
+}
+
+async function applySheetProtection(
+  ws: ExcelJS.Worksheet,
+  unlockedAddresses: string[],
+  password = ""
+): Promise<void> {
+  const unlockedSet = new Set(unlockedAddresses);
+  ws.eachRow((row) => {
+    row.eachCell((cell) => {
+      const addr = cell.address;
+      if (unlockedSet.has(addr)) {
+        cell.protection = { locked: false };
+      } else {
+        cell.protection = { locked: true };
+      }
+    });
+  });
+  for (const addr of unlockedSet) {
+    ws.getCell(addr).protection = { locked: false };
+  }
+  await ws.protect(password, {
+    selectLockedCells: true,
+    selectUnlockedCells: true,
+    formatCells: false,
+    formatColumns: true,
+    formatRows: true,
+    insertRows: false,
+    deleteRows: false,
+    sort: false,
+    autoFilter: false,
+  });
+}
+
+function resolveTemplateKey(mode: ExcelExportMode): ExportTemplateKey {
+  if (mode === "STANDARD") return "LICITACAO_CAIXA";
+  return mode;
 }
 
 async function downloadWorkbook(wb: ExcelJS.Workbook, fileName: string): Promise<void> {
@@ -191,15 +255,28 @@ async function downloadWorkbook(wb: ExcelJS.Workbook, fileName: string): Promise
 }
 
 export async function buildBudgetWorkbook(
-  budget: Budget,
+  rawBudget: Budget,
   bases: PriceBaseDataset[],
   company: CompanySettings,
   options: ExcelExportOptions = {}
 ): Promise<ExcelJS.Workbook> {
   const ExcelJSMod = await loadExcelJS();
   const mode: ExcelExportMode = options.mode ?? "LICITACAO_CAIXA";
+  const templateKey = resolveTemplateKey(mode);
+  const templateSpec = EXPORT_TEMPLATES[templateKey];
+  const protectFormulas =
+    options.protectFormulas ??
+    (mode === "STANDARD" ? false : templateSpec.defaultProtectFormulas);
+  const protectionPassword = options.protectionPassword ?? "";
+
+  const isFilteredByStages =
+    Array.isArray(options.selectedStageIds) && options.selectedStageIds.length > 0;
+  const budget = buildExportBudgetSlice(rawBudget, options.selectedStageIds);
+  const meta = resolveExportHeaderMeta(budget, company);
+  const encMeta = resolveEncargosExportMeta(budget);
+
   const wb = new ExcelJSMod.Workbook();
-  wb.creator = company.razaoSocial || "OrçaObras Pro";
+  wb.creator = meta.empresaRazaoSocial;
   wb.created = new Date();
   wb.modified = new Date();
 
@@ -213,20 +290,185 @@ export async function buildBudgetWorkbook(
   const bdiDiffCalc = engine.bdi.differentiated;
   const encTotals = engine.encargos.totals ?? calculateEncargosTotals(budget.encargos);
 
-  // Create sheets in official CAIXA / TCU order
-  const wsResumo = wb.addWorksheet(mode === "LICITACAO_CAIXA" ? "Capa e Resumo" : "Resumo");
+  // =========================================================================
+  // MODO DEDICADO: RELATÓRIO DE COMPOSIÇÕES DE CUSTOS UNITÁRIOS (CPU)
+  // =========================================================================
+  if (mode === "COMPOSICOES_CPU") {
+    const wsCpuResumo = wb.addWorksheet("Resumo CPU");
+    const wsCpu = wb.addWorksheet("Composições (CPU)");
+
+    styleBannerRow(
+      wsCpuResumo,
+      1,
+      6,
+      "RELATÓRIO DE COMPOSIÇÕES DE CUSTOS UNITÁRIOS (CPU)",
+      `Obra: ${meta.obraNome} • Contratante: ${meta.contratante}${meta.processoLicitacao ? " • Processo/Edital: " + meta.processoLicitacao : ""}`
+    );
+
+    const logoParsedCpu = parseLogoDataUrl(company.logoDataUrl);
+    if (logoParsedCpu) {
+      try {
+        const imageId = wb.addImage({
+          base64: logoParsedCpu.base64,
+          extension: logoParsedCpu.extension,
+        });
+        wsCpuResumo.addImage(imageId, {
+          tl: { col: 4.8, row: 1.1 },
+          ext: { width: 110, height: 48 },
+        });
+      } catch {
+        // Ignore invalid image data gracefully
+      }
+    }
+
+    const cpuMetaRows: ExcelJS.CellValue[][] = [
+      ["Empresa", meta.empresaRazaoSocial, "CNPJ", meta.empresaCnpj],
+      ["Obra", meta.obraNome, "Contratante", meta.contratanteDoc ? `${meta.contratante} (${meta.contratanteDoc})` : meta.contratante],
+      ["Local / Endereço", meta.obraLocal, "Edital / Processo", meta.processoLicitacao || "—"],
+      ["Responsável Técnico", meta.responsavelTitulo ? `${meta.responsavelNome} (${meta.responsavelTitulo})` : meta.responsavelNome, "CREA / CAU", meta.creaCau || "—"],
+      ["ART / RRT", meta.artRrt || "—", "Base / Referência", meta.baseReferencia],
+      ["Escopo", isFilteredByStages ? `Etapas selecionadas (${summary.flatStages.length})` : "Orçamento completo", "Total de Composições", engine.compositionStats.total],
+      ["Completas (COMPLETE)", engine.compositionStats.complete, "Parciais (PARTIAL)", engine.compositionStats.partial],
+      ["Sem Custo / Sem Analítico", engine.compositionStats.noCost + engine.compositionStats.noAnalytic, "Inválidas / Cíclicas", engine.compositionStats.invalid + engine.compositionStats.cyclic],
+    ];
+    cpuMetaRows.forEach((vals, idx) => {
+      const r = 3 + idx;
+      wsCpuResumo.getRow(r).values = vals;
+      styleDataRow(wsCpuResumo, r, 6, idx % 2 === 1 ? "zebra" : "normal", [2, 4]);
+      wsCpuResumo.getCell(r, 1).font = { name: "Calibri", size: 9.5, bold: true, color: { argb: NAVY_DARK } };
+      wsCpuResumo.getCell(r, 3).font = { name: "Calibri", size: 9.5, bold: true, color: { argb: NAVY_DARK } };
+    });
+    configureSheetPrint(wsCpuResumo, "portrait", 2, [26, 38, 22, 30, 14, 14]);
+
+    styleBannerRow(
+      wsCpu,
+      1,
+      9,
+      "PLANILHA ANALÍTICA — COMPOSIÇÕES DE CUSTOS UNITÁRIOS (CPU)",
+      `Obra: ${meta.obraNome} • Base: ${meta.baseReferencia} • Insumos sem preço destacados em amarelo`
+    );
+    wsCpu.getRow(3).values = [
+      "Composição / Item",
+      "Tipo",
+      "Código",
+      "Descrição",
+      "Und",
+      "Coeficiente",
+      "Preço Unit. (R$)",
+      "Custo Total (R$)",
+      "Integridade / Status",
+    ];
+    styleHeaderRow(wsCpu, 3, 9);
+
+    const cpuUnlocked: string[] = [];
+    let cRow = 4;
+    const seenKeys = new Set<string>();
+    for (const st of summary.flatStages) {
+      for (const ci of st.items) {
+        if (ci.item.kind !== "COMPOSICAO") continue;
+        const key = `${ci.item.source_key}||${ci.item.reference_key}||${ci.item.code}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
+        const base = bases.find((b) => b.source_key === ci.item.source_key);
+        const tree =
+          engine.compositions[ci.item.id] ??
+          (base
+            ? resolveCompositionTree(base, ci.item.code, ci.item.reference_key, ci.item.region, ci.item.regime)
+            : null);
+
+        const headerRow = cRow++;
+        const statusLabel = tree
+          ? getCompositionIntegrityLabel(tree.integrityStatus)
+          : "SEM ANALÍTICO";
+        wsCpu.getRow(headerRow).values = [
+          `${ci.item.source_key.toUpperCase()} ${ci.item.code}`,
+          "COMPOSICAO",
+          ci.item.code,
+          ci.item.description,
+          ci.item.unit,
+          1,
+          ci.effectiveUnitPrice ? ci.effectiveUnitPrice.toNumber() : 0,
+          ci.effectiveUnitPrice ? ci.effectiveUnitPrice.toNumber() : 0,
+          statusLabel,
+        ];
+        styleDataRow(wsCpu, headerRow, 9, "stage", [4, 9]);
+        wsCpu.getCell(`F${headerRow}`).numFmt = FMT_COEF;
+        wsCpu.getCell(`G${headerRow}`).numFmt = FMT_BRL;
+        wsCpu.getCell(`H${headerRow}`).numFmt = FMT_BRL;
+
+        if (tree && tree.nodes.length > 0) {
+          const childStart = cRow;
+          tree.nodes.forEach((node, idx) => {
+            const r = cRow++;
+            const coef = d(node.item.coefficient).toNumber();
+            const hasPrice = node.unitCost !== null;
+            const up = node.unitCost ? node.unitCost.toNumber() : 0;
+            const tot = node.partialCost.toNumber();
+            wsCpu.getRow(r).values = [
+              "",
+              node.item.item_type,
+              node.item.item_code,
+              node.item.description,
+              node.item.unit,
+              coef,
+              up,
+              tot,
+              hasPrice ? "OK" : "SEM PREÇO",
+            ];
+            styleDataRow(wsCpu, r, 9, idx % 2 === 1 ? "zebra" : "normal", [4]);
+            if (!hasPrice) {
+              styleMissingInputRow(wsCpu, r, 9);
+            }
+            wsCpu.getCell(`F${r}`).numFmt = FMT_COEF;
+            wsCpu.getCell(`G${r}`).numFmt = FMT_BRL;
+            setFormula(wsCpu, `H${r}`, `ROUND(F${r}*G${r},4)`, tot, FMT_BRL);
+            cpuUnlocked.push(`F${r}`, `G${r}`);
+          });
+          const childEnd = cRow - 1;
+          if (childEnd >= childStart) {
+            setFormula(wsCpu, `H${headerRow}`, `SUM(H${childStart}:H${childEnd})`, tree.calculatedUnitCost.toNumber(), FMT_BRL);
+            setFormula(wsCpu, `G${headerRow}`, `H${headerRow}`, tree.calculatedUnitCost.toNumber(), FMT_BRL);
+          }
+        }
+        cRow++;
+      }
+    }
+    configureSheetPrint(wsCpu, "landscape", 3, [18, 12, 12, 46, 7, 12, 16, 16, 22]);
+
+    if (protectFormulas) {
+      await applySheetProtection(wsCpuResumo, [], protectionPassword);
+      await applySheetProtection(wsCpu, cpuUnlocked, protectionPassword);
+    }
+    return wb;
+  }
+
+  // Create sheets in template-appropriate order
+  const resumoSheetName =
+    mode === "PROPOSTA_COMERCIAL"
+      ? "Proposta Comercial"
+      : mode === "STANDARD"
+        ? "Resumo"
+        : "Capa e Resumo";
+
+  const wsResumo = wb.addWorksheet(resumoSheetName);
   const wsSint = wb.addWorksheet("Sintético");
-  const wsAna = wb.addWorksheet("Analítico (CPU)");
+  const wsAna = mode === "PROPOSTA_COMERCIAL" ? null : wb.addWorksheet("Analítico (CPU)");
   const wsBdi = wb.addWorksheet("BDI (TCU)");
-  const wsEnc = wb.addWorksheet("Encargos Sociais");
-  const wsAbcIn = wb.addWorksheet("Curva ABC Insumos");
-  const wsAbcSv = wb.addWorksheet("Curva ABC Serviços");
+  const wsEnc = mode === "PROPOSTA_COMERCIAL" ? null : wb.addWorksheet("Encargos Sociais");
+  const wsAbcIn = mode === "PROPOSTA_COMERCIAL" ? null : wb.addWorksheet("Curva ABC Insumos");
+  const wsAbcSv = mode === "PROPOSTA_COMERCIAL" ? null : wb.addWorksheet("Curva ABC Serviços");
   const wsSched = wb.addWorksheet("Cronograma");
   const wsMem = wb.addWorksheet("Memória de Cálculo");
-  const wsMd = wb.addWorksheet("Memorial Descritivo");
-  const wsMed = budget.measurements.length > 0 ? wb.addWorksheet("Medições") : null;
+  const wsMd = mode === "PROPOSTA_COMERCIAL" ? null : wb.addWorksheet("Memorial Descritivo");
+  const wsMed =
+    mode !== "PROPOSTA_COMERCIAL" && budget.measurements.length > 0
+      ? wb.addWorksheet("Medições")
+      : null;
   const wsManual =
-    engine.manualPrices.items.length > 0 ? wb.addWorksheet("Precos_Manuais") : null;
+    mode === "LEI_14133" || engine.manualPrices.items.length > 0
+      ? wb.addWorksheet("Precos_Manuais")
+      : null;
 
   // =========================================================================
   // 1. SINTÉTICO (populate first so we know exact totalRow for cross-sheet links)
@@ -250,15 +492,22 @@ export async function buildBudgetWorkbook(
     "Peso (%)",
   ];
 
+  const sintBannerTitle =
+    mode === "LEI_14133"
+      ? "PLANILHA ORÇAMENTÁRIA SINTÉTICA — ORÇAMENTO ESTIMADO (LEI Nº 14.133/2021)"
+      : mode === "PROPOSTA_COMERCIAL"
+        ? "PLANILHA ORÇAMENTÁRIA SINTÉTICA — PROPOSTA COMERCIAL"
+        : mode === "LICITACAO_CAIXA"
+          ? "PLANILHA ORÇAMENTÁRIA SINTÉTICA — PADRÃO LICITAÇÃO (CAIXA / TCU)"
+          : "PLANILHA ORÇAMENTÁRIA SINTÉTICA";
   styleBannerRow(
     wsSint,
     1,
     16,
-    mode === "LICITACAO_CAIXA"
-      ? "PLANILHA ORÇAMENTÁRIA SINTÉTICA — PADRÃO LICITAÇÃO (CAIXA / TCU)"
-      : "PLANILHA ORÇAMENTÁRIA SINTÉTICA",
-    `Obra: ${budget.name}  •  Cliente: ${budget.client || "—"}  •  Base: ${budget.defaultSourceKey.toUpperCase()} (${budget.defaultReferenceKey}) • ${budget.defaultRegion} • ${budget.defaultRegime}`
+    sintBannerTitle,
+    `Obra: ${meta.obraNome}  •  Contratante: ${meta.contratante}${meta.processoLicitacao ? "  •  Edital/Processo: " + meta.processoLicitacao : ""}  •  Base: ${meta.baseReferencia}${isFilteredByStages ? "  •  [EXPORTAÇÃO POR ETAPAS SELECIONADAS]" : ""}`
   );
+  const sintUnlockedCells: string[] = [];
   wsSint.getRow(3).height = 8;
   wsSint.getRow(4).values = sintHeader;
   styleHeaderRow(wsSint, 4, 16);
@@ -388,6 +637,7 @@ export async function buildBudgetWorkbook(
       wsSint.getCell(`I${r}`).numFmt = FMT_NUM;
       wsSint.getCell(`K${r}`).numFmt = FMT_BRL;
       wsSint.getCell(`L${r}`).numFmt = FMT_NUM;
+      sintUnlockedCells.push(`I${r}`, `K${r}`);
 
       setFormula(wsSint, `M${r}`, `ROUND(K${r}*(1+L${r}/100),${upDec})`, ci.unitPriceWithBdi ? ci.unitPriceWithBdi.toNumber() : 0, FMT_BRL);
       setFormula(wsSint, `N${r}`, `ROUND(I${r}*K${r},${totDec})`, ci.totalWithoutBdi.toNumber(), FMT_BRL);
@@ -475,21 +725,35 @@ export async function buildBudgetWorkbook(
     "Faixa TCU — Mínimo / Médio / Máximo",
     bdiStdCalc.range ? `${bdiStdCalc.range.q1}% / ${bdiStdCalc.range.medio}% / ${bdiStdCalc.range.q3}%` : "N/D",
   ];
+  wsBdi.getRow(20).values = [
+    "Validação Matemática (Motor Único)",
+    engine.bdi.isValid ? "VÁLIDO" : "INVÁLIDO",
+    bdiStdCalc.valid ? "Padrão OK" : (bdiStdCalc.errors[0]?.message ?? "Erro"),
+    bdiDiffCalc.valid ? "Diferenciado OK" : (bdiDiffCalc.errors[0]?.message ?? "Erro"),
+  ];
   styleDataRow(wsBdi, 18, 4, "substage");
   styleDataRow(wsBdi, 19, 4, "normal");
+  styleDataRow(wsBdi, 20, 4, "zebra", [3, 4]);
   configureSheetPrint(wsBdi, "portrait", 4, [36, 14, 18, 20]);
+
+  const bdiUnlockedCells: string[] = [];
+  for (let r = 5; r <= 13; r++) {
+    bdiUnlockedCells.push(`C${r}`, `D${r}`);
+  }
+  bdiUnlockedCells.push("C16", "D16");
 
   // =========================================================================
   // 3. CAPA / RESUMO (links natively to Sintético and BDI + optional company logo)
   // =========================================================================
-  styleBannerRow(
-    wsResumo,
-    1,
-    6,
-    mode === "LICITACAO_CAIXA"
-      ? "FOLHA DE ROSTO — PACOTE DE LICITAÇÃO (CAIXA / TCU)"
-      : "ORÇAMENTO DE OBRA — RESUMO EXECUTIVO"
-  );
+  const resumoTitle =
+    mode === "LEI_14133"
+      ? "FOLHA DE ROSTO — LICITAÇÃO PÚBLICA (LEI Nº 14.133/2021)"
+      : mode === "PROPOSTA_COMERCIAL"
+        ? "PROPOSTA COMERCIAL — RESUMO EXECUTIVO"
+        : mode === "LICITACAO_CAIXA"
+          ? "FOLHA DE ROSTO — PACOTE DE LICITAÇÃO (CAIXA / TCU)"
+          : "ORÇAMENTO DE OBRA — RESUMO EXECUTIVO";
+  styleBannerRow(wsResumo, 1, 6, resumoTitle);
 
   const logoParsed = parseLogoDataUrl(company.logoDataUrl);
   if (logoParsed) {
@@ -508,12 +772,12 @@ export async function buildBudgetWorkbook(
   }
 
   const metaRows: ExcelJS.CellValue[][] = [
-    ["Empresa", company.razaoSocial, "CNPJ", company.cnpj],
-    ["Obra", budget.name, "Cliente / Órgão", budget.client],
-    ["Local", `${budget.city} / ${budget.uf}`, "Área Construída (m²)", d(budget.areaM2).toNumber()],
-    ["Responsável Técnico", budget.responsavelTecnico, "CREA/CAU", budget.creaCau],
-    ["Base Padrão", budget.defaultSourceKey.toUpperCase(), "Referência", budget.defaultReferenceKey],
-    ["UF Padrão", budget.defaultRegion, "Regime Tributário", budget.defaultRegime],
+    ["Empresa", meta.empresaRazaoSocial, "CNPJ", meta.empresaCnpj],
+    ["Obra", meta.obraNome, "Contratante", meta.contratanteDoc ? `${meta.contratante} (${meta.contratanteDoc})` : meta.contratante],
+    ["Local / Endereço", meta.obraLocal, "Área Construída (m²)", d(budget.areaM2).toNumber()],
+    ["Responsável Técnico", meta.responsavelTitulo ? `${meta.responsavelNome} — ${meta.responsavelTitulo}` : meta.responsavelNome, "CREA/CAU • ART/RRT", [meta.creaCau, meta.artRrt ? `ART/RRT: ${meta.artRrt}` : ""].filter(Boolean).join(" • ") || "—"],
+    ["Base / Referência", `${budget.defaultSourceKey.toUpperCase()} (${budget.defaultReferenceKey})`, "Edital / Processo", meta.processoLicitacao || "—"],
+    ["UF / Regime", `${budget.defaultRegion} • ${budget.defaultRegime}`, "Modelo / Escopo", `${templateSpec.shortLabel}${isFilteredByStages ? " (Etapas selecionadas)" : ""}`],
     ["BDI Padrão (%)", d(budget.bdiPadrao).div(100).toNumber(), "BDI Diferenciado (%)", d(budget.bdiDiferenciado).div(100).toNumber()],
   ];
   metaRows.forEach((vals, idx) => {
@@ -596,124 +860,212 @@ export async function buildBudgetWorkbook(
     setFormula(wsResumo, `E${resumoTotalRow}`, `SUM(E${resumoStageStartRow}:E${resumoStageEndRow})`, summary.totalWithBdi.toNumber(), FMT_BRL);
     setFormula(wsResumo, `F${resumoTotalRow}`, `SUM(F${resumoStageStartRow}:F${resumoStageEndRow})`, 1, FMT_PCT);
   }
-  configureSheetPrint(wsResumo, "portrait", 1, [26, 40, 22, 22, 22, 12]);
+  let footerRow = resumoTotalRow + 2;
+  wsResumo.mergeCells(footerRow, 1, footerRow, 6);
+  wsResumo.getCell(footerRow, 1).value = templateSpec.declarationTitle.toUpperCase();
+  styleHeaderRow(wsResumo, footerRow, 6);
+  footerRow++;
+
+  wsResumo.mergeCells(footerRow, 1, footerRow, 6);
+  wsResumo.getCell(footerRow, 1).value = templateSpec.declarationText;
+  styleDataRow(wsResumo, footerRow, 6, "normal", [1]);
+  wsResumo.getRow(footerRow).height = 34;
+  footerRow += 2;
+
+  wsResumo.mergeCells(footerRow, 1, footerRow, 3);
+  wsResumo.mergeCells(footerRow, 4, footerRow, 6);
+  wsResumo.getCell(footerRow, 1).value = "________________________________________";
+  wsResumo.getCell(footerRow, 4).value = "________________________________________";
+  wsResumo.getCell(footerRow, 1).alignment = { horizontal: "center", vertical: "middle" };
+  wsResumo.getCell(footerRow, 4).alignment = { horizontal: "center", vertical: "middle" };
+  footerRow++;
+
+  wsResumo.mergeCells(footerRow, 1, footerRow, 3);
+  wsResumo.mergeCells(footerRow, 4, footerRow, 6);
+  wsResumo.getCell(footerRow, 1).value = meta.responsavelNome;
+  wsResumo.getCell(footerRow, 4).value = meta.contratante;
+  wsResumo.getCell(footerRow, 1).font = { name: "Calibri", size: 9.5, bold: true, color: { argb: NAVY_DARK } };
+  wsResumo.getCell(footerRow, 4).font = { name: "Calibri", size: 9.5, bold: true, color: { argb: NAVY_DARK } };
+  wsResumo.getCell(footerRow, 1).alignment = { horizontal: "center", vertical: "middle" };
+  wsResumo.getCell(footerRow, 4).alignment = { horizontal: "center", vertical: "middle" };
+  footerRow++;
+
+  wsResumo.mergeCells(footerRow, 1, footerRow, 3);
+  wsResumo.mergeCells(footerRow, 4, footerRow, 6);
+  wsResumo.getCell(footerRow, 1).value = [
+    meta.responsavelTitulo,
+    meta.creaCau,
+    meta.artRrt ? `ART/RRT: ${meta.artRrt}` : "",
+  ]
+    .filter(Boolean)
+    .join(" • ") || "Responsável Técnico";
+  wsResumo.getCell(footerRow, 4).value = meta.contratanteDoc
+    ? `Contratante • ${meta.contratanteDoc}`
+    : "Contratante / Aprovação";
+  wsResumo.getCell(footerRow, 1).font = { name: "Calibri", size: 8.5, color: { argb: "FF475569" } };
+  wsResumo.getCell(footerRow, 4).font = { name: "Calibri", size: 8.5, color: { argb: "FF475569" } };
+  wsResumo.getCell(footerRow, 1).alignment = { horizontal: "center", vertical: "middle" };
+  wsResumo.getCell(footerRow, 4).alignment = { horizontal: "center", vertical: "middle" };
+
+  configureSheetPrint(wsResumo, "portrait", 1, [26, 40, 22, 22, 22, 14]);
 
   // =========================================================================
-  // 4. ANALÍTICO (CPU) with native coefficient * price and SUM formulas
+  // 4. ANALÍTICO (CPU) with native coefficient * price, SUM formulas & integrity status
   // =========================================================================
-  styleBannerRow(wsAna, 1, 8, "PLANILHA ORÇAMENTÁRIA ANALÍTICA — COMPOSIÇÕES DE PREÇO UNITÁRIO (CPU)");
-  wsAna.getRow(2).values = ["Composição / Item", "Tipo", "Código", "Descrição", "Und", "Coeficiente", "Preço Unit. (R$)", "Custo Total (R$)"];
-  styleHeaderRow(wsAna, 2, 8);
+  const anaUnlockedCells: string[] = [];
+  if (wsAna) {
+    styleBannerRow(
+      wsAna,
+      1,
+      9,
+      "PLANILHA ORÇAMENTÁRIA ANALÍTICA — COMPOSIÇÕES DE PREÇO UNITÁRIO (CPU)",
+      `Obra: ${meta.obraNome} • Completas: ${engine.compositionStats.complete} • Parciais: ${engine.compositionStats.partial}`
+    );
+    wsAna.getRow(3).values = [
+      "Composição / Item",
+      "Tipo",
+      "Código",
+      "Descrição",
+      "Und",
+      "Coeficiente",
+      "Preço Unit. (R$)",
+      "Custo Total (R$)",
+      "Integridade",
+    ];
+    styleHeaderRow(wsAna, 3, 9);
 
-  let anaRow = 3;
-  const seenCompKeys = new Set<string>();
-  for (const st of summary.flatStages) {
-    for (const ci of st.items) {
-      if (ci.item.kind !== "COMPOSICAO") continue;
-      const key = `${ci.item.source_key}||${ci.item.reference_key}||${ci.item.code}`;
-      if (seenCompKeys.has(key)) continue;
-      seenCompKeys.add(key);
+    let anaRow = 4;
+    const seenCompKeys = new Set<string>();
+    for (const st of summary.flatStages) {
+      for (const ci of st.items) {
+        if (ci.item.kind !== "COMPOSICAO") continue;
+        const key = `${ci.item.source_key}||${ci.item.reference_key}||${ci.item.code}`;
+        if (seenCompKeys.has(key)) continue;
+        seenCompKeys.add(key);
 
-      const base = bases.find((b) => b.source_key === ci.item.source_key);
-      if (!base) continue;
+        const base = bases.find((b) => b.source_key === ci.item.source_key);
+        const tree =
+          engine.compositions[ci.item.id] ??
+          (base
+            ? resolveCompositionTree(base, ci.item.code, ci.item.reference_key, ci.item.region, ci.item.regime)
+            : null);
+        if (!tree) continue;
 
-      const tree = resolveCompositionTree(base, ci.item.code, ci.item.reference_key, ci.item.region, ci.item.regime);
-      const headerRow = anaRow++;
-      wsAna.getRow(headerRow).values = [
-        `${ci.item.source_key.toUpperCase()} ${ci.item.code}`,
-        "COMPOSICAO",
-        ci.item.code,
-        ci.item.description,
-        ci.item.unit,
-        1,
-        ci.effectiveUnitPrice ? ci.effectiveUnitPrice.toNumber() : 0,
-        ci.effectiveUnitPrice ? ci.effectiveUnitPrice.toNumber() : 0,
-      ];
-      styleDataRow(wsAna, headerRow, 8, "stage", [4]);
-
-      const childStart = anaRow;
-      tree.nodes.forEach((node, idx) => {
-        const r = anaRow++;
-        const coef = d(node.item.coefficient).toNumber();
-        const up = node.unitCost ? node.unitCost.toNumber() : 0;
-        const tot = node.partialCost.toNumber();
-        wsAna.getRow(r).values = [
-          "",
-          node.item.item_type,
-          node.item.item_code,
-          node.item.description,
-          node.item.unit,
-          coef,
-          up,
-          tot,
+        const headerRow = anaRow++;
+        wsAna.getRow(headerRow).values = [
+          `${ci.item.source_key.toUpperCase()} ${ci.item.code}`,
+          "COMPOSICAO",
+          ci.item.code,
+          ci.item.description,
+          ci.item.unit,
+          1,
+          ci.effectiveUnitPrice ? ci.effectiveUnitPrice.toNumber() : 0,
+          ci.effectiveUnitPrice ? ci.effectiveUnitPrice.toNumber() : 0,
+          getCompositionIntegrityLabel(tree.integrityStatus),
         ];
-        styleDataRow(wsAna, r, 8, idx % 2 === 1 ? "zebra" : "normal", [4]);
-        wsAna.getCell(`F${r}`).numFmt = FMT_COEF;
-        wsAna.getCell(`G${r}`).numFmt = FMT_BRL;
-        setFormula(wsAna, `H${r}`, `ROUND(F${r}*G${r},4)`, tot, FMT_BRL);
-      });
-      const childEnd = anaRow - 1;
-      if (childEnd >= childStart) {
-        setFormula(wsAna, `H${headerRow}`, `SUM(H${childStart}:H${childEnd})`, tree.calculatedUnitCost.toNumber(), FMT_BRL);
-        setFormula(wsAna, `G${headerRow}`, `H${headerRow}`, tree.calculatedUnitCost.toNumber(), FMT_BRL);
+        styleDataRow(wsAna, headerRow, 9, "stage", [4, 9]);
+
+        const childStart = anaRow;
+        tree.nodes.forEach((node, idx) => {
+          const r = anaRow++;
+          const coef = d(node.item.coefficient).toNumber();
+          const hasPrice = node.unitCost !== null;
+          const up = node.unitCost ? node.unitCost.toNumber() : 0;
+          const tot = node.partialCost.toNumber();
+          wsAna.getRow(r).values = [
+            "",
+            node.item.item_type,
+            node.item.item_code,
+            node.item.description,
+            node.item.unit,
+            coef,
+            up,
+            tot,
+            hasPrice ? "OK" : "SEM PREÇO",
+          ];
+          styleDataRow(wsAna, r, 9, idx % 2 === 1 ? "zebra" : "normal", [4]);
+          if (!hasPrice) {
+            styleMissingInputRow(wsAna, r, 9);
+          }
+          wsAna.getCell(`F${r}`).numFmt = FMT_COEF;
+          wsAna.getCell(`G${r}`).numFmt = FMT_BRL;
+          setFormula(wsAna, `H${r}`, `ROUND(F${r}*G${r},4)`, tot, FMT_BRL);
+          anaUnlockedCells.push(`F${r}`, `G${r}`);
+        });
+        const childEnd = anaRow - 1;
+        if (childEnd >= childStart) {
+          setFormula(wsAna, `H${headerRow}`, `SUM(H${childStart}:H${childEnd})`, tree.calculatedUnitCost.toNumber(), FMT_BRL);
+          setFormula(wsAna, `G${headerRow}`, `H${headerRow}`, tree.calculatedUnitCost.toNumber(), FMT_BRL);
+        }
+        anaRow++;
       }
-      anaRow++; // spacer row
     }
+    configureSheetPrint(wsAna, "landscape", 3, [18, 12, 12, 46, 7, 12, 16, 16, 22]);
   }
-  configureSheetPrint(wsAna, "landscape", 2, [18, 12, 12, 50, 7, 12, 16, 16]);
 
   // =========================================================================
-  // 5. ENCARGOS SOCIAIS (with native SUM per group and grand total)
+  // 5. ENCARGOS SOCIAIS (with native SUM per group, UF/vigência/fonte & grand total)
   // =========================================================================
-  styleBannerRow(wsEnc, 1, 5, `ENCARGOS SOCIAIS — REGIME ${budget.encargos.regime}`);
-  wsEnc.getRow(2).values = ["Grupo", "Código", "Descrição", "Horista (%)", "Mensalista (%)"];
-  styleHeaderRow(wsEnc, 2, 5);
+  const encUnlockedCells: string[] = [];
+  if (wsEnc) {
+    styleBannerRow(
+      wsEnc,
+      1,
+      5,
+      `DEMONSTRATIVO DE ENCARGOS SOCIAIS — UF: ${encMeta.uf} • REGIME: ${encMeta.regime}`,
+      `Referência: ${encMeta.reference} • Vigência: ${encMeta.effectiveDate} • Fonte: ${encMeta.source}`
+    );
+    wsEnc.getRow(3).values = ["Grupo", "Código", "Descrição", "Horista (%)", "Mensalista (%)"];
+    styleHeaderRow(wsEnc, 3, 5);
 
-  let encRow = 3;
-  const groupSubtotalRows: number[] = [];
-  for (const grp of ["A", "B", "C", "D"] as const) {
-    const items = budget.encargos.items.filter((i) => i.group === grp);
-    const startRow = encRow;
-    items.forEach((it, idx) => {
-      const r = encRow++;
-      wsEnc.getRow(r).values = [
-        grp,
-        it.code,
-        it.description,
-        d(it.horista).div(100).toNumber(),
-        d(it.mensalista).div(100).toNumber(),
-      ];
-      styleDataRow(wsEnc, r, 5, idx % 2 === 1 ? "zebra" : "normal", [3]);
-      wsEnc.getCell(`D${r}`).numFmt = FMT_PCT;
-      wsEnc.getCell(`E${r}`).numFmt = FMT_PCT;
-    });
-    const endRow = encRow - 1;
-    const subRow = encRow++;
-    groupSubtotalRows.push(subRow);
-    const gObj = grp === "A" ? encTotals.groupA : grp === "B" ? encTotals.groupB : grp === "C" ? encTotals.groupC : encTotals.groupD;
-    wsEnc.getRow(subRow).values = [grp, `SUB-${grp}`, `Subtotal Grupo ${grp}`, gObj.horista.div(100).toNumber(), gObj.mensalista.div(100).toNumber()];
-    styleDataRow(wsEnc, subRow, 5, "stage", [3]);
-    if (endRow >= startRow) {
-      setFormula(wsEnc, `D${subRow}`, `SUM(D${startRow}:D${endRow})`, gObj.horista.div(100).toNumber(), FMT_PCT);
-      setFormula(wsEnc, `E${subRow}`, `SUM(E${startRow}:E${endRow})`, gObj.mensalista.div(100).toNumber(), FMT_PCT);
+    let encRow = 4;
+    const groupSubtotalRows: number[] = [];
+    for (const grp of ["A", "B", "C", "D"] as const) {
+      const items = budget.encargos.items.filter((i) => i.group === grp);
+      const startRow = encRow;
+      items.forEach((it, idx) => {
+        const r = encRow++;
+        wsEnc.getRow(r).values = [
+          grp,
+          it.code,
+          it.description,
+          d(it.horista).div(100).toNumber(),
+          d(it.mensalista).div(100).toNumber(),
+        ];
+        styleDataRow(wsEnc, r, 5, idx % 2 === 1 ? "zebra" : "normal", [3]);
+        wsEnc.getCell(`D${r}`).numFmt = FMT_PCT;
+        wsEnc.getCell(`E${r}`).numFmt = FMT_PCT;
+        encUnlockedCells.push(`D${r}`, `E${r}`);
+      });
+      const endRow = encRow - 1;
+      const subRow = encRow++;
+      groupSubtotalRows.push(subRow);
+      const gObj = grp === "A" ? encTotals.groupA : grp === "B" ? encTotals.groupB : grp === "C" ? encTotals.groupC : encTotals.groupD;
+      wsEnc.getRow(subRow).values = [grp, `SUB-${grp}`, `Subtotal Grupo ${grp}`, gObj.horista.div(100).toNumber(), gObj.mensalista.div(100).toNumber()];
+      styleDataRow(wsEnc, subRow, 5, "stage", [3]);
+      if (endRow >= startRow) {
+        setFormula(wsEnc, `D${subRow}`, `SUM(D${startRow}:D${endRow})`, gObj.horista.div(100).toNumber(), FMT_PCT);
+        setFormula(wsEnc, `E${subRow}`, `SUM(E${startRow}:E${endRow})`, gObj.mensalista.div(100).toNumber(), FMT_PCT);
+      }
     }
+    const encTotalRow = encRow;
+    wsEnc.getRow(encTotalRow).values = [
+      "TOTAL",
+      "GERAL",
+      "TOTAL GERAL DOS ENCARGOS SOCIAIS",
+      encTotals.total.horista.div(100).toNumber(),
+      encTotals.total.mensalista.div(100).toNumber(),
+    ];
+    styleDataRow(wsEnc, encTotalRow, 5, "total", [3]);
+    setFormula(wsEnc, `D${encTotalRow}`, `SUM(${groupSubtotalRows.map((r) => `D${r}`).join(",")})`, encTotals.total.horista.div(100).toNumber(), FMT_PCT);
+    setFormula(wsEnc, `E${encTotalRow}`, `SUM(${groupSubtotalRows.map((r) => `E${r}`).join(",")})`, encTotals.total.mensalista.div(100).toNumber(), FMT_PCT);
+    configureSheetPrint(wsEnc, "portrait", 3, [9, 10, 52, 15, 16]);
   }
-  const encTotalRow = encRow;
-  wsEnc.getRow(encTotalRow).values = [
-    "TOTAL",
-    "GERAL",
-    "TOTAL GERAL DOS ENCARGOS SOCIAIS",
-    encTotals.total.horista.div(100).toNumber(),
-    encTotals.total.mensalista.div(100).toNumber(),
-  ];
-  styleDataRow(wsEnc, encTotalRow, 5, "total", [3]);
-  setFormula(wsEnc, `D${encTotalRow}`, `SUM(${groupSubtotalRows.map((r) => `D${r}`).join(",")})`, encTotals.total.horista.div(100).toNumber(), FMT_PCT);
-  setFormula(wsEnc, `E${encTotalRow}`, `SUM(${groupSubtotalRows.map((r) => `E${r}`).join(",")})`, encTotals.total.mensalista.div(100).toNumber(), FMT_PCT);
-  configureSheetPrint(wsEnc, "portrait", 2, [9, 10, 52, 15, 16]);
 
   // =========================================================================
   // 6. CURVA ABC — INSUMOS
   // =========================================================================
+  if (wsAbcIn) {
   styleBannerRow(wsAbcIn, 1, 11, "CURVA ABC DE INSUMOS (EXPLOSÃO ANALÍTICA RECURSIVA)");
   wsAbcIn.getRow(2).values = ["Fonte", "Código", "Descrição", "Und", "Categoria", "Qtd Total", "Preço Unit.", "Custo Total", "% Ind.", "% Acum.", "Classe"];
   styleHeaderRow(wsAbcIn, 2, 11);
@@ -755,10 +1107,12 @@ export async function buildBudgetWorkbook(
     }
   }
   configureSheetPrint(wsAbcIn, "landscape", 2, [12, 12, 46, 7, 14, 12, 14, 15, 10, 10, 8]);
+  }
 
   // =========================================================================
   // 7. CURVA ABC — SERVIÇOS
   // =========================================================================
+  if (wsAbcSv) {
   styleBannerRow(wsAbcSv, 1, 10, "CURVA ABC DE SERVIÇOS");
   wsAbcSv.getRow(2).values = ["Fonte", "Código", "Descrição", "Und", "Qtd", "Preço c/ BDI", "Total c/ BDI", "% Ind.", "% Acum.", "Classe"];
   styleHeaderRow(wsAbcSv, 2, 10);
@@ -799,6 +1153,7 @@ export async function buildBudgetWorkbook(
     }
   }
   configureSheetPrint(wsAbcSv, "landscape", 2, [12, 12, 48, 7, 12, 15, 16, 10, 10, 8]);
+  }
 
   // =========================================================================
   // 8. CRONOGRAMA FÍSICO-FINANCEIRO
@@ -906,6 +1261,7 @@ export async function buildBudgetWorkbook(
   // =========================================================================
   // 10. MEMORIAL DESCRITIVO
   // =========================================================================
+  if (wsMd) {
   styleBannerRow(wsMd, 1, 6, "MEMORIAL DESCRITIVO — ESPECIFICAÇÕES TÉCNICAS");
   wsMd.getRow(2).values = ["Item EAP", "Fonte", "Código", "Serviço", "Und", "Especificação Técnica / Memorial Descritivo"];
   styleHeaderRow(wsMd, 2, 6);
@@ -927,6 +1283,7 @@ export async function buildBudgetWorkbook(
     }
   }
   configureSheetPrint(wsMd, "portrait", 2, [10, 12, 12, 40, 7, 64]);
+  }
 
   // =========================================================================
   // 11. MEDIÇÕES
@@ -1033,7 +1390,31 @@ export async function buildBudgetWorkbook(
       }
     }
 
+    if (engine.manualPrices.items.length === 0) {
+      wsManual.mergeCells("A3:K3");
+      wsManual.getCell("A3").value =
+        "Nenhuma alteração manual de preço registrada — 100% dos itens seguem as bases referenciais oficiais (Art. 23, Lei nº 14.133/2021).";
+      styleDataRow(wsManual, 3, 11, "normal", [1]);
+    }
     configureSheetPrint(wsManual, "landscape", 2, [22, 12, 34, 8, 15, 16, 12, 18, 20, 22, 40]);
+  }
+
+  // =========================================================================
+  // 13. PROTEÇÃO DE FÓRMULAS (LIBERANDO APENAS CAMPOS AUTORIZADOS)
+  // =========================================================================
+  if (protectFormulas) {
+    await applySheetProtection(wsResumo, [], protectionPassword);
+    await applySheetProtection(wsSint, sintUnlockedCells, protectionPassword);
+    if (wsAna) await applySheetProtection(wsAna, anaUnlockedCells, protectionPassword);
+    await applySheetProtection(wsBdi, bdiUnlockedCells, protectionPassword);
+    if (wsEnc) await applySheetProtection(wsEnc, encUnlockedCells, protectionPassword);
+    if (wsAbcIn) await applySheetProtection(wsAbcIn, [], protectionPassword);
+    if (wsAbcSv) await applySheetProtection(wsAbcSv, [], protectionPassword);
+    await applySheetProtection(wsSched, [], protectionPassword);
+    await applySheetProtection(wsMem, [], protectionPassword);
+    if (wsMd) await applySheetProtection(wsMd, [], protectionPassword);
+    if (wsMed) await applySheetProtection(wsMed, [], protectionPassword);
+    if (wsManual) await applySheetProtection(wsManual, [], protectionPassword);
   }
 
   return wb;
@@ -1047,8 +1428,27 @@ export async function exportBudgetToExcel(
 ): Promise<void> {
   const wb = await buildBudgetWorkbook(budget, bases, company, options);
   const safeName = budget.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "Orcamento";
-  const suffix = (options.mode ?? "LICITACAO_CAIXA") === "LICITACAO_CAIXA" ? "_CAIXA_TCU" : "";
-  await downloadWorkbook(wb, `OrcaObras_${safeName}${suffix}.xlsx`);
+  const mode = options.mode ?? "LICITACAO_CAIXA";
+  const suffixMap: Record<ExcelExportMode, string> = {
+    STANDARD: "",
+    LICITACAO_CAIXA: "_CAIXA_TCU",
+    LEI_14133: "_Lei14133",
+    PROPOSTA_COMERCIAL: "_Proposta",
+    COMPOSICOES_CPU: "_Composicoes_CPU",
+  };
+  await downloadWorkbook(wb, `OrcaObras_${safeName}${suffixMap[mode]}.xlsx`);
+}
+
+export async function exportCpuReportToExcel(
+  budget: Budget,
+  bases: PriceBaseDataset[],
+  company: CompanySettings,
+  options: Omit<ExcelExportOptions, "mode"> = {}
+): Promise<void> {
+  await exportBudgetToExcel(budget, bases, company, {
+    ...options,
+    mode: "COMPOSICOES_CPU",
+  });
 }
 
 export async function exportAbcOnlyToExcel(
