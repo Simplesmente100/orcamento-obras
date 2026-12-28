@@ -48,6 +48,7 @@ import {
 } from "../lib/saasEngine";
 import { fetchCloudMembers, syncCloudBudgets } from "../lib/saasApi";
 import { fromCloudBudgetPayload } from "../lib/budgetSyncContract";
+import { getDatasetKey } from "../lib/universalBaseImporter";
 
 interface AppContextValue {
   activeTab: ActiveTab;
@@ -295,18 +296,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addImportedBase = async (base: PriceBaseDataset) => {
-    await saveImportedBaseToIdb(base);
+    const normalized: PriceBaseDataset = {
+      ...base,
+      datasetKey: getDatasetKey(base),
+    };
+    await saveImportedBaseToIdb(normalized);
     setImportedBases((prev) => {
-      const filtered = prev.filter((b) => b.source_key !== base.source_key);
-      return [base, ...filtered];
+      const targetKey = getDatasetKey(normalized);
+      const filtered = prev.filter((b) => getDatasetKey(b) !== targetKey);
+      return [normalized, ...filtered];
     });
-    logAudit("BASE_IMPORT_SQLITE", "base", `Base SQLite importada: ${base.label} (${base.source_key})`, base.source_key);
+    logAudit(
+      normalized.source_format === "SQLITE" ? "BASE_IMPORT_SQLITE" : "BASE_IMPORT_UNIVERSAL",
+      "base",
+      `Base importada (${normalized.source_format ?? "SQLITE"}): ${normalized.label} [${getDatasetKey(normalized)}]`,
+      getDatasetKey(normalized)
+    );
   };
 
-  const removeImportedBase = async (sourceKey: string) => {
-    await deleteImportedBaseFromIdb(sourceKey);
-    setImportedBases((prev) => prev.filter((b) => b.source_key !== sourceKey));
-    logAudit("BASE_REMOVE", "base", `Base removida: ${sourceKey}`, sourceKey);
+  const removeImportedBase = async (datasetOrSourceKey: string) => {
+    await deleteImportedBaseFromIdb(datasetOrSourceKey);
+    setImportedBases((prev) =>
+      prev.filter(
+        (b) => getDatasetKey(b) !== datasetOrSourceKey && b.source_key !== datasetOrSourceKey
+      )
+    );
+    logAudit("BASE_REMOVE", "base", `Base removida: ${datasetOrSourceKey}`, datasetOrSourceKey);
   };
 
   const updateCompany = (settings: CompanySettings) => {
@@ -529,8 +544,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const bases = useMemo<PriceBaseDataset[]>(() => {
-    const importedKeys = new Set(importedBases.map((b) => b.source_key));
-    const activeDemos = DEMO_BASES.filter((b) => !importedKeys.has(b.source_key));
+    const importedDatasetKeys = new Set(importedBases.map((b) => getDatasetKey(b)));
+    const activeDemos = DEMO_BASES.filter((b) => !importedDatasetKeys.has(getDatasetKey(b)));
     return [...importedBases, ...activeDemos, customBase];
   }, [importedBases, customBase]);
 

@@ -4,6 +4,9 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   base: "/orcamento-obras/",
   plugins: [react()],
+  worker: {
+    format: "es",
+  },
   optimizeDeps: {
     exclude: ["sql.js"],
   },

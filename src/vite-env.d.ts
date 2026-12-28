@@ -8,6 +8,8 @@ declare module "sql.js" {
   export class Database {
     constructor(data?: ArrayLike<number> | Buffer | null);
     exec(sql: string): QueryExecResult[];
+    run(sql: string): Database;
+    export(): Uint8Array;
     close(): void;
   }
   export interface SqlJsStatic {

@@ -76,14 +76,113 @@ export interface CompositionItem {
   category?: ResourceCategory | string;
 }
 
-export interface PriceBaseDataset {
+
+export type BaseOriginType = "OFFICIAL" | "DEMO" | "USER_IMPORT";
+export type BaseImportFormat = "XLSX" | "CSV" | "XML" | "JSON" | "SQLITE";
+export type BaseImportStage =
+  | "HASHING"
+  | "PARSING"
+  | "VALIDATING"
+  | "DEDUPLICATING"
+  | "COMMITTING"
+  | "DONE"
+  | "CANCELLED"
+  | "ERROR";
+
+export interface BaseDatasetIdentity {
+  datasetKey: string;
+  source_key: string;
+  uf: string;
+  reference_code: string;
+  regime: string;
+}
+
+export interface BaseImportErrorRecord {
+  row: number;
+  entity: "ITEM" | "COMPOSICAO" | "PRECO" | "ANALITICO" | "ARQUIVO";
+  field: string;
+  code?: string;
+  reason: string;
+}
+
+export interface BaseImportDuplicateRecord {
+  key: string;
+  entity: "ITEM" | "COMPOSICAO" | "PRECO";
+  code: string;
+  count: number;
+}
+
+export interface BaseImportAuditReport {
+  datasetKey: string;
   source_key: string;
   label: string;
+  uf: string;
+  reference_code: string;
+  regime: string;
+  origin_type: BaseOriginType;
+  source_format: BaseImportFormat;
+  file_name: string;
+  file_sha256: string;
+  imported_at: string;
+  expected_records: number;
+  imported_records: number;
+  items_imported: number;
+  compositions_imported: number;
+  prices_imported: number;
+  analytic_items_imported: number;
+  duplicate_count: number;
+  duplicates: BaseImportDuplicateRecord[];
+  error_count: number;
+  errors: BaseImportErrorRecord[];
+  identical_file_detected: boolean;
+  duration_ms: number;
+}
+
+export interface BaseImportProgress {
+  stage: BaseImportStage;
+  percent: number;
+  processed: number;
+  expected: number;
+  batchIndex: number;
+  totalBatches: number;
+  message?: string;
+}
+
+export interface BaseImportCheckpoint {
+  checkpointId: string;
+  fileName: string;
+  fileSha256: string;
+  format: BaseImportFormat;
+  nextBatchIndex: number;
+  totalBatches: number;
+  batchSize: number;
+  processed: number;
+  expected: number;
+  savedAt: string;
+}
+
+export interface PriceBaseDataset {
+  /** Composite identity key: source_key::uf::reference_code::regime */
+  datasetKey?: string;
+  source_key: string;
+  label: string;
+  uf?: string;
+  reference_code?: string;
+  regime?: string;
+  origin_type?: BaseOriginType;
+  is_demo?: boolean;
   isDemo?: boolean;
   isCustom?: boolean;
   isImportedSqlite?: boolean;
   importedAt?: string;
   fileName?: string;
+  file_sha256?: string;
+  source_format?: BaseImportFormat;
+  expected_records?: number;
+  imported_records?: number;
+  duplicate_count?: number;
+  error_count?: number;
+  import_report?: BaseImportAuditReport;
   references: BaseReference[];
   regions: string[];
   regimes: RegimeType[];

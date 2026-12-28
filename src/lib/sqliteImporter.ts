@@ -13,16 +13,31 @@ import type {
 import { normSearch } from "./decimal";
 import { normalizePriceStatus } from "./priceStatus";
 
+import { getDatasetKey } from "./universalBaseImporter";
+
 const IDB_NAME = "orcaobras_imported_bases_v1";
-const IDB_STORE = "bases";
+const IDB_STORE_LEGACY = "bases";
+const IDB_STORE = "datasets_v2";
 
 function openIdb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = indexedDB.open(IDB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE, { keyPath: "source_key" });
+        const v2Store = db.createObjectStore(IDB_STORE, { keyPath: "datasetKey" });
+        // Migrate legacy v1 records keyed by source_key
+        if (db.objectStoreNames.contains(IDB_STORE_LEGACY) && req.transaction) {
+          const legacyStore = req.transaction.objectStore(IDB_STORE_LEGACY);
+          const getAllReq = legacyStore.getAll();
+          getAllReq.onsuccess = () => {
+            const legacyRows = (getAllReq.result as PriceBaseDataset[]) || [];
+            for (const row of legacyRows) {
+              const datasetKey = getDatasetKey(row);
+              v2Store.put({ ...row, datasetKey });
+            }
+          };
+        }
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -32,9 +47,13 @@ function openIdb(): Promise<IDBDatabase> {
 
 export async function saveImportedBaseToIdb(dataset: PriceBaseDataset): Promise<void> {
   const db = await openIdb();
+  const normalized: PriceBaseDataset = {
+    ...dataset,
+    datasetKey: getDatasetKey(dataset),
+  };
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readwrite");
-    tx.objectStore(IDB_STORE).put(dataset);
+    tx.objectStore(IDB_STORE).put(normalized);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -54,11 +73,23 @@ export async function loadImportedBasesFromIdb(): Promise<PriceBaseDataset[]> {
   }
 }
 
-export async function deleteImportedBaseFromIdb(sourceKey: string): Promise<void> {
+export async function deleteImportedBaseFromIdb(keyOrSourceKey: string): Promise<void> {
   const db = await openIdb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readwrite");
-    tx.objectStore(IDB_STORE).delete(sourceKey);
+    const store = tx.objectStore(IDB_STORE);
+    store.delete(keyOrSourceKey);
+    // Also clean any record matching legacy source_key if keyOrSourceKey was not a datasetKey
+    const cursorReq = store.openCursor();
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor) return;
+      const val = cursor.value as PriceBaseDataset;
+      if (val.datasetKey === keyOrSourceKey || val.source_key === keyOrSourceKey) {
+        cursor.delete();
+      }
+      cursor.continue();
+    };
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
