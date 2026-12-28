@@ -1,6 +1,8 @@
 """Configuração SQLAlchemy 2 (PostgreSQL 16 com pool explícito em produção, SQLite em dev/testes)."""
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +11,21 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+logger = logging.getLogger("orcaobras.database")
+
 
 class Base(DeclarativeBase):
     pass
+
+
+def normalize_database_url(database_url: str) -> str:
+    """Normaliza URLs postgres:// ou postgresql:// (Neon/Vercel/Render) para o driver psycopg v3."""
+    url = (database_url or "").strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
 
 
 def build_engine(
@@ -22,13 +36,14 @@ def build_engine(
     pool_recycle: int = 1800,
     pool_timeout: int = 30,
 ) -> Engine:
-    if database_url.startswith("sqlite"):
+    normalized = normalize_database_url(database_url)
+    if normalized.startswith("sqlite"):
         kwargs: dict[str, Any] = {"connect_args": {"check_same_thread": False}}
-        if ":memory:" in database_url:
+        if ":memory:" in normalized:
             kwargs["poolclass"] = StaticPool
-        return create_engine(database_url, **kwargs)
+        return create_engine(normalized, **kwargs)
     return create_engine(
-        database_url,
+        normalized,
         pool_pre_ping=True,
         pool_size=pool_size,
         max_overflow=max_overflow,
@@ -40,6 +55,33 @@ def build_engine(
 
 def build_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def run_alembic_upgrade_head(database_url: str) -> None:
+    """Executa migrações Alembic até head de forma idempotente (ideal para cold start serverless)."""
+    from alembic import command
+    from alembic.config import Config
+
+    normalized = normalize_database_url(database_url)
+    backend_dir = Path(__file__).resolve().parent.parent
+    alembic_ini = backend_dir / "alembic.ini"
+    if not alembic_ini.exists():
+        logger.warning("alembic.ini não encontrado em %s; pulando auto-migrate.", alembic_ini)
+        return
+
+    cfg = Config(str(alembic_ini))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", normalized)
+
+    prev_db_url = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = normalized
+    try:
+        command.upgrade(cfg, "head")
+    finally:
+        if prev_db_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev_db_url
 
 
 def check_db_health(engine: Engine) -> tuple[bool, str]:

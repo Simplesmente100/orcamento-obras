@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-28T04:07:44.216739+00:00",
+  "bases": [
+    {
+      "source_key": "sinapi",
+      "display_name": "SINAPI (CAIXA/IBGE)",
+      "database": "sinapi.sqlite",
+      "file": "sinapi.sqlite",
+      "reference_code": "2026-10",
+      "region": "CE",
+      "regimes": [
+        "SEM_DESONERACAO",
+        "DESONERADA"
+      ],
+      "latest_reference_key": "sinapi:2026-10:CE:SEM_DESONERACAO",
+      "items_count": 10,
+      "compositions_count": 6,
+      "updated_at": "2026-12-28T04:07:44.216739+00:00"
+    },
+    {
+      "source_key": "seinfra_ce",
+      "display_name": "SEINFRA-CE (Tabela 028.1)",
+      "database": "seinfra_ce.sqlite",
+      "file": "seinfra_ce.sqlite",
+      "reference_code": "028.1",
+      "region": "CE",
+      "regimes": [
+        "SEM_DESONERACAO",
+        "DESONERADA"
+      ],
+      "latest_reference_key": "seinfra_ce:028.1:CE:SEM_DESONERACAO",
+      "items_count": 6,
+      "compositions_count": 4,
+      "updated_at": "2026-12-28T04:07:44.216739+00:00"
+    }
+  ]
+}
