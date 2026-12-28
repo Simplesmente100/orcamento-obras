@@ -635,7 +635,7 @@ def test_b2_alembic_0004_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
         rev_up1 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
     finally:
         conn.close()
-    assert rev_up1 == "0004_sprint_b2_budgets_revisions"
+    assert rev_up1 == "0005_sprint_b3_jobs_portal_webhooks"
     assert {"budget_stages", "budget_items", "budget_revisions"}.issubset(tables_up1)
 
     down = subprocess.run(
@@ -666,4 +666,4 @@ def test_b2_alembic_0004_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
         rev_up2 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
     finally:
         conn.close()
-    assert rev_up2 == "0004_sprint_b2_budgets_revisions"
+    assert rev_up2 == "0005_sprint_b3_jobs_portal_webhooks"

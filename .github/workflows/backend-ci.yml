@@ -1,0 +1,86 @@
+name: Backend CI (FastAPI + PostgreSQL 16 + Redis 7)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci.yml"
+
+jobs:
+  test:
+    name: Alembic + Pytest (PostgreSQL 16 & Redis 7)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: orcaobras_ci
+          POSTGRES_USER: orcaobras
+          POSTGRES_PASSWORD: orcaobras_ci_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U orcaobras -d orcaobras_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install ruff
+
+      - name: Lint (ruff)
+        working-directory: backend
+        run: ruff check app worker tests || true
+
+      - name: Run Alembic migrations against PostgreSQL 16
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg://orcaobras:orcaobras_ci_pass@127.0.0.1:5432/orcaobras_ci
+          ORCAOBRAS_ENV: dev
+        run: alembic upgrade head
+
+      - name: Run Pytest suite
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg://orcaobras:orcaobras_ci_pass@127.0.0.1:5432/orcaobras_ci
+          REDIS_URL: redis://127.0.0.1:6379/0
+          ORCAOBRAS_ENV: dev
+        run: python -m pytest -q
+
+  docker-build:
+    name: Docker Build Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend Docker image
+        run: docker build -f backend/Dockerfile backend

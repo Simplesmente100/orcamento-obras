@@ -14,7 +14,7 @@ from .config import Settings, load_settings, validate_production_settings
 from .database import Base, build_engine, build_session_factory, check_alembic_status, check_db_health
 from .email_service import EmailService
 from .observability import MetricsRegistry, RequestContextMiddleware, init_sentry
-from .routers import audit, auth, bases, billing, budgets, media, organizations
+from .routers import audit, auth, bases, billing, budgets, jobs, media, organizations, portal, webhooks
 from .security import AuthRateLimiter, RateLimiter
 from .storage import MediaStorage
 
@@ -158,7 +158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok" if db_ok else "degraded",
             "service": "orcaobras-pro-api",
-            "version": "4.3.0",
+            "version": "4.4.0",
             "database": {"connected": db_ok, "dialect": dialect},
             "media_storage": app.state.media_storage.mode,
             "email_provider": app.state.email_service.provider,
@@ -176,6 +176,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(audit.router)
     app.include_router(bases.router)
     app.include_router(media.router)
+    app.include_router(jobs.router)
+    app.include_router(portal.router)
+    app.include_router(webhooks.router)
 
     return app
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Generator
 
 from fastapi import Depends, HTTPException, Request, status
@@ -121,3 +122,59 @@ def get_current_context(
         membership=membership,
         ip_address=get_client_ip(request),
     )
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def require_active_subscription(
+    organization: Organization,
+    settings: Settings | None = None,
+) -> None:
+    """Enforça ciclo de vida de assinatura em operações de escrita (Sprint B3 #22).
+
+    - FREE / ACTIVE / TRIALING: permitido.
+    - PAST_DUE: permite durante SUBSCRIPTION_GRACE_DAYS (padrão 7 dias) após current_period_end;
+      após a carência retorna 402 Payment Required.
+    - CANCELED / EXPIRED / SUSPENDED: permite somente se current_period_end ainda está no futuro;
+      caso contrário retorna 402 Payment Required (mantendo leitura GET liberada).
+    """
+    plan_key = (organization.plan_key or "FREE").strip().upper()
+    sub_status = (organization.subscription_status or "ACTIVE").strip().upper()
+
+    if plan_key == "FREE" or sub_status in ("ACTIVE", "TRIALING"):
+        return
+
+    now = datetime.now(timezone.utc)
+    period_end = _as_utc(organization.current_period_end)
+    grace_days = settings.subscription_grace_days if settings is not None else 7
+
+    if sub_status == "PAST_DUE":
+        if period_end is None:
+            return
+        grace_limit = period_end + timedelta(days=max(0, grace_days))
+        if now <= grace_limit:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=(
+                "Assinatura em atraso além do período de carência. "
+                "Regularize o pagamento para voltar a criar ou editar dados (leitura preservada)."
+            ),
+        )
+
+    if sub_status in ("CANCELED", "CANCELLED", "EXPIRED", "SUSPENDED"):
+        if period_end is not None and now <= period_end:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=(
+                "Assinatura cancelada ou expirada. "
+                "Sua organização está em modo somente leitura; reative o plano para voltar a editar."
+            ),
+        )

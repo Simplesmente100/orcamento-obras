@@ -79,7 +79,32 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    profiles: ["worker"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ORCAOBRAS_ENV: ${ORCAOBRAS_ENV:-dev}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orcaobras}:${POSTGRES_PASSWORD:-orcaobras_dev_pass}@postgres:5432/${POSTGRES_DB:-orcaobras}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      MEDIA_LOCAL_DIR: /data/media
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_REGION: ${S3_REGION:-auto}
+    volumes:
+      - media_data:/data/media
+    entrypoint: []
+    command: ["python", "-m", "worker.queue"]
+
+  bases-sync:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    profiles: ["bases-sync"]
     restart: unless-stopped
     depends_on:
       postgres:

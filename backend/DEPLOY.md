@@ -58,3 +58,45 @@ O container `api` executa `alembic upgrade head` e semeia `/data/bases` automati
 ```bash
 docker compose --profile worker up -d
 ```
+
+
+---
+
+## Operações de Produção — Sprint B3 (Worker, Backups, Restore e Carga)
+
+### 1. Worker Assíncrono de Jobs (Redis)
+Para processar exportações Excel/CSV/JSON (`POST /api/v1/jobs/export`) e importações server-side (`POST /api/v1/jobs/import`) fora do ciclo HTTP:
+```bash
+python -m worker.queue
+```
+- No `docker-compose.yml`, o serviço `worker` sobe automaticamente junto com `api`, `postgres` e `redis`.
+- No `render.yaml`, o serviço `orcaobras-worker` roda continuamente consumindo `BRPOP orcaobras:jobs`, e o cron `orcaobras-monthly-sync-maintenance` executa mensalmente o sync das bases e o expurgo de `audit_logs` (`python -m worker.maintenance --purge-audit-logs`).
+
+### 2. Backups Automatizados e PITR (Point-in-Time Recovery)
+- **PITR**: habilite Point-in-Time Recovery no provedor gerenciado de PostgreSQL (Render Pro / Supabase / RDS / Neon) com janela mínima de 7 dias.
+- **Backup diário lógico (`pg_dump`)**: agende via cron (ex.: `0 2 * * *`) o script `backend/scripts/backup_postgres.sh`:
+```bash
+DATABASE_URL="postgresql://orcaobras:SENHA@host:5432/orcaobras" \
+S3_BACKUP_BUCKET="orcaobras-backups" \
+BACKUP_RETENTION_DAYS=14 \
+./backend/scripts/backup_postgres.sh
+```
+O script gera arquivo `.dump` em formato custom, grava checksum `.sha256`, envia para S3/R2 (quando `S3_BACKUP_BUCKET` está definido) e remove backups locais mais antigos que `BACKUP_RETENTION_DAYS`.
+
+### 3. Simulado Mensal de Restauração (Restore Drill)
+Uma vez por mês, valide o último backup restaurando em um banco temporário descartável:
+```bash
+PGHOST=127.0.0.1 PGPORT=5432 PGUSER=orcaobras PGPASSWORD=SENHA \
+./backend/scripts/test_restore.sh /var/backups/orcaobras/orcaobras_YYYYMMDDTHHMMSSZ.dump
+```
+O script valida o SHA-256, cria um banco temporário, executa `pg_restore`, confere `alembic current` e a contagem de `organizations`, `users` e `cloud_budgets`, e apaga o banco temporário ao final.
+
+### 4. Testes de Carga (k6 e Locust)
+- **k6** (meta p95 < 250ms, taxa de erro < 1%):
+```bash
+BASE_URL=http://127.0.0.1:8000 k6 run backend/loadtests/k6_smoke.js
+```
+- **Locust**:
+```bash
+locust -f backend/loadtests/locustfile.py --host=http://127.0.0.1:8000
+```

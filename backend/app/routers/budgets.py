@@ -12,7 +12,9 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..audit import record_audit
-from ..deps import AuthContext, get_current_context, get_db
+from ..config import Settings
+from ..deps import AuthContext, get_current_context, get_db, get_settings, require_active_subscription
+from ..webhooks_service import dispatch_outbound_webhook
 from ..models import BudgetItem, BudgetRevision, BudgetStage, CloudBudget, utcnow
 from ..plans import enforce_budget_quota
 from ..security import require_role_permission
@@ -451,8 +453,10 @@ def create_budget(
     body: BudgetCreateInput,
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
     require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
 
     active_count = db.execute(
         select(func.count(CloudBudget.id)).where(
@@ -499,6 +503,13 @@ def create_budget(
     )
     db.commit()
     db.refresh(row)
+    dispatch_outbound_webhook(
+        db,
+        ctx.organization.id,
+        "budget.saved",
+        {"budget_id": row.id, "name": row.name, "version": row.version, "action": "created"},
+        settings=settings,
+    )
     return _serialize_budget(row)
 
 
@@ -527,8 +538,10 @@ def update_budget(
     body: BudgetUpdateInput,
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
     require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
     row = db.execute(
         select(CloudBudget).where(
             CloudBudget.id == budget_id,
@@ -571,6 +584,13 @@ def update_budget(
     )
     db.commit()
     db.refresh(row)
+    dispatch_outbound_webhook(
+        db,
+        ctx.organization.id,
+        "budget.saved",
+        {"budget_id": row.id, "name": row.name, "version": row.version, "action": "updated"},
+        settings=settings,
+    )
     return _serialize_budget(row)
 
 
@@ -645,9 +665,11 @@ def create_budget_revision(
     body: BudgetRevisionCreateInput,
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
     """Cria snapshot imutável de revisão (R00, R01, ...) no servidor."""
     require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
     budget = db.execute(
         select(CloudBudget).where(
             CloudBudget.id == budget_id,
@@ -712,6 +734,18 @@ def create_budget_revision(
     )
     db.commit()
     db.refresh(rev)
+    dispatch_outbound_webhook(
+        db,
+        ctx.organization.id,
+        "budget.revision.created",
+        {
+            "budget_id": budget.id,
+            "revision_id": rev.id,
+            "revision_code": rev.revision_code,
+            "version": rev.version,
+        },
+        settings=settings,
+    )
     return _serialize_revision(rev, include_payload=True)
 
 
@@ -720,10 +754,13 @@ def sync_budgets(
     body: SyncRequest,
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
     """Sincronização bidirecional Local <-> Nuvem com detecção de conflitos otimista."""
     require_role_permission(ctx.membership.role, "budget:read")
     can_write = ctx.membership.role in ("OWNER", "ADMIN", "ORCAMENTISTA", "ENGENHEIRO")
+    if body.budgets and can_write:
+        require_active_subscription(ctx.organization, settings)
 
     existing_rows = db.execute(
         select(CloudBudget).where(
