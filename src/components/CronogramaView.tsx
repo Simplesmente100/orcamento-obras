@@ -1,232 +1,599 @@
-import React, { useMemo } from "react";
-import { AlertTriangle, CheckCircle2, Sparkles } from "lucide-react";
+import React, { useMemo, useState } from "react";
 import {
-  Bar,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+  AlertTriangle,
+  BookmarkCheck,
+  Calendar,
+  CalendarClock,
+  CheckCircle2,
+  Diamond,
+  Download,
+  FileCode2,
+  FileSpreadsheet,
+  Flame,
+  GanttChartSquare,
+  GitBranch,
+  Plus,
+  Printer,
+  RefreshCw,
+  Sparkles,
+  Table2,
+  TrendingUp,
+} from "lucide-react";
+import type { MsProjectSchedule, MsProjectTask, MsProjectWorkweek } from "../types";
 import { useApp } from "../context/AppContext";
-import { calculateSchedule, generateAutoSchedule } from "../lib/schedule";
+import {
+  computeMsProjectSchedule,
+  createBaselineSnapshot,
+  exportToMsProjectXml,
+  formatBrDate,
+  generateScheduleFromBudget,
+  syncScheduleCostsFromBudget,
+  todayIsoDate,
+} from "../lib/msproject";
+import { exportMsProjectToExcel } from "../lib/exportMsProjectExcel";
 import { formatBRL, formatNumber } from "../lib/decimal";
+import { MsProjectGanttTab, type GanttZoom } from "./cronograma/MsProjectGanttTab";
+import { FisicoFinanceiroTab } from "./cronograma/FisicoFinanceiroTab";
+import { CurvaSFluxoTab } from "./cronograma/CurvaSFluxoTab";
+import { TaskPropertiesModal } from "./cronograma/TaskPropertiesModal";
+
+type InnerTab = "gantt" | "fisico-financeiro" | "curva-s";
 
 export const CronogramaView: React.FC = () => {
   const { activeBudget, updateBudget } = useApp();
-  const sched = useMemo(() => calculateSchedule(activeBudget), [activeBudget]);
 
-  const handleMonthsChange = (months: number) => {
-    const safe = Math.max(1, Math.min(36, months));
-    const stageIds = sched.stageRows.map((r) => r.stageId);
-    updateBudget({
-      ...activeBudget,
-      scheduleMonths: safe,
-      schedule: generateAutoSchedule(stageIds, safe, "CURVA_S"),
-    });
+  const [innerTab, setInnerTab] = useState<InnerTab>("gantt");
+  const [zoom, setZoom] = useState<GanttZoom>("fit");
+  const [showCriticalPath, setShowCriticalPath] = useState(true);
+  const [showBaseline, setShowBaseline] = useState(true);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 4000);
   };
 
-  const handleAutoFill = (mode: "LINEAR" | "CURVA_S") => {
-    const stageIds = sched.stageRows.map((r) => r.stageId);
-    updateBudget({
-      ...activeBudget,
-      schedule: generateAutoSchedule(stageIds, sched.months, mode),
+  // Use saved msProjectSchedule or auto-preview from activeBudget seamlessly
+  const schedule: MsProjectSchedule = useMemo(() => {
+    if (activeBudget.msProjectSchedule && activeBudget.msProjectSchedule.tasks.length > 0) {
+      return activeBudget.msProjectSchedule;
+    }
+    return generateScheduleFromBudget(activeBudget, {
+      projectStartDate: activeBudget.gantt?.projectStartDate || todayIsoDate(),
+      workweek: "MON_FRI",
+      useBrazilianHolidays: true,
     });
-  };
+  }, [activeBudget]);
 
-  const handleCellChange = (stageId: string, monthIdx: number, val: string) => {
-    const currentArr = [...(activeBudget.schedule[stageId] ?? Array(sched.months).fill("0"))];
-    while (currentArr.length < sched.months) currentArr.push("0");
-    currentArr[monthIdx] = val;
+  const hasSavedSchedule = Boolean(
+    activeBudget.msProjectSchedule && activeBudget.msProjectSchedule.tasks.length > 0
+  );
+
+  const computed = useMemo(() => computeMsProjectSchedule(schedule), [schedule]);
+
+  const commitSchedule = (next: MsProjectSchedule) => {
     updateBudget({
       ...activeBudget,
-      schedule: {
-        ...activeBudget.schedule,
-        [stageId]: currentArr,
+      msProjectSchedule: {
+        ...next,
+        updatedAt: new Date().toISOString(),
       },
     });
   };
 
-  const chartData = sched.monthlyTotals.map((m) => ({
-    label: m.label,
-    mensal: m.value.toNumber(),
-    acumuladoPct: m.cumulativePercent.toNumber(),
-  }));
+  // Actions
+  const handleGenerateFromBudget = () => {
+    const generated = generateScheduleFromBudget(activeBudget, {
+      projectStartDate: schedule.projectStartDate || todayIsoDate(),
+      workweek: schedule.workweek || "MON_FRI",
+      useBrazilianHolidays: schedule.useBrazilianHolidays ?? true,
+    });
+    commitSchedule(generated);
+    showToast(`Cronograma gerado com ${generated.tasks.length} itens a partir do orçamento!`);
+  };
 
-  const invalidCount = sched.stageRows.filter((r) => !r.isValid100).length;
+  const handleSyncFromBudget = () => {
+    if (!hasSavedSchedule) {
+      handleGenerateFromBudget();
+      return;
+    }
+    const { schedule: synced, updatedCount, addedCount } = syncScheduleCostsFromBudget(
+      schedule,
+      activeBudget
+    );
+    commitSchedule(synced);
+    showToast(
+      `Custos sincronizados com o orçamento (${updatedCount} atualizados, ${addedCount} novos itens) mantendo suas datas e vínculos.`
+    );
+  };
+
+  const handleAddTask = (isMilestone: boolean) => {
+    const maxUid = schedule.tasks.reduce((m, t) => Math.max(m, t.uid || 0), 0);
+    const lastTask = schedule.tasks[schedule.tasks.length - 1];
+    const newTask: MsProjectTask = {
+      id: `msp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      uid: maxUid + 1,
+      wbs: String(schedule.tasks.length + 1),
+      name: isMilestone ? "Novo Marco Contratual" : "Nova Tarefa",
+      parentId: null,
+      isSummary: false,
+      isMilestone,
+      durationDays: isMilestone ? 0 : 5,
+      predecessors: lastTask ? [{ taskId: lastTask.id, type: "FS", lagDays: 0 }] : [],
+      percentComplete: 0,
+      cost: 0,
+      distributionCurve: "linear",
+      resource: "",
+      notes: "",
+    };
+    commitSchedule({
+      ...schedule,
+      tasks: [...schedule.tasks, newTask],
+    });
+    setEditingTaskId(newTask.id);
+  };
+
+  const handleUpdateTask = (taskId: string, updater: (t: MsProjectTask) => MsProjectTask) => {
+    const nextTasks = schedule.tasks.map((t) => (t.id === taskId ? updater(t) : t));
+    commitSchedule({ ...schedule, tasks: nextTasks });
+  };
+
+  const handleMoveTask = (taskId: string, direction: "up" | "down") => {
+    const idx = schedule.tasks.findIndex((t) => t.id === taskId);
+    if (idx < 0) return;
+    const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= schedule.tasks.length) return;
+    const nextTasks = [...schedule.tasks];
+    const [item] = nextTasks.splice(idx, 1);
+    nextTasks.splice(swapIdx, 0, item);
+    commitSchedule({ ...schedule, tasks: nextTasks });
+  };
+
+  const handleDeleteTask = (taskId: string) => {
+    // Also remove children if deleting a summary task, and clean up predecessor links
+    const toRemove = new Set<string>([taskId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const t of schedule.tasks) {
+        if (t.parentId && toRemove.has(t.parentId) && !toRemove.has(t.id)) {
+          toRemove.add(t.id);
+          added = true;
+        }
+      }
+    }
+    const nextTasks = schedule.tasks
+      .filter((t) => !toRemove.has(t.id))
+      .map((t) => ({
+        ...t,
+        predecessors: (t.predecessors ?? []).filter((p) => !toRemove.has(p.taskId)),
+      }));
+    commitSchedule({ ...schedule, tasks: nextTasks });
+    if (editingTaskId && toRemove.has(editingTaskId)) setEditingTaskId(null);
+  };
+
+  const handleSaveBaseline = () => {
+    const baseline = createBaselineSnapshot(
+      computed,
+      `Linha de Base (${new Date().toLocaleDateString("pt-BR")})`
+    );
+    commitSchedule({ ...schedule, baseline });
+    setShowBaseline(true);
+    showToast("Linha de Base salva! Agora você pode comparar Planejado × Baseline × Realizado.");
+  };
+
+  const handleExportXml = () => {
+    const xml = exportToMsProjectXml(schedule, computed, activeBudget.name || "Cronograma_Obra");
+    const blob = new Blob([xml], { type: "application/xml;charset=utf-8" });
+    const safeName = (activeBudget.name || "cronograma")
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .slice(0, 48);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeName}_MSProject.xml`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast("Arquivo XML MS Project (.xml) exportado! Compatível com Microsoft Project e ProjectLibre.");
+  };
+
+  const handleExportExcel = async () => {
+    setExportingExcel(true);
+    try {
+      await exportMsProjectToExcel(activeBudget, schedule, computed);
+      showToast("Planilha Excel Físico-Financeira (.xlsx) exportada com fórmulas nativas!");
+    } catch (err) {
+      showToast(`Erro ao exportar Excel: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const editingComputedTask = editingTaskId
+    ? computed.taskById.get(editingTaskId) ?? null
+    : null;
+
+  const { kpis } = computed;
+  const hasBaseline = Boolean(schedule.baseline);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Cronograma Físico-Financeiro & Curva S
+            Cronograma Físico-Financeiro (MS Project)
           </h1>
           <p className="text-sm text-slate-500">
-            Distribua o avanço físico mensal por etapa (validação de 100%) e acompanhe o desembolso acumulado.
+            Gantt interativo com EAP, predecessoras (TI/II/TT/IT), Caminho Crítico (CPM), Linha de Base e Curva S.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs">
-            <span className="font-semibold text-slate-600">Prazo (meses):</span>
-            <input
-              type="number"
-              min={1}
-              max={36}
-              value={sched.months}
-              onChange={(e) => handleMonthsChange(Number(e.target.value) || 6)}
-              className="w-14 rounded border border-slate-200 px-1.5 py-0.5 text-center font-bold"
-            />
-          </div>
+
+        {/* Export buttons */}
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
           <button
-            onClick={() => handleAutoFill("LINEAR")}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            onClick={handleExportExcel}
+            disabled={exportingExcel}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            Preencher Linear
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            {exportingExcel ? "Exportando..." : "Excel (.xlsx)"}
           </button>
           <button
-            onClick={() => handleAutoFill("CURVA_S")}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-700"
+            onClick={handleExportXml}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            Preencher Curva S
+            <FileCode2 className="h-3.5 w-3.5" />
+            MS Project (.xml)
+          </button>
+          <button
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Imprimir / PDF
           </button>
         </div>
       </div>
 
-      {invalidCount > 0 ? (
-        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-          <span>
-            <strong>{invalidCount}</strong> etapa(s) não somam exatamente 100,00%. Ajuste os percentuais na grade abaixo.
-          </span>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-          <span>Todas as etapas somam 100,00% no cronograma físico-financeiro.</span>
+      {/* Toast Feedback */}
+      {toast && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 shadow-xs">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          <span>{toast}</span>
         </div>
       )}
 
-      {/* Curva S Chart */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-bold text-slate-800 mb-4">
-          Desembolso Mensal (R$) × Curva S Acumulada (%)
-        </h2>
-        <div className="h-72 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={chartData} margin={{ top: 10, right: 20, bottom: 10, left: 10 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-              <YAxis
-                yAxisId="left"
-                tick={{ fontSize: 11 }}
-                tickFormatter={(v) => `R$ ${(v / 1000).toFixed(0)}k`}
-              />
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                domain={[0, 100]}
-                tick={{ fontSize: 11 }}
-                tickFormatter={(v) => `${v}%`}
-              />
-              <Tooltip
-                formatter={(value: number, name: string) =>
-                  name === "acumuladoPct"
-                    ? [`${value.toFixed(2)}%`, "Acumulado Curva S"]
-                    : [formatBRL(value), "Desembolso Mensal"]
-                }
-              />
-              <Bar yAxisId="left" dataKey="mensal" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="acumuladoPct"
-                stroke="#10b981"
-                strokeWidth={3}
-                dot={{ r: 4 }}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
+      {/* Cycle Warnings */}
+      {computed.warnings.length > 0 && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div className="space-y-1">
+            {computed.warnings.map((w, i) => (
+              <p key={i} className="font-medium">
+                {w}
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* KPI Bar */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+            <CalendarClock className="h-3.5 w-3.5 text-brand-600" />
+            Prazo Total
+          </div>
+          <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+            {kpis.totalWorkingDays} dias úteis
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {kpis.totalMonths} {kpis.totalMonths === 1 ? "mês" : "meses"} ({kpis.totalCalendarDays}d corr.)
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+            <Calendar className="h-3.5 w-3.5 text-indigo-600" />
+            Término Previsto
+          </div>
+          <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+            {formatBrDate(kpis.projectFinishDate)}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Início: {formatBrDate(kpis.projectStartDate)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+            <Download className="h-3.5 w-3.5 text-emerald-600" />
+            Custo Total (c/ BDI)
+          </div>
+          <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+            {formatBRL(kpis.totalCost)}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {kpis.leafTaskCount} tarefas • {kpis.milestoneCount} marcos
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+            <TrendingUp className="h-3.5 w-3.5 text-blue-600" />
+            Avanço Físico Global
+          </div>
+          <div className="mt-1 text-lg font-bold text-blue-700 tabular-nums">
+            {formatNumber(kpis.globalPercentComplete, 1)}%
+          </div>
+          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div
+              style={{ width: `${Math.min(100, kpis.globalPercentComplete)}%` }}
+              className="h-full rounded-full bg-blue-600"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+            <GitBranch className="h-3.5 w-3.5 text-red-600" />
+            Caminho Crítico
+          </div>
+          <div className="mt-1 text-lg font-bold text-red-700 tabular-nums">
+            {kpis.criticalTaskCount} tarefas
+          </div>
+          <div className="text-[11px] text-slate-500">Folga zero (prioridade máxima)</div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+            <Flame className="h-3.5 w-3.5 text-amber-500" />
+            Pico Mensal
+          </div>
+          <div className="mt-1 text-base font-bold text-slate-900 tabular-nums truncate">
+            {kpis.peakMonth ? formatBRL(kpis.peakMonth.value) : "—"}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {kpis.peakMonth ? `Em ${kpis.peakMonth.label}` : "Sem desembolso"}
+          </div>
         </div>
       </div>
 
-      {/* Interactive Grid */}
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-        <table className="w-full text-left text-xs">
-          <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 uppercase text-slate-600">
-              <th className="px-3 py-3 min-w-[200px]">Etapa</th>
-              <th className="px-3 py-3 text-right min-w-[110px]">Total (R$)</th>
-              {sched.monthlyTotals.map((m) => (
-                <th key={m.month} className="px-2 py-3 text-center min-w-[84px]">
-                  {m.label} (%)
-                </th>
-              ))}
-              <th className="px-3 py-3 text-right min-w-[84px]">Soma %</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {sched.stageRows.map((row) => (
-              <tr key={row.stageId} className="hover:bg-slate-50">
-                <td className="px-3 py-2 font-medium text-slate-800">
-                  <span className="mr-1.5 font-mono text-slate-400">{row.codePath}</span>
-                  {row.name}
-                </td>
-                <td className="px-3 py-2 text-right font-semibold tabular-nums">
-                  {formatBRL(row.totalValue)}
-                </td>
-                {row.monthlyPercents.map((pct, mIdx) => (
-                  <td key={mIdx} className="px-1.5 py-2 text-center">
-                    <input
-                      value={activeBudget.schedule[row.stageId]?.[mIdx] ?? pct.toFixed(2)}
-                      onChange={(e) => handleCellChange(row.stageId, mIdx, e.target.value)}
-                      className="w-16 rounded border border-slate-300 px-1 py-1 text-right text-xs tabular-nums focus:border-brand-500 focus:outline-none"
-                    />
-                    <div className="mt-0.5 text-[10px] text-slate-400 tabular-nums">
-                      {formatBRL(row.monthlyValues[mIdx])}
-                    </div>
-                  </td>
-                ))}
-                <td
-                  className={`px-3 py-2 text-right font-bold tabular-nums ${
-                    row.isValid100 ? "text-emerald-700" : "text-rose-600"
+      {/* Main Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-xs print:hidden">
+        {/* Left group: Budget sync & Add buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={hasSavedSchedule ? handleSyncFromBudget : handleGenerateFromBudget}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-700 shadow-xs"
+            title={
+              hasSavedSchedule
+                ? "Atualiza os custos a partir do orçamento sem perder datas e predecessoras"
+                : "Importa etapas e serviços do orçamento para montar o cronograma"
+            }
+          >
+            {hasSavedSchedule ? (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Sincronizar Orçamento
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-3.5 w-3.5" />
+                Gerar do Orçamento
+              </>
+            )}
+          </button>
+
+          {hasSavedSchedule && (
+            <button
+              onClick={handleGenerateFromBudget}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              title="Recria o cronograma do zero a partir das etapas atuais do orçamento"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-brand-600" />
+              Regerar
+            </button>
+          )}
+
+          <div className="h-5 w-px bg-slate-200" />
+
+          <button
+            onClick={() => handleAddTask(false)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Tarefa
+          </button>
+          <button
+            onClick={() => handleAddTask(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+          >
+            <Diamond className="h-3.5 w-3.5" />
+            Marco
+          </button>
+        </div>
+
+        {/* Center group: Calendar settings */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+            <span className="font-semibold text-slate-600">Início:</span>
+            <input
+              type="date"
+              value={schedule.projectStartDate}
+              onChange={(e) =>
+                e.target.value &&
+                commitSchedule({ ...schedule, projectStartDate: e.target.value })
+              }
+              className="bg-transparent font-semibold text-slate-900 focus:outline-none"
+            />
+          </label>
+
+          <select
+            value={schedule.workweek}
+            onChange={(e) =>
+              commitSchedule({
+                ...schedule,
+                workweek: e.target.value as MsProjectWorkweek,
+              })
+            }
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700"
+            title="Jornada semanal de trabalho da obra"
+          >
+            <option value="MON_FRI">Seg–Sex (5d)</option>
+            <option value="MON_SAT">Seg–Sáb (6d)</option>
+          </select>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={schedule.useBrazilianHolidays}
+              onChange={(e) =>
+                commitSchedule({ ...schedule, useBrazilianHolidays: e.target.checked })
+              }
+              className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600"
+            />
+            Feriados BR
+          </label>
+        </div>
+
+        {/* Right group: Visual toggles & Zoom */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowCriticalPath((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              showCriticalPath
+                ? "border-red-300 bg-red-50 text-red-700"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            Caminho Crítico
+          </button>
+
+          <button
+            onClick={handleSaveBaseline}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            title="Salva um retrato das datas e desembolsos atuais como Linha de Base"
+          >
+            <BookmarkCheck className="h-3.5 w-3.5 text-amber-600" />
+            {hasBaseline ? "Atualizar Baseline" : "Salvar Baseline"}
+          </button>
+
+          {hasBaseline && (
+            <button
+              onClick={() => setShowBaseline((v) => !v)}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                showBaseline
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : "border-slate-200 bg-white text-slate-600"
+              }`}
+            >
+              {showBaseline ? "Baseline: ON" : "Baseline: OFF"}
+            </button>
+          )}
+
+          {innerTab === "gantt" && (
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+              {(
+                [
+                  { id: "day", label: "Dia" },
+                  { id: "week", label: "Semana" },
+                  { id: "month", label: "Mês" },
+                  { id: "fit", label: "Ajustar" },
+                ] as const
+              ).map((z) => (
+                <button
+                  key={z.id}
+                  onClick={() => setZoom(z.id)}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    zoom === z.id
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  {formatNumber(row.sumPercent, 2)}%
-                </td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot className="bg-slate-50 font-bold border-t-2 border-slate-200">
-            <tr>
-              <td className="px-3 py-2.5">Total Mensal (R$ / %)</td>
-              <td className="px-3 py-2.5 text-right tabular-nums">{formatBRL(sched.totalBudget)}</td>
-              {sched.monthlyTotals.map((m) => (
-                <td key={m.month} className="px-1.5 py-2.5 text-center tabular-nums">
-                  <div className="text-slate-900">{formatBRL(m.value)}</div>
-                  <div className="text-[10px] text-brand-700">{formatNumber(m.percent, 1)}%</div>
-                </td>
+                  {z.label}
+                </button>
               ))}
-              <td className="px-3 py-2.5 text-right text-emerald-700">100%</td>
-            </tr>
-            <tr className="bg-slate-100">
-              <td className="px-3 py-2.5">Acumulado (R$ / %)</td>
-              <td className="px-3 py-2.5 text-right tabular-nums">{formatBRL(sched.totalBudget)}</td>
-              {sched.monthlyTotals.map((m) => (
-                <td key={m.month} className="px-1.5 py-2.5 text-center tabular-nums">
-                  <div className="text-slate-900">{formatBRL(m.cumulativeValue)}</div>
-                  <div className="text-[10px] text-emerald-700">{formatNumber(m.cumulativePercent, 1)}%</div>
-                </td>
-              ))}
-              <td className="px-3 py-2.5 text-right text-emerald-700">100%</td>
-            </tr>
-          </tfoot>
-        </table>
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Inner Tabs Navigation */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 print:hidden">
+        {(
+          [
+            { id: "gantt", label: "Gantt (MS Project)", icon: GanttChartSquare },
+            { id: "fisico-financeiro", label: "Planilha Físico-Financeira (R$ / %)", icon: Table2 },
+            { id: "curva-s", label: "Curva S & Fluxo de Caixa", icon: TrendingUp },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = innerTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setInnerTab(tab.id)}
+              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition-colors ${
+                active
+                  ? "border-brand-600 text-brand-700"
+                  : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab Content */}
+      {innerTab === "gantt" && (
+        <MsProjectGanttTab
+          schedule={schedule}
+          computed={computed}
+          zoom={zoom}
+          showCriticalPath={showCriticalPath}
+          showBaseline={showBaseline && hasBaseline}
+          onUpdateTask={handleUpdateTask}
+          onMoveTask={handleMoveTask}
+          onDeleteTask={handleDeleteTask}
+          onEditTask={setEditingTaskId}
+        />
+      )}
+
+      {innerTab === "fisico-financeiro" && <FisicoFinanceiroTab computed={computed} />}
+
+      {innerTab === "curva-s" && (
+        <CurvaSFluxoTab computed={computed} hasBaseline={hasBaseline && showBaseline} />
+      )}
+
+      {/* Task Properties Modal */}
+      {editingComputedTask && (
+        <TaskPropertiesModal
+          computedTask={editingComputedTask}
+          computedSchedule={computed}
+          onSave={(updated) => {
+            handleUpdateTask(updated.id, () => updated);
+            setEditingTaskId(null);
+          }}
+          onDelete={(id) => {
+            handleDeleteTask(id);
+            setEditingTaskId(null);
+          }}
+          onClose={() => setEditingTaskId(null)}
+        />
+      )}
     </div>
   );
 };

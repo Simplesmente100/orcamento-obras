@@ -66,7 +66,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "bdi", label: "BDI (TCU 2622/2013)", icon: Calculator, group: "Engenharia" },
   { id: "encargos", label: "Encargos Sociais", icon: Percent, group: "Engenharia" },
   { id: "curva-abc", label: "Curva ABC", icon: BarChart3, group: "Controle" },
-  { id: "cronograma", label: "Cronograma (Curva S)", icon: CalendarClock, group: "Controle" },
+  { id: "cronograma", label: "Cronograma (MS Project)", icon: CalendarClock, group: "Controle" },
   { id: "gantt", label: "Gantt / Caminho Crítico", icon: CalendarRange, group: "Controle" },
   { id: "medicoes", label: "Medições & Aditivos", icon: ClipboardCheck, group: "Controle" },
   { id: "rdo", label: "Diário de Obra (RDO)", icon: ClipboardList, group: "Controle" },

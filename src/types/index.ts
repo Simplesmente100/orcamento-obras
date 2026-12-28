@@ -268,6 +268,7 @@ export interface Budget {
   revisions?: BudgetRevision[];
   // Fase 3 — Gestão de Obra, Planejamento, Suprimentos, Contratos e Financeiro
   gantt?: GanttPlan;
+  msProjectSchedule?: MsProjectSchedule;
   rdoEntries?: RdoEntry[];
   suppliers?: Supplier[];
   requisitions?: PurchaseRequisition[];
@@ -662,4 +663,62 @@ export interface ContractorBidProposal {
   /** stageId -> proposed total value (decimal string in BRL) */
   stagePrices: Record<string, string>;
   createdAt: string;
+}
+
+
+// ======================== MS PROJECT SCHEDULE TYPES ========================
+
+export type MsProjectWorkweek = "MON_FRI" | "MON_SAT";
+export type MsProjectLinkType = "FS" | "SS" | "FF" | "SF";
+export type MsProjectDistributionCurve = "linear" | "s-curve" | "front" | "back";
+
+export interface MsProjectPredecessor {
+  taskId: string;
+  type: MsProjectLinkType;
+  lagDays: number;
+}
+
+export interface MsProjectTask {
+  id: string;
+  uid: number;
+  wbs: string;
+  name: string;
+  parentId: string | null;
+  isSummary?: boolean;
+  isMilestone?: boolean;
+  durationDays: number;
+  manualStartDate?: string | null;
+  predecessors: MsProjectPredecessor[];
+  percentComplete: number;
+  cost: number;
+  distributionCurve: MsProjectDistributionCurve;
+  resource?: string;
+  notes?: string;
+  budgetStageId?: string | null;
+  budgetItemId?: string | null;
+  collapsed?: boolean;
+}
+
+export interface MsProjectBaselineTask {
+  taskId: string;
+  startDate: string;
+  finishDate: string;
+  durationDays: number;
+  cost: number;
+}
+
+export interface MsProjectBaseline {
+  savedAt: string;
+  label: string;
+  tasks: Record<string, MsProjectBaselineTask>;
+  monthlyTotals: Record<string, number>;
+}
+
+export interface MsProjectSchedule {
+  projectStartDate: string; // YYYY-MM-DD
+  workweek: MsProjectWorkweek;
+  useBrazilianHolidays: boolean;
+  tasks: MsProjectTask[];
+  baseline?: MsProjectBaseline | null;
+  updatedAt: string;
 }
