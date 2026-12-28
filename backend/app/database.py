@@ -18,6 +18,39 @@ class Base(DeclarativeBase):
     pass
 
 
+_POSTGRES_PREFIXES = ("postgres://", "postgresql://", "postgresql+psycopg://")
+_DATABASE_URL_KEYS = (
+    "DATABASE_URL",
+    "POSTGRES_URL",
+    "DATABASE_URL_UNPOOLED",
+    "POSTGRES_URL_NON_POOLING",
+)
+
+
+def _is_postgres_url(url: str) -> bool:
+    return url.startswith(_POSTGRES_PREFIXES)
+
+
+def resolve_database_url(default: str = "sqlite:///./orcaobras_saas.db") -> str:
+    """Escolhe a URL do banco.
+
+    Prefere uma URL PostgreSQL em DATABASE_URL ou, se ela ainda for o SQLite
+    temporário da Vercel, nos nomes que o Neon/Marketplace injeta:
+    POSTGRES_URL, DATABASE_URL_UNPOOLED e POSTGRES_URL_NON_POOLING.
+    """
+    found: list[str] = []
+    for key in _DATABASE_URL_KEYS:
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            found.append(val)
+    for val in found:
+        if _is_postgres_url(val):
+            return val
+    if found:
+        return found[0]
+    return default
+
+
 def normalize_database_url(database_url: str) -> str:
     """Normaliza URLs postgres:// ou postgresql:// (Neon/Vercel/Render) para o driver psycopg v3."""
     url = (database_url or "").strip()
@@ -42,6 +75,11 @@ def build_engine(
         if ":memory:" in normalized:
             kwargs["poolclass"] = StaticPool
         return create_engine(normalized, **kwargs)
+    connect_args: dict[str, Any] = {}
+    # Neon pooler (PgBouncer em modo transaction) não mantém prepared statements
+    # entre transações. Desliga o prepare automático do psycopg nesse host.
+    if "-pooler." in normalized or "pgbouncer=true" in normalized.lower():
+        connect_args["prepare_threshold"] = None
     return create_engine(
         normalized,
         pool_pre_ping=True,
@@ -49,6 +87,7 @@ def build_engine(
         max_overflow=max_overflow,
         pool_recycle=pool_recycle,
         pool_timeout=pool_timeout,
+        connect_args=connect_args,
         future=True,
     )
 

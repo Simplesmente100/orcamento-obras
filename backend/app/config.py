@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .database import resolve_database_url
+
 DEFAULT_JWT_SECRET = "dev-insecure-change-in-production-orcaobras-pro-secret-key"
 DEFAULT_ASAAS_WEBHOOK_TOKEN = "dev-asaas-webhook-token"
 DEFAULT_STRIPE_WEBHOOK_SECRET = "whsec_dev_orcaobras_test"
@@ -132,7 +134,7 @@ def load_settings() -> Settings:
     )
 
     return Settings(
-        database_url=os.environ.get("DATABASE_URL", "sqlite:///./orcaobras_saas.db"),
+        database_url=resolve_database_url(),
         bases_dir=Path(os.environ.get("ORCAOBRAS_BASES_DIR", "./output/bases")).resolve(),
         bases_pg_url=os.environ.get("ORCAOBRAS_BASES_PG_URL") or None,
         jwt_secret=jwt_secret,

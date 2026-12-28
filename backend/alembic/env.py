@@ -7,7 +7,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.database import Base, normalize_database_url
+from app.database import Base, normalize_database_url, resolve_database_url
 from app import models  # noqa: F401  # garante registro dos modelos na metadata
 
 config = context.config
@@ -19,8 +19,30 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    raw = os.environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or ""
+    raw = resolve_database_url(default="") or config.get_main_option("sqlalchemy.url") or ""
     return normalize_database_url(raw)
+
+
+def ensure_postgres_alembic_version_capacity(connection) -> None:
+    """Alembic cria version_num como VARCHAR(32); a revisão 0005 tem 35 caracteres.
+
+    O SQLite não aplica o limite, mas o PostgreSQL aborta o upgrade com
+    StringDataRightTruncation. Cria/amplia a coluna antes de migrar.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    connection.exec_driver_sql(
+        """
+        CREATE TABLE IF NOT EXISTS alembic_version (
+            version_num VARCHAR(255) NOT NULL,
+            CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
+        )
+        """
+    )
+    connection.exec_driver_sql(
+        "ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(255)"
+    )
+    connection.commit()
 
 
 def run_migrations_offline() -> None:
@@ -49,6 +71,7 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
+        ensure_postgres_alembic_version_capacity(connection)
         is_sqlite = connection.dialect.name == "sqlite"
         context.configure(
             connection=connection,
