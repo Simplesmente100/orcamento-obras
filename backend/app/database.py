@@ -31,18 +31,38 @@ def _is_postgres_url(url: str) -> bool:
     return url.startswith(_POSTGRES_PREFIXES)
 
 
+def _iter_database_url_candidates() -> list[str]:
+    """URLs candidatas, incluindo prefixo customizado do Marketplace (ex.: ARMAZENAMENTO_DATABASE_URL)."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(key: str) -> None:
+        if key in seen or "PRISMA" in key:
+            return
+        val = (os.environ.get(key) or "").strip()
+        if not val:
+            return
+        seen.add(key)
+        found.append(val)
+
+    for key in _DATABASE_URL_KEYS:
+        add(key)
+    for suffix in _DATABASE_URL_KEYS:
+        for key in sorted(os.environ):
+            if key.endswith("_" + suffix):
+                add(key)
+    return found
+
+
 def resolve_database_url(default: str = "sqlite:///./orcaobras_saas.db") -> str:
     """Escolhe a URL do banco.
 
     Prefere uma URL PostgreSQL em DATABASE_URL ou, se ela ainda for o SQLite
     temporário da Vercel, nos nomes que o Neon/Marketplace injeta:
-    POSTGRES_URL, DATABASE_URL_UNPOOLED e POSTGRES_URL_NON_POOLING.
+    POSTGRES_URL, DATABASE_URL_UNPOOLED e POSTGRES_URL_NON_POOLING,
+    inclusive com prefixo customizado como ARMAZENAMENTO_.
     """
-    found: list[str] = []
-    for key in _DATABASE_URL_KEYS:
-        val = (os.environ.get(key) or "").strip()
-        if val:
-            found.append(val)
+    found = _iter_database_url_candidates()
     for val in found:
         if _is_postgres_url(val):
             return val
