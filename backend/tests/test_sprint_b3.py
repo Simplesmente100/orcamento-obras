@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from app.config import Settings
 from app.main import create_app
+from tests.helpers import make_register_payload
 from app.models import AuditLog, BudgetItem, BudgetStage, CloudBudget, Organization
 from app.webhooks_service import (
     OUTBOUND_WEBHOOK_DELIVERIES,
@@ -55,12 +56,7 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
 def _register(client: TestClient, email: str, org_name: str = "Construtora B3") -> dict:
     resp = client.post(
         "/api/v1/auth/register",
-        json={
-            "email": email,
-            "password": "StrongPassword#2026",
-            "full_name": "Engenheiro B3",
-            "organization_name": org_name,
-        },
+        json=make_register_payload(email=email, org_name=org_name, password="StrongPassword#2026"),
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
@@ -132,7 +128,7 @@ def _create_sample_budget(client: TestClient, headers: dict[str, str], budget_id
 def test_b3_jobs_export_xlsx_and_json_and_download(tmp_path: Path):
     app = create_app(_make_settings(tmp_path))
     client = TestClient(app)
-    sess = _register(client, "jobs_export@b3.com")
+    sess = _register(client, "jobs_export@construtora-b3.com.br")
     headers = _auth(sess["access_token"])
     _create_sample_budget(client, headers, "obra-exp-01")
 
@@ -185,7 +181,7 @@ def test_b3_jobs_export_xlsx_and_json_and_download(tmp_path: Path):
 def test_b3_jobs_import_csv_creates_budget_and_normalized_tables(tmp_path: Path):
     app = create_app(_make_settings(tmp_path))
     client = TestClient(app)
-    sess = _register(client, "jobs_import@b3.com")
+    sess = _register(client, "jobs_import@construtora-b3.com.br")
     headers = _auth(sess["access_token"])
 
     csv_content = (
@@ -225,7 +221,7 @@ def test_b3_jobs_import_csv_creates_budget_and_normalized_tables(tmp_path: Path)
 def test_b3_portal_links_lifecycle_privacy_password_expiry_and_revoke(tmp_path: Path):
     app = create_app(_make_settings(tmp_path))
     client = TestClient(app)
-    sess = _register(client, "portal@b3.com")
+    sess = _register(client, "portal@construtora-b3.com.br")
     headers = _auth(sess["access_token"])
     _create_sample_budget(client, headers, "obra-portal-01")
 
@@ -303,7 +299,7 @@ def test_b3_portal_links_lifecycle_privacy_password_expiry_and_revoke(tmp_path: 
 def test_b3_subscription_lifecycle_grace_period_and_readonly_enforcement(tmp_path: Path):
     app = create_app(_make_settings(tmp_path, subscription_grace_days=7))
     client = TestClient(app)
-    sess = _register(client, "billing_life@b3.com")
+    sess = _register(client, "billing_life@construtora-b3.com.br")
     headers = _auth(sess["access_token"])
     org_id = sess["organization"]["id"]
 
@@ -368,8 +364,8 @@ def test_b3_subscription_lifecycle_grace_period_and_readonly_enforcement(tmp_pat
 def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
     app = create_app(_make_settings(tmp_path))
     client = TestClient(app)
-    s_free = _register(client, "free_ret@b3.com", "Org Free")
-    s_pro = _register(client, "pro_ret@b3.com", "Org Pro")
+    s_free = _register(client, "free_ret@construtora-b3.com.br", "Org Free")
+    s_pro = _register(client, "pro_ret@construtora-b3.com.br", "Org Pro")
 
     free_org_id = s_free["organization"]["id"]
     pro_org_id = s_pro["organization"]["id"]
@@ -380,10 +376,13 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
         pro_org.plan_key = "PRO"
 
         # FREE retém 30 dias: log de 45 dias deve sumir, log de 5 dias deve ficar
+        free_org = db.get(Organization, s_free["organization"]["id"])
+        free_org.plan_key = "FREE"
+        free_org.subscription_status = "ACTIVE"
         db.add(
             AuditLog(
                 organization_id=free_org_id,
-                user_email="free_ret@b3.com",
+                user_email="free_ret@construtora-b3.com.br",
                 action="OLD_FREE_EVENT",
                 resource_type="budget",
                 created_at=now - timedelta(days=45),
@@ -392,7 +391,7 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
         db.add(
             AuditLog(
                 organization_id=free_org_id,
-                user_email="free_ret@b3.com",
+                user_email="free_ret@construtora-b3.com.br",
                 action="RECENT_FREE_EVENT",
                 resource_type="budget",
                 created_at=now - timedelta(days=5),
@@ -403,7 +402,7 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
         db.add(
             AuditLog(
                 organization_id=pro_org_id,
-                user_email="pro_ret@b3.com",
+                user_email="pro_ret@construtora-b3.com.br",
                 action="MID_PRO_EVENT",
                 resource_type="budget",
                 created_at=now - timedelta(days=45),
@@ -412,7 +411,7 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
         db.add(
             AuditLog(
                 organization_id=pro_org_id,
-                user_email="pro_ret@b3.com",
+                user_email="pro_ret@construtora-b3.com.br",
                 action="OLD_PRO_EVENT",
                 resource_type="budget",
                 created_at=now - timedelta(days=400),
@@ -436,7 +435,7 @@ def test_b3_outbound_webhooks_crud_hmac_and_domain_events(tmp_path: Path):
     clear_webhook_deliveries()
     app = create_app(_make_settings(tmp_path))
     client = TestClient(app)
-    sess = _register(client, "webhooks@b3.com")
+    sess = _register(client, "webhooks@construtora-b3.com.br")
     headers = _auth(sess["access_token"])
 
     # Cria webhook assinado
@@ -523,7 +522,7 @@ def test_b3_alembic_0005_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
     with sqlite3.connect(db_path) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         rev_up1 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert rev_up1 == "0005_sprint_b3_jobs_portal_webhooks"
+    assert rev_up1 == "0006_antifraud_trial_7d_premium"
     assert {"background_jobs", "portal_links", "outbound_webhooks"}.issubset(tables)
 
     down = subprocess.run(
@@ -548,4 +547,4 @@ def test_b3_alembic_0005_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
 
     with sqlite3.connect(db_path) as conn:
         rev_up2 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert rev_up2 == "0005_sprint_b3_jobs_portal_webhooks"
+    assert rev_up2 == "0006_antifraud_trial_7d_premium"

@@ -18,18 +18,40 @@ from sqlalchemy.orm import Session
 
 from ..audit import record_audit
 from ..config import Settings
-from ..deps import AuthContext, get_current_context, get_db, get_settings
+from ..deps import AuthContext, compute_trial_state, get_current_context, get_db, get_settings
 from ..models import AuditLog, CloudBudget, Organization, OrganizationMember, WebhookEvent, utcnow
-from ..plans import PLANS, get_plan, list_plans_dict
+from ..plans import PLANS, get_plan, list_plans_dict, normalize_plan_key
 from ..security import require_role_permission
 
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
 
 
+PIX_STRIPE_MAX_BRL = Decimal("160.00")
+
+
+def select_payment_provider(payment_method: str, amount_brl: str | Decimal | float) -> str:
+    """Roteamento automático de gateway de pagamento conforme método e valor:
+    - CREDIT_CARD -> ASAAS
+    - PIX <= R$ 160,00 -> STRIPE
+    - PIX >  R$ 160,00 -> ASAAS
+    - BOLETO -> ASAAS
+    """
+    method = (payment_method or "PIX").strip().upper()
+    amount = amount_brl if isinstance(amount_brl, Decimal) else Decimal(str(amount_brl))
+
+    if method == "CREDIT_CARD":
+        return "ASAAS"
+    if method == "BOLETO":
+        return "ASAAS"
+    if method == "PIX":
+        return "STRIPE" if amount <= PIX_STRIPE_MAX_BRL else "ASAAS"
+    return "ASAAS"
+
+
 class CheckoutInput(BaseModel):
-    plan_key: str = Field(..., pattern="^(FREE|PRO|EMPRESA)$")
+    plan_key: str = Field(..., pattern="^(PREMIUM|PRO|EMPRESA)$")
     billing_cycle: str = Field(default="MONTHLY", pattern="^(MONTHLY|ANNUAL)$")
-    provider: str = Field(default="ASAAS", pattern="^(ASAAS|STRIPE)$")
+    provider: str = Field(default="AUTO", pattern="^(AUTO|ASAAS|STRIPE)$")
     payment_method: str = Field(default="PIX", pattern="^(PIX|BOLETO|CREDIT_CARD)$")
 
 
@@ -76,7 +98,7 @@ def _resolve_checkout_metadata(
     fallback_cycle: str | None = None,
 ) -> tuple[str, str]:
     """Deriva plan_key e billing_cycle do último checkout registrado da organização quando ausentes no webhook."""
-    plan_key = (fallback_plan or "").upper()
+    plan_key = normalize_plan_key(fallback_plan) if fallback_plan else ""
     billing_cycle = (fallback_cycle or "").upper()
 
     if plan_key in PLANS and billing_cycle in ("MONTHLY", "ANNUAL"):
@@ -94,8 +116,9 @@ def _resolve_checkout_metadata(
     if last_checkout is not None:
         try:
             details = json.loads(last_checkout.details_json or "{}")
-            if plan_key not in PLANS and str(details.get("plan_key", "")).upper() in PLANS:
-                plan_key = str(details["plan_key"]).upper()
+            cand = normalize_plan_key(str(details.get("plan_key", ""))) if details.get("plan_key") else ""
+            if plan_key not in PLANS and cand in PLANS:
+                plan_key = cand
             if billing_cycle not in ("MONTHLY", "ANNUAL") and str(details.get("billing_cycle", "")).upper() in (
                 "MONTHLY",
                 "ANNUAL",
@@ -105,7 +128,7 @@ def _resolve_checkout_metadata(
             pass
 
     if plan_key not in PLANS:
-        plan_key = "PRO"
+        plan_key = "PREMIUM"
     if billing_cycle not in ("MONTHLY", "ANNUAL"):
         billing_cycle = "MONTHLY"
     return plan_key, billing_cycle
@@ -131,6 +154,7 @@ def get_subscription(ctx: AuthContext = Depends(get_current_context), db: Sessio
         )
     ).scalar_one()
 
+    trial_state = compute_trial_state(ctx.organization)
     return {
         "organization_id": ctx.organization.id,
         "plan_key": plan.key,
@@ -140,6 +164,9 @@ def get_subscription(ctx: AuthContext = Depends(get_current_context), db: Sessio
         "current_period_end": (
             ctx.organization.current_period_end.isoformat() if ctx.organization.current_period_end else None
         ),
+        "trial_ends_at": trial_state["trial_ends_at"],
+        "trial_days_remaining": trial_state["trial_days_remaining"],
+        "trial_expired": trial_state["trial_expired"],
         "usage": {
             "budgets": budget_count,
             "max_budgets": plan.max_budgets,
@@ -285,38 +312,18 @@ def create_checkout(
     settings: Settings = Depends(get_settings),
 ):
     require_role_permission(ctx.membership.role, "billing:manage")
-    plan = PLANS[body.plan_key]
+    resolved_plan_key = normalize_plan_key(body.plan_key)
+    plan = PLANS[resolved_plan_key]
     amount = plan.price_annual_brl if body.billing_cycle == "ANNUAL" else plan.price_monthly_brl
-
-    # Downgrade imediato para FREE
-    if body.plan_key == "FREE":
-        ctx.organization.plan_key = "FREE"
-        ctx.organization.subscription_status = "ACTIVE"
-        ctx.organization.billing_provider = None
-        record_audit(
-            db,
-            organization_id=ctx.organization.id,
-            user_id=ctx.user.id,
-            user_email=ctx.user.email,
-            action="BILLING_PLAN_CHANGE",
-            resource_type="subscription",
-            resource_id=ctx.organization.id,
-            details={"plan_key": "FREE", "mode": "immediate"},
-            ip_address=ctx.ip_address,
-        )
-        db.commit()
-        return {
-            "mode": "immediate",
-            "provider": body.provider,
-            "plan_key": "FREE",
-            "amount_brl": "0.00",
-            "status": "ACTIVE",
-            "checkout_url": None,
-        }
+    resolved_provider = (
+        select_payment_provider(body.payment_method, amount)
+        if body.provider == "AUTO"
+        else body.provider
+    )
 
     has_live_key = (
-        (body.provider == "ASAAS" and bool(settings.asaas_api_key))
-        or (body.provider == "STRIPE" and bool(settings.stripe_secret_key))
+        (resolved_provider == "ASAAS" and bool(settings.asaas_api_key))
+        or (resolved_provider == "STRIPE" and bool(settings.stripe_secret_key))
     )
 
     if not has_live_key:
@@ -325,16 +332,16 @@ def create_checkout(
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Gateway de cobrança {body.provider} não está configurado neste ambiente. "
+                    f"Gateway de cobrança {resolved_provider} não está configurado neste ambiente. "
                     "Configure ASAAS_API_KEY ou STRIPE_SECRET_KEY."
                 ),
             )
 
-        checkout_id = f"chk_{body.provider.lower()}_{uuid4().hex[:12]}"
+        checkout_id = f"chk_{resolved_provider.lower()}_{uuid4().hex[:12]}"
         days = 365 if body.billing_cycle == "ANNUAL" else 30
-        ctx.organization.plan_key = body.plan_key
+        ctx.organization.plan_key = resolved_plan_key
         ctx.organization.subscription_status = "ACTIVE"
-        ctx.organization.billing_provider = f"{body.provider}_SANDBOX"
+        ctx.organization.billing_provider = f"{resolved_provider}_SANDBOX"
         ctx.organization.external_subscription_id = checkout_id
         ctx.organization.current_period_end = utcnow() + timedelta(days=days)
         record_audit(
@@ -346,9 +353,9 @@ def create_checkout(
             resource_type="subscription",
             resource_id=checkout_id,
             details={
-                "plan_key": body.plan_key,
+                "plan_key": resolved_plan_key,
                 "billing_cycle": body.billing_cycle,
-                "provider": body.provider,
+                "provider": resolved_provider,
                 "payment_method": body.payment_method,
                 "amount_brl": amount,
             },
@@ -357,26 +364,26 @@ def create_checkout(
         db.commit()
         return {
             "mode": "sandbox",
-            "provider": body.provider,
+            "provider": resolved_provider,
             "payment_method": body.payment_method,
             "checkout_id": checkout_id,
-            "plan_key": body.plan_key,
+            "plan_key": resolved_plan_key,
             "amount_brl": amount,
             "status": "ACTIVE",
             "checkout_url": f"{settings.app_base_url}?checkout_sandbox={checkout_id}",
             "message": (
-                f"Plano {plan.name} ativado em modo sandbox ({body.provider}). "
+                f"Plano {plan.name} ativado em modo sandbox ({resolved_provider}). "
                 "Configure ASAAS_API_KEY ou STRIPE_SECRET_KEY no servidor para cobrança real."
             ),
         }
 
     # Integração real com Asaas / Stripe via httpx
-    if body.provider == "ASAAS":
+    if resolved_provider == "ASAAS":
         customer_id, subscription_id, checkout_url = _create_asaas_checkout(
             settings=settings,
             org=ctx.organization,
             user_email=ctx.user.email,
-            plan_key=body.plan_key,
+            plan_key=resolved_plan_key,
             plan_name=plan.name,
             billing_cycle=body.billing_cycle,
             payment_method=body.payment_method,
@@ -391,7 +398,7 @@ def create_checkout(
             settings=settings,
             org=ctx.organization,
             user_email=ctx.user.email,
-            plan_key=body.plan_key,
+            plan_key=resolved_plan_key,
             plan_name=plan.name,
             billing_cycle=body.billing_cycle,
             amount_brl=amount,
@@ -409,9 +416,9 @@ def create_checkout(
         resource_type="subscription",
         resource_id=checkout_id,
         details={
-            "plan_key": body.plan_key,
+            "plan_key": resolved_plan_key,
             "billing_cycle": body.billing_cycle,
-            "provider": body.provider,
+            "provider": resolved_provider,
             "amount_brl": amount,
         },
         ip_address=ctx.ip_address,
@@ -419,10 +426,10 @@ def create_checkout(
     db.commit()
     return {
         "mode": "live",
-        "provider": body.provider,
+        "provider": resolved_provider,
         "payment_method": body.payment_method,
         "checkout_id": checkout_id,
-        "plan_key": body.plan_key,
+        "plan_key": resolved_plan_key,
         "amount_brl": amount,
         "status": "PENDING",
         "checkout_url": checkout_url,
@@ -486,7 +493,6 @@ async def asaas_webhook(
         elif event in ("PAYMENT_OVERDUE",):
             org.subscription_status = "PAST_DUE"
         elif event in ("SUBSCRIPTION_DELETED", "PAYMENT_REFUNDED"):
-            org.plan_key = "FREE"
             org.subscription_status = "CANCELED"
 
         record_audit(
@@ -600,7 +606,6 @@ async def stripe_webhook(
         elif event_type in ("invoice.payment_failed",):
             org.subscription_status = "PAST_DUE"
         elif event_type in ("customer.subscription.deleted",):
-            org.plan_key = "FREE"
             org.subscription_status = "CANCELED"
 
         record_audit(

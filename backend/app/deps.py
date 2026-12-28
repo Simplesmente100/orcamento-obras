@@ -18,6 +18,16 @@ from .security import decode_jwt
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
+# Rotas liberadas mesmo quando o teste grátis de 7 dias expirou (para permitir assinar o Premium ou sair)
+TRIAL_EXPIRED_ALLOWED_PREFIXES: tuple[str, ...] = (
+    "/api/v1/auth/me",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/refresh",
+    "/api/v1/auth/verify-email",
+    "/api/v1/billing/",
+    "/api/v1/billing",
+)
+
 
 @dataclass
 class AuthContext:
@@ -79,6 +89,70 @@ def get_client_ip(request: Request) -> str | None:
     return direct_host
 
 
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def compute_trial_state(organization: Organization) -> dict[str, object]:
+    """Calcula estado do teste grátis de 7 dias da organização."""
+    sub_status = (organization.subscription_status or "ACTIVE").strip().upper()
+    trial_end = _as_utc(organization.trial_ends_at)
+    now = datetime.now(timezone.utc)
+
+    if sub_status == "ACTIVE":
+        return {
+            "trial_ends_at": trial_end.isoformat() if trial_end else None,
+            "trial_days_remaining": 0,
+            "trial_expired": False,
+        }
+
+    if sub_status in ("TRIALING", "TRIAL_EXPIRED") and trial_end is not None:
+        delta_seconds = (trial_end - now).total_seconds()
+        expired = delta_seconds <= 0 or sub_status == "TRIAL_EXPIRED"
+        days_remaining = 0 if expired else max(1, int((delta_seconds + 86399) // 86400))
+        return {
+            "trial_ends_at": trial_end.isoformat(),
+            "trial_days_remaining": days_remaining,
+            "trial_expired": expired,
+        }
+
+    return {
+        "trial_ends_at": trial_end.isoformat() if trial_end else None,
+        "trial_days_remaining": 0,
+        "trial_expired": sub_status == "TRIAL_EXPIRED",
+    }
+
+
+def _is_trial_exempt_path(path: str) -> bool:
+    for prefix in TRIAL_EXPIRED_ALLOWED_PREFIXES:
+        if path == prefix or path.startswith(prefix):
+            return True
+    return False
+
+
+def enforce_trial_not_expired(organization: Organization, request_path: str) -> None:
+    """Bloqueia rotas protegidas com 402 Payment Required quando o teste grátis de 7 dias expira."""
+    if _is_trial_exempt_path(request_path):
+        return
+    trial = compute_trial_state(organization)
+    if trial["trial_expired"]:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail={
+                "code": "TRIAL_EXPIRED_PREMIUM_REQUIRED",
+                "message": (
+                    "Seu teste grátis de 7 dias expirou. "
+                    "Assine o Plano Premium para continuar utilizando o OrçaObras Pro."
+                ),
+                "trial_ends_at": trial["trial_ends_at"],
+            },
+        )
+
+
 def get_current_context(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
@@ -115,6 +189,9 @@ def get_current_context(
     if membership is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Associação à organização não ativa.")
 
+    # Bloqueia acesso às rotas protegidas caso o teste grátis de 7 dias tenha expirado sem assinatura ativa
+    enforce_trial_not_expired(org, request.url.path)
+
     set_request_actor(user.id, org.id)
     return AuthContext(
         user=user,
@@ -124,30 +201,42 @@ def get_current_context(
     )
 
 
-def _as_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
 def require_active_subscription(
     organization: Organization,
     settings: Settings | None = None,
 ) -> None:
-    """Enforça ciclo de vida de assinatura em operações de escrita (Sprint B3 #22).
+    """Enforça ciclo de vida de assinatura em operações de escrita (Sprint B3 #22 + Trial 7 dias).
 
-    - FREE / ACTIVE / TRIALING: permitido.
+    - ACTIVE: permitido.
+    - TRIALING: permitido enquanto trial_ends_at > now; após expirar retorna 402.
     - PAST_DUE: permite durante SUBSCRIPTION_GRACE_DAYS (padrão 7 dias) após current_period_end;
       após a carência retorna 402 Payment Required.
     - CANCELED / EXPIRED / SUSPENDED: permite somente se current_period_end ainda está no futuro;
       caso contrário retorna 402 Payment Required (mantendo leitura GET liberada).
     """
-    plan_key = (organization.plan_key or "FREE").strip().upper()
+    plan_key = (organization.plan_key or "PREMIUM").strip().upper()
     sub_status = (organization.subscription_status or "ACTIVE").strip().upper()
 
-    if plan_key == "FREE" or sub_status in ("ACTIVE", "TRIALING"):
+    if sub_status == "ACTIVE":
+        return
+
+    if sub_status in ("TRIALING", "TRIAL_EXPIRED"):
+        trial = compute_trial_state(organization)
+        if not trial["trial_expired"]:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail={
+                "code": "TRIAL_EXPIRED_PREMIUM_REQUIRED",
+                "message": (
+                    "Seu teste grátis de 7 dias expirou. "
+                    "Assine o Plano Premium para continuar utilizando o OrçaObras Pro."
+                ),
+                "trial_ends_at": trial["trial_ends_at"],
+            },
+        )
+
+    if plan_key == "FREE":
         return
 
     now = datetime.now(timezone.utc)

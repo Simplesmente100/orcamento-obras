@@ -27,6 +27,10 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    email_canonical: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
+    cpf_hash: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    cpf_masked: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    phone_e164: Mapped[str | None] = mapped_column(String(24), nullable=True)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -42,8 +46,9 @@ class Organization(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(120), unique=True, index=True, nullable=False)
     cnpj: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    plan_key: Mapped[str] = mapped_column(String(32), default="FREE", nullable=False)
-    subscription_status: Mapped[str] = mapped_column(String(32), default="ACTIVE", nullable=False)
+    plan_key: Mapped[str] = mapped_column(String(32), default="PREMIUM", nullable=False)
+    subscription_status: Mapped[str] = mapped_column(String(32), default="TRIALING", nullable=False)
+    trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     billing_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
     external_customer_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     external_subscription_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -386,4 +391,38 @@ class OutboundWebhook(Base):
     created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class TrialFingerprint(Base):
+    """Registro antifraude de 12 meses (hashes irreversíveis; NUNCA armazena PAN/CVV puro)."""
+
+    __tablename__ = "trial_fingerprints"
+    __table_args__ = (
+        Index("ix_trial_fp_blocked_until", "blocked_until"),
+        Index("ix_trial_fp_email_hash", "email_canonical_hash"),
+        Index("ix_trial_fp_cpf_hash", "cpf_hash"),
+        Index("ix_trial_fp_phone_hash", "phone_hash"),
+        Index("ix_trial_fp_card_fp", "card_fingerprint"),
+        Index("ix_trial_fp_holder_hash", "cardholder_name_hash"),
+        Index("ix_trial_fp_device_hash", "device_fingerprint_hash"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    organization_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("organizations.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    email_canonical_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    cpf_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    phone_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    card_fingerprint: Mapped[str] = mapped_column(String(128), nullable=False)
+    cardholder_name_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    device_fingerprint_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    card_brand: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    card_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    card_verification_mode: Mapped[str] = mapped_column(String(32), default="local_strict", nullable=False)
+    blocked_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

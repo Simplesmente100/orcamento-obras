@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from tests.helpers import make_register_payload
 
 
 def _create_sample_sqlite_base(bases_dir: Path) -> None:
@@ -129,12 +130,12 @@ def client(tmp_path: Path) -> TestClient:
 def _register(client: TestClient, email: str, org_name: str, password: str = "SenhaForte123") -> dict:
     resp = client.post(
         "/api/v1/auth/register",
-        json={
-            "email": email,
-            "password": password,
-            "full_name": f"Eng. {org_name}",
-            "organization_name": org_name,
-        },
+        json=make_register_payload(
+            email=email,
+            org_name=org_name,
+            password=password,
+            full_name=f"Eng. {org_name}",
+        ),
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
@@ -156,7 +157,8 @@ def test_health_endpoint(client: TestClient):
 def test_auth_register_login_me_and_refresh(client: TestClient):
     reg = _register(client, "lucas@construtora-a.com.br", "Construtora A")
     assert reg["role"] == "OWNER"
-    assert reg["organization"]["plan_key"] == "FREE"
+    assert reg["organization"]["plan_key"] == "PREMIUM"
+    assert reg["organization"]["subscription_status"] == "TRIALING"
 
     me = client.get("/api/v1/auth/me", headers=_auth(reg["access_token"]))
     assert me.status_code == 200
@@ -178,8 +180,8 @@ def test_auth_register_login_me_and_refresh(client: TestClient):
 
 
 def test_multi_tenant_isolation_between_organizations(client: TestClient):
-    org_a = _register(client, "dono-a@a.com", "Org A")
-    org_b = _register(client, "dono-b@b.com", "Org B")
+    org_a = _register(client, "dono-a@construtora-alfa.com.br", "Org A")
+    org_b = _register(client, "dono-b@construtora-beta.com.br", "Org B")
 
     created = client.post(
         "/api/v1/budgets",
@@ -335,13 +337,19 @@ def test_billing_plans_quotas_and_webhooks(client: TestClient):
     plans_resp = client.get("/api/v1/billing/plans")
     assert plans_resp.status_code == 200
     plan_keys = [p["key"] for p in plans_resp.json()["plans"]]
-    assert plan_keys == ["FREE", "PRO", "EMPRESA"]
+    assert plan_keys == ["PREMIUM", "EMPRESA"]
 
     owner = _register(client, "billing@obra.com", "Billing Obras")
     headers = _auth(owner["access_token"])
     org_id = owner["organization"]["id"]
 
-    # FREE plan allows max 3 budgets; 4th must fail with 402
+    # Simula organização em cota reduzida legada (max 3 obras) para validar enforcement de cota 402
+    with client.app.state.session_factory() as db:
+        from app.models import Organization
+        org_row = db.get(Organization, org_id)
+        org_row.plan_key = "FREE"
+        org_row.subscription_status = "ACTIVE"
+        db.commit()
     for i in range(3):
         r = client.post("/api/v1/budgets", headers=headers, json={"name": f"Obra {i+1}", "uf": "CE", "payload": {}})
         assert r.status_code == 201
@@ -364,7 +372,7 @@ def test_billing_plans_quotas_and_webhooks(client: TestClient):
     )
     assert ok_asaas.status_code == 200
     sub = client.get("/api/v1/billing/subscription", headers=headers).json()
-    assert sub["plan_key"] == "PRO"
+    assert sub["plan_key"] == "PREMIUM"
 
     # Stripe webhook rejects invalid signature and accepts valid HMAC-SHA256
     stripe_payload = json.dumps(

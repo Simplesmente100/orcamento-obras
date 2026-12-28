@@ -25,8 +25,7 @@ import {
   checkBackendHealth,
   inviteCloudMember,
   loginCloudAccount,
-  registerCloudAccount,
-  removeCloudMember,
+    removeCloudMember,
   updateCloudMemberRole,
   type HealthResponse,
 } from "../lib/saasApi";
@@ -98,15 +97,13 @@ export const ContaEquipeView: React.FC = () => {
     try {
       const cleanUrl = apiUrl.trim();
       updateApiConfig({ enabled: true, baseUrl: cleanUrl });
-      const session =
-        authMode === "register"
-          ? await registerCloudAccount(cleanUrl, {
-              email,
-              password,
-              fullName,
-              organizationName: orgName,
-            })
-          : await loginCloudAccount(cleanUrl, { email, password });
+      if (authMode === "register") {
+        setAuthError(
+          "Para criar uma nova conta com teste grátis de 7 dias (validação antifraude de CPF, telefone e cartão), saia da sessão atual e utilize a tela Criar conta."
+        );
+        return;
+      }
+      const session = await loginCloudAccount(cleanUrl, { email, password });
       setCloudSession(session);
       setPassword("");
     } catch (err) {

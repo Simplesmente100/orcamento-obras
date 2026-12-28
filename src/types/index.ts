@@ -557,8 +557,8 @@ export type SaasPermission =
   | "audit:read"
   | "bases:sync";
 
-export type PlanKey = "FREE" | "PRO" | "EMPRESA";
-export type SubscriptionStatus = "ACTIVE" | "TRIALING" | "PAST_DUE" | "CANCELED";
+export type PlanKey = "PREMIUM" | "EMPRESA" | "FREE" | "PRO";
+export type SubscriptionStatus = "ACTIVE" | "TRIALING" | "TRIAL_EXPIRED" | "PAST_DUE" | "CANCELED";
 export type BillingProvider = "ASAAS" | "STRIPE";
 export type BillingCycle = "MONTHLY" | "ANNUAL";
 export type PaymentMethod = "PIX" | "BOLETO" | "CREDIT_CARD";
@@ -599,6 +599,12 @@ export interface CloudSession {
   role: UserRole;
   planKey: PlanKey;
   subscriptionStatus: SubscriptionStatus;
+  trialEndsAt?: string | null;
+  trialDaysRemaining?: number;
+  trialExpired?: boolean;
+  cardVerificationMode?: string;
+  cardBrand?: string;
+  cardLast4?: string;
 }
 
 export interface AuditLogEntry {

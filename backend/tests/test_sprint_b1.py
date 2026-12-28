@@ -23,6 +23,7 @@ from app.config import (
     validate_production_settings,
 )
 from app.main import create_app
+from tests.helpers import make_register_payload
 from app.models import Organization, OrganizationMember, RefreshToken
 from app.security import AuthRateLimiter, hash_password, verify_password
 
@@ -56,12 +57,12 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
 def _register(client: TestClient, email: str, org_name: str, password: str = "SenhaForte123!") -> dict:
     resp = client.post(
         "/api/v1/auth/register",
-        json={
-            "email": email,
-            "password": password,
-            "full_name": f"Eng. {org_name}",
-            "organization_name": org_name,
-        },
+        json=make_register_payload(
+            email=email,
+            org_name=org_name,
+            password=password,
+            full_name=f"Eng. {org_name}",
+        ),
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
@@ -276,7 +277,8 @@ def test_b1_production_checkout_returns_503_without_gateway_keys(tmp_path: Path)
 
     # Verify organization was NOT upgraded for free
     sub = client.get("/api/v1/billing/subscription", headers=headers).json()
-    assert sub["plan_key"] == "FREE"
+    assert sub["plan_key"] == "PREMIUM"
+    assert sub["subscription_status"] == "TRIALING"
 
 
 def test_b1_real_asaas_and_stripe_checkout_via_httpx(tmp_path: Path):
@@ -290,7 +292,10 @@ def test_b1_real_asaas_and_stripe_checkout_via_httpx(tmp_path: Path):
         )
     )
     client = TestClient(app)
-    owner = _register(client, "live.billing@obra.com.br", "Live Billing")
+    mock_tok = MagicMock(status_code=200)
+    mock_tok.json.return_value = {"creditCardToken": "tok_asaas_live_123"}
+    with patch("app.antifraud.httpx.post", return_value=mock_tok):
+        owner = _register(client, "live.billing@obra.com.br", "Live Billing")
     headers = {"Authorization": f"Bearer {owner['access_token']}"}
 
     # Mock Asaas /customers and /subscriptions
@@ -513,7 +518,7 @@ def test_b1_alembic_upgrade_head_0003_and_no_implicit_create_all(tmp_path: Path)
     finally:
         conn.close()
 
-    assert rev == "0005_sprint_b3_jobs_portal_webhooks"
+    assert rev == "0006_antifraud_trial_7d_premium"
     assert {"refresh_tokens", "webhook_events", "email_verification_tokens"}.issubset(tables)
     assert "email_verified_at" in user_cols
 
@@ -522,7 +527,7 @@ def test_b1_alembic_upgrade_head_0003_and_no_implicit_create_all(tmp_path: Path)
     client = TestClient(app)
     rz = client.get("/readyz")
     assert rz.status_code == 200
-    assert rz.json()["checks"]["alembic"]["current"] == "0005_sprint_b3_jobs_portal_webhooks"
+    assert rz.json()["checks"]["alembic"]["current"] == "0006_antifraud_trial_7d_premium"
     assert rz.json()["checks"]["alembic"]["up_to_date"] is True
 
     # On a brand-new unmigrated DB with auto_create_tables=False, create_app MUST NOT call create_all

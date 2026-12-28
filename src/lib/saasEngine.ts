@@ -81,6 +81,28 @@ export function canPerform(role: UserRole, permission: SaasPermission): boolean 
 }
 
 export const SAAS_PLANS: Record<PlanKey, PlanDefinition> = {
+  PREMIUM: {
+    key: "PREMIUM",
+    name: "Premium",
+    tagline: "7 dias grátis com acesso total; depois assinatura Premium.",
+    priceMonthlyBrl: 149,
+    priceAnnualBrl: 1490,
+    maxBudgets: 50,
+    maxMembers: 10,
+    maxCustomBases: 20,
+    auditRetentionDays: 365,
+    monthlyAutoBases: true,
+    apiAccess: true,
+    highlighted: true,
+    features: [
+      "7 dias de teste grátis com acesso completo",
+      "Até 50 obras ativas sincronizadas na nuvem",
+      "Até 10 membros com papéis RBAC",
+      "Base oficial SINAPI 27 UFs e SEINFRA atualizadas",
+      "Importação BIM/IFC, Gantt CPM, RDO, Compras e Financeiro",
+      "Trilha de auditoria de 1 ano e pacote licitação CAIXA/TCU",
+    ],
+  },
   FREE: {
     key: "FREE",
     name: "Gratuito",
@@ -366,6 +388,8 @@ export function computeCloudSyncPlan(
     mergedBudgets: Array.from(mergedMap.values()),
   };
 }
+
+export const COMMERCIAL_PLANS: PlanDefinition[] = [SAAS_PLANS.PREMIUM, SAAS_PLANS.EMPRESA];
 
 export function createDefaultSaasState(): SaasState {
   const now = new Date().toISOString();

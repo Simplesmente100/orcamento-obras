@@ -121,29 +121,14 @@ interface PricingTier {
 
 const PRICING_TIERS: PricingTier[] = [
   {
-    id: "free",
-    name: "Gratuito",
-    tagline: "Para engenheiros autônomos e validação técnica.",
-    monthlyPrice: 0,
-    annualPrice: 0,
-    cta: "Começar grátis",
-    features: [
-      "Até 3 obras ativas no navegador",
-      "Orçamento Paramétrico CUB-SINDUSCON",
-      "Planilha EAP com cálculo em Decimal.js",
-      "BDI TCU 2622/2013 e Encargos Sociais",
-      "Uso 100% offline com IndexedDB",
-    ],
-  },
-  {
-    id: "pro",
-    name: "Profissional",
-    tagline: "Para escritórios de engenharia e licitantes.",
+    id: "premium",
+    name: "Premium (7 dias grátis)",
+    tagline: "Teste grátis de 7 dias com acesso completo; depois assinatura Premium.",
     monthlyPrice: 149,
-    annualPrice: 119,
+    annualPrice: 124,
     highlighted: true,
-    badge: "Mais popular",
-    cta: "Criar conta Profissional",
+    badge: "7 dias grátis",
+    cta: "Começar teste grátis de 7 dias",
     features: [
       "Obras e revisões ilimitadas",
       "Importação Multi-Bases (SINAPI, SEINFRA, ORSE)",
@@ -194,7 +179,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "Posso testar a plataforma antes de assinar um plano?",
-    a: "Sim. Crie sua conta gratuita em menos de 30 segundos ou entre pela conta demonstração na tela de login para explorar todos os módulos com uma obra real pré-carregada.",
+    a: "Sim. Você começa com um teste grátis de 7 dias com acesso completo ao Plano Premium (sem cobrança hoje). Após os 7 dias, basta continuar com a assinatura Premium.",
   },
 ];
 
@@ -273,7 +258,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   onClick={() => onOpenAuth("register")}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-brand-700"
                 >
-                  <span>Criar conta grátis</span>
+                  <span>Teste grátis 7 dias</span>
                 </button>
               </>
             )}
@@ -325,7 +310,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   onClick={() => (onEnterAppIfAuthenticated ? onEnterAppIfAuthenticated() : onOpenAuth("register"))}
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-6 py-3.5 text-sm font-semibold text-white shadow-md shadow-brand-600/20 transition-all hover:bg-brand-700 hover:shadow-lg hover:shadow-brand-600/25"
                 >
-                  <span>{onEnterAppIfAuthenticated ? "Acessar minha área" : "Começar gratuitamente"}</span>
+                  <span>{onEnterAppIfAuthenticated ? "Acessar minha área" : "Começar teste grátis de 7 dias"}</span>
                   <ArrowRight className="h-4 w-4" />
                 </button>
 
@@ -780,7 +765,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 onClick={() => (onEnterAppIfAuthenticated ? onEnterAppIfAuthenticated() : onOpenAuth("register"))}
                 className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-brand-500"
               >
-                <span>{onEnterAppIfAuthenticated ? "Abrir meu painel" : "Criar conta gratuita"}</span>
+                <span>{onEnterAppIfAuthenticated ? "Abrir meu painel" : "Começar teste grátis de 7 dias"}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
               {!onEnterAppIfAuthenticated && (

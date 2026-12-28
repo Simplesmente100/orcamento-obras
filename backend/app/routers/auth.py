@@ -10,12 +10,30 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from ..antifraud import (
+    TRIAL_DAYS,
+    check_and_build_trial_fingerprint,
+    create_stripe_setup_intent,
+    hash_identifier,
+    validate_and_canonicalize_email,
+    validate_and_fingerprint_card,
+    validate_brazil_phone,
+    validate_cpf,
+)
 from ..audit import record_audit
 from ..config import Settings
-from ..deps import AuthContext, bearer_scheme, get_client_ip, get_current_context, get_db, get_settings
+from ..deps import (
+    AuthContext,
+    bearer_scheme,
+    compute_trial_state,
+    get_client_ip,
+    get_current_context,
+    get_db,
+    get_settings,
+)
 from ..email_service import render_password_reset_email, render_verification_email
 from ..models import (
     EmailVerificationToken,
@@ -31,11 +49,24 @@ from ..security import ROLE_PERMISSIONS, decode_jwt, encode_jwt, hash_password, 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
+class CardSetupIntentInput(BaseModel):
+    email: str | None = Field(default=None, max_length=255)
+
+
 class RegisterInput(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
     password: str = Field(..., min_length=6, max_length=128)
     full_name: str = Field(..., min_length=2, max_length=200)
     organization_name: str = Field(..., min_length=2, max_length=200)
+    cpf: str = Field(..., min_length=11, max_length=20)
+    phone: str = Field(..., min_length=10, max_length=24)
+    card_holder_name: str = Field(..., min_length=4, max_length=160)
+    card_number: str | None = Field(default=None, max_length=32)
+    card_exp_month: int | None = Field(default=None, ge=1, le=12)
+    card_exp_year: int | None = Field(default=None, ge=24, le=2100)
+    card_cvv: str | None = Field(default=None, min_length=3, max_length=4)
+    stripe_setup_intent_id: str | None = Field(default=None, max_length=128)
+    device_fingerprint: str | None = Field(default=None, max_length=255)
     cnpj: str | None = Field(default=None, max_length=32)
 
 
@@ -115,6 +146,7 @@ def issue_session_payload(
     )
     db.add(rt_row)
 
+    trial_state = compute_trial_state(org)
     payload = {
         **tokens,
         "user": {
@@ -122,6 +154,8 @@ def issue_session_payload(
             "email": user.email,
             "full_name": user.full_name,
             "email_verified": user.email_verified_at is not None,
+            "cpf_masked": user.cpf_masked,
+            "phone_e164": user.phone_e164,
         },
         "organization": {
             "id": org.id,
@@ -130,6 +164,9 @@ def issue_session_payload(
             "cnpj": org.cnpj,
             "plan_key": org.plan_key,
             "subscription_status": org.subscription_status,
+            "trial_ends_at": trial_state["trial_ends_at"],
+            "trial_days_remaining": trial_state["trial_days_remaining"],
+            "trial_expired": trial_state["trial_expired"],
         },
         "role": membership.role,
         "permissions": sorted(ROLE_PERMISSIONS.get(membership.role, set())),
@@ -147,6 +184,18 @@ def revoke_all_user_refresh_tokens(db: Session, user_id: str) -> int:
     return int(result.rowcount or 0)
 
 
+@router.post("/card-setup-intent")
+def card_setup_intent(
+    body: CardSetupIntentInput | None = None,
+    request: Request = None,
+    settings: Settings = Depends(get_settings),
+):
+    ip = get_client_ip(request) if request is not None else "unknown"
+    if request is not None:
+        request.app.state.rate_limiter.check(f"card_setup:ip:{ip or 'unknown'}")
+    return create_stripe_setup_intent(settings, body.email if body else None)
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register(
     body: RegisterInput,
@@ -155,47 +204,101 @@ def register(
     settings: Settings = Depends(get_settings),
 ):
     ip = get_client_ip(request) or "unknown"
-    email = body.email.strip().lower()
-    request.app.state.rate_limiter.check_many([f"register:ip:{ip}", f"register:email:{email}"])
+    raw_email = body.email.strip().lower()
+    request.app.state.rate_limiter.check_many([f"register:ip:{ip}", f"register:email:{raw_email}"])
 
-    existing = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
-    if existing is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="E-mail já cadastrado.")
+    # 1. Validação e canonicalização rigorosa de e-mail (anti-temporário, anti-ponto, anti-+alias, anti-subdomínio)
+    email_res = validate_and_canonicalize_email(raw_email)
+
+    # 2. Validação real de CPF (módulo 11)
+    cpf_digits, cpf_masked = validate_cpf(body.cpf)
+
+    # 3. Validação de telefone brasileiro (DDD válido + E.164)
+    phone_e164 = validate_brazil_phone(body.phone)
+
+    # 4. Validação de cartão de crédito (Stripe SetupIntent ou local_strict) sem NUNCA persistir PAN/CVV
+    card_res = validate_and_fingerprint_card(
+        settings=settings,
+        card_holder_name=body.card_holder_name,
+        card_number=body.card_number,
+        card_exp_month=body.card_exp_month,
+        card_exp_year=body.card_exp_year,
+        card_cvv=body.card_cvv,
+        stripe_setup_intent_id=body.stripe_setup_intent_id,
+    )
+
+    # 5. Checagem de e-mail já cadastrado (exato ou canônico)
+    existing_user = db.execute(
+        select(User).where(
+            or_(User.email == email_res.raw_email, User.email_canonical == email_res.canonical_email)
+        )
+    ).scalars().first()
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Identificamos um cadastro ou teste grátis já utilizado com este e-mail (ou variação equivalente). "
+                "Faça login na sua conta existente ou assine o plano Premium."
+            ),
+        )
+
+    # 6. Checagem da trava antifraude de 12 meses (e-mail canônico, CPF, telefone, cartão, titular, dispositivo)
+    fp_row = check_and_build_trial_fingerprint(
+        db,
+        settings=settings,
+        email_canonical=email_res.canonical_email,
+        cpf_digits=cpf_digits,
+        phone_e164=phone_e164,
+        card=card_res,
+        device_fingerprint=body.device_fingerprint,
+    )
+
+    cpf_hash = hash_identifier(cpf_digits, settings.jwt_secret, "cpf")
+    now = utcnow()
+    trial_ends_at = now + timedelta(days=TRIAL_DAYS)
 
     user = User(
-        email=email,
+        email=email_res.raw_email,
+        email_canonical=email_res.canonical_email,
         full_name=body.full_name.strip(),
         password_hash=hash_password(body.password),
+        cpf_hash=cpf_hash,
+        cpf_masked=cpf_masked,
+        phone_e164=phone_e164,
         email_verified_at=None,
     )
     org = Organization(
         name=body.organization_name.strip(),
         slug=_slugify(body.organization_name),
         cnpj=body.cnpj.strip() if body.cnpj else None,
-        plan_key="FREE",
-        subscription_status="ACTIVE",
+        plan_key="PREMIUM",
+        subscription_status="TRIALING",
+        trial_ends_at=trial_ends_at,
+        current_period_end=trial_ends_at,
     )
     db.add(user)
     db.add(org)
     db.flush()
 
+    fp_row.organization_id = org.id
+    fp_row.user_id = user.id
+    db.add(fp_row)
+
     membership = OrganizationMember(
         organization_id=org.id,
         user_id=user.id,
-        invited_email=email,
+        invited_email=email_res.raw_email,
         display_name=user.full_name,
         role="OWNER",
         status="ACTIVE",
     )
     db.add(membership)
 
-    # Sprint B1 (#6): NÃO ativa convites pendentes por e-mail sem verificação.
-    # Emite token de verificação de e-mail para ativação segura em /verify-email.
     raw_verify_token = secrets.token_urlsafe(32)
     verify_row = EmailVerificationToken(
         user_id=user.id,
         token_hash=_hash_token(raw_verify_token),
-        expires_at=utcnow() + timedelta(hours=24),
+        expires_at=now + timedelta(hours=24),
     )
     db.add(verify_row)
 
@@ -208,6 +311,9 @@ def register(
         ip_address=ip,
         user_agent=request.headers.get("user-agent"),
     )
+    payload["card_verification_mode"] = card_res.verification_mode
+    payload["card_brand"] = card_res.brand
+    payload["card_last4"] = card_res.last4
 
     record_audit(
         db,
@@ -217,7 +323,15 @@ def register(
         action="AUTH_REGISTER",
         resource_type="organization",
         resource_id=org.id,
-        details={"organization_name": org.name, "plan_key": org.plan_key},
+        details={
+            "organization_name": org.name,
+            "plan_key": org.plan_key,
+            "subscription_status": org.subscription_status,
+            "trial_ends_at": trial_ends_at.isoformat(),
+            "card_brand": card_res.brand,
+            "card_last4": card_res.last4,
+            "card_verification_mode": card_res.verification_mode,
+        },
         ip_address=ip,
     )
     db.commit()
@@ -562,12 +676,15 @@ def reset_password(
 
 @router.get("/me")
 def me(ctx: AuthContext = Depends(get_current_context)):
+    trial_state = compute_trial_state(ctx.organization)
     return {
         "user": {
             "id": ctx.user.id,
             "email": ctx.user.email,
             "full_name": ctx.user.full_name,
             "email_verified": ctx.user.email_verified_at is not None,
+            "cpf_masked": ctx.user.cpf_masked,
+            "phone_e164": ctx.user.phone_e164,
         },
         "organization": {
             "id": ctx.organization.id,
@@ -576,6 +693,9 @@ def me(ctx: AuthContext = Depends(get_current_context)):
             "cnpj": ctx.organization.cnpj,
             "plan_key": ctx.organization.plan_key,
             "subscription_status": ctx.organization.subscription_status,
+            "trial_ends_at": trial_state["trial_ends_at"],
+            "trial_days_remaining": trial_state["trial_days_remaining"],
+            "trial_expired": trial_state["trial_expired"],
         },
         "role": ctx.membership.role,
         "permissions": sorted(ROLE_PERMISSIONS.get(ctx.membership.role, set())),

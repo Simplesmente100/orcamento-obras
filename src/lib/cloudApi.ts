@@ -27,11 +27,22 @@ async function requestJson<T>(
   });
   if (!resp.ok) {
     let detail = `Erro HTTP ${resp.status}`;
+    let code: string | undefined;
     try {
       const err = await resp.json();
-      if (err?.detail) detail = String(err.detail);
+      if (err?.detail) {
+        if (typeof err.detail === "string") {
+          detail = err.detail;
+        } else if (typeof err.detail === "object") {
+          detail = String(err.detail.message || err.detail.detail || detail);
+          if (err.detail.code) code = String(err.detail.code);
+        }
+      }
     } catch {
       // ignore
+    }
+    if (resp.status === 402 && code === "TRIAL_EXPIRED_PREMIUM_REQUIRED" && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("orcaobras:trial-expired", { detail: { message: detail, code } }));
     }
     throw new Error(detail);
   }
@@ -173,4 +184,23 @@ export function getCloudBasesStatus(
     {},
     accessToken
   );
+}
+
+
+export interface CardSetupIntentResponse {
+  mode: "asaas_live" | "stripe_live" | "local_strict";
+  provider?: string;
+  setup_intent_id: string | null;
+  client_secret: string | null;
+  message?: string;
+}
+
+export function createCardSetupIntent(
+  baseUrl: string,
+  email?: string
+): Promise<CardSetupIntentResponse> {
+  return requestJson<CardSetupIntentResponse>(baseUrl, "/api/v1/auth/card-setup-intent", {
+    method: "POST",
+    body: JSON.stringify({ email: email ? email.trim().toLowerCase() : null }),
+  });
 }

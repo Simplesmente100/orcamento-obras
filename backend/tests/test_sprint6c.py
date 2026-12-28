@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from tests.helpers import make_register_payload
 from worker.seed_cloud_bases import seed_cloud_bases
 
 
@@ -40,12 +41,12 @@ def _make_settings(tmp_path: Path, bases_dir: Path | None = None) -> Settings:
 def _register(client: TestClient, email: str, org_name: str, password: str = "Senha123!") -> dict:
     resp = client.post(
         "/api/v1/auth/register",
-        json={
-            "email": email,
-            "password": password,
-            "full_name": f"Usuário {org_name}",
-            "organization_name": org_name,
-        },
+        json=make_register_payload(
+            email=email,
+            org_name=org_name,
+            password=password,
+            full_name=f"Usuário {org_name}",
+        ),
     )
     assert resp.status_code == 201, resp.text
     return resp.json()

@@ -21,6 +21,7 @@ from app.bases_service import (
 )
 from app.config import Settings
 from app.main import create_app
+from tests.helpers import make_register_payload
 from app.plans import get_plan
 from worker.seed_cloud_bases import seed_cloud_bases
 from worker.sync_bases import (
@@ -61,7 +62,7 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
 def _register(client: TestClient, email: str, org_name: str, password: str = "SenhaForte#123") -> dict:
     resp = client.post(
         "/api/v1/auth/register",
-        json={"full_name": email.split("@")[0], "email": email, "password": password, "organization_name": org_name},
+        json=make_register_payload(email=email, org_name=org_name, password=password),
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
@@ -105,7 +106,13 @@ def test_b2_bases_require_auth_and_enforce_plan_rate_limit(tmp_path: Path):
     sess = _register(client, "eng-rl@obra.com.br", "Construtora RateLimit")
     headers = _auth(sess["access_token"])
 
-    # 60 requisições no plano FREE passam; a 61ª recebe 429
+    # Simula organização no plano legado FREE (60 req/min) para validar rate limit por plano
+    with app.state.session_factory() as db:
+        from app.models import Organization
+        org_row = db.get(Organization, sess["organization"]["id"])
+        org_row.plan_key = "FREE"
+        org_row.subscription_status = "ACTIVE"
+        db.commit()
     for _ in range(60):
         r = client.get("/api/bases", headers=headers)
         assert r.status_code == 200
@@ -635,7 +642,7 @@ def test_b2_alembic_0004_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
         rev_up1 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
     finally:
         conn.close()
-    assert rev_up1 == "0005_sprint_b3_jobs_portal_webhooks"
+    assert rev_up1 == "0006_antifraud_trial_7d_premium"
     assert {"budget_stages", "budget_items", "budget_revisions"}.issubset(tables_up1)
 
     down = subprocess.run(
@@ -666,4 +673,4 @@ def test_b2_alembic_0004_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
         rev_up2 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
     finally:
         conn.close()
-    assert rev_up2 == "0005_sprint_b3_jobs_portal_webhooks"
+    assert rev_up2 == "0006_antifraud_trial_7d_premium"

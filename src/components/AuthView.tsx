@@ -1,34 +1,47 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Building2,
   CheckCircle2,
+  CreditCard,
   Eye,
   EyeOff,
+  FileBadge2,
   KeyRound,
   Layers,
   Lock,
   Mail,
   Monitor,
   Moon,
+  Phone,
   ShieldCheck,
-  Sparkles,
   Sun,
   User,
-  WifiOff,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import {
-  createDemoSession,
   loginLocalAccount,
-  registerLocalAccount,
   resetLocalPassword,
   saveAuthSession,
   type AuthMode,
   type AuthSession,
 } from "../lib/authSession";
+import {
+  computeDeviceFingerprint,
+  detectCardBrand,
+  formatBrazilPhone,
+  formatCardExpiry,
+  formatCardNumber,
+  formatCpf,
+  isKnownTestCard,
+  isLuhnValid,
+  isValidBrazilPhone,
+  isValidCpf,
+  parseCardExpiry,
+  validateReliableEmail,
+} from "../lib/antifraud";
 import { forgotPassword } from "../lib/cloudApi";
 import { loginCloudAccount, registerCloudAccount } from "../lib/saasApi";
 import type { ThemeMode } from "../lib/theme";
@@ -45,6 +58,16 @@ interface AuthViewProps {
 
 type InternalTab = "login" | "register" | "forgot";
 
+const BRAND_LABELS: Record<string, string> = {
+  visa: "VISA",
+  mastercard: "MASTERCARD",
+  elo: "ELO",
+  amex: "AMEX",
+  hipercard: "HIPERCARD",
+  diners: "DINERS",
+  discover: "DISCOVER",
+};
+
 export const AuthView: React.FC<AuthViewProps> = ({
   initialMode,
   themeMode,
@@ -55,13 +78,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const { apiConfig, setCloudSession } = useApp();
   const [tab, setTab] = useState<InternalTab>(initialMode);
 
-  // Form fields
+  // Common + Register form fields
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
   const [company, setCompany] = useState("");
+  const [email, setEmail] = useState("");
+  const [cpf, setCpf] = useState("");
+  const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+
+  // Credit Card (trial validation — PCI-safe, never stored locally)
+  const [cardHolderName, setCardHolderName] = useState("");
+  const [cardNumber, setCardNumber] = useState("");
+  const [cardExpiry, setCardExpiry] = useState("");
+  const [cardCvv, setCardCvv] = useState("");
 
   // UI state
   const [loading, setLoading] = useState(false);
@@ -77,6 +108,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const cloudUrl = (apiConfig?.baseUrl ?? "").trim();
   const hasCloudApi = Boolean(apiConfig?.enabled && cloudUrl.length > 0);
   const ThemeIcon = themeMode === "dark" ? Moon : themeMode === "system" ? Monitor : Sun;
+
+  const cpfDigits = cpf.replace(/\D+/g, "");
+  const cpfValid = cpfDigits.length === 11 && isValidCpf(cpf);
+  const phoneDigits = phone.replace(/\D+/g, "");
+  const phoneValid = (phoneDigits.length === 10 || phoneDigits.length === 11) && isValidBrazilPhone(phone);
+  const cardBrand = useMemo(() => detectCardBrand(cardNumber), [cardNumber]);
 
   const switchTab = (next: InternalTab) => {
     setTab(next);
@@ -111,13 +148,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           onAuthenticated(session);
           return;
         } catch (cloudErr) {
-          const msg = cloudErr instanceof Error ? cloudErr.message : "Servidor em nuvem indisponível.";
-          const localAttempt = loginLocalAccount({ email, password });
-          if (localAttempt.ok && localAttempt.session) {
-            onAuthenticated(localAttempt.session);
-            return;
-          }
-          setError(`Não foi possível autenticar na nuvem (${msg}). Verifique suas credenciais ou use a conta demonstração.`);
+          const msg = cloudErr instanceof Error ? cloudErr.message : "Credenciais inválidas ou servidor indisponível.";
+          setError(msg);
           return;
         }
       }
@@ -137,59 +169,104 @@ export const AuthView: React.FC<AuthViewProps> = ({
     e.preventDefault();
     setError(null);
     setInfo(null);
+
+    // Validações imediatas no cliente (espelham o backend antifraude)
+    if (name.trim().length < 2) {
+      setError("Informe seu nome completo.");
+      return;
+    }
+    if (company.trim().length < 2) {
+      setError("Informe o nome da sua empresa ou construtora.");
+      return;
+    }
+    const emailCheck = validateReliableEmail(email);
+    if (!emailCheck.ok) {
+      setError(emailCheck.error ?? "Informe um e-mail confiável válido.");
+      return;
+    }
+    if (!isValidCpf(cpf)) {
+      setError("CPF inválido. Verifique os 11 dígitos informados.");
+      return;
+    }
+    if (!isValidBrazilPhone(phone)) {
+      setError("Telefone inválido. Informe DDD + número brasileiro válido.");
+      return;
+    }
+    if (password.length < 6) {
+      setError("A senha deve ter pelo menos 6 caracteres.");
+      return;
+    }
+    if (cardHolderName.trim().split(/\s+/).length < 2) {
+      setError("Informe o nome completo do titular impresso no cartão.");
+      return;
+    }
+    if (!cardBrand || !isLuhnValid(cardNumber)) {
+      setError("Número de cartão de crédito inválido ou bandeira não reconhecida.");
+      return;
+    }
+    if (isKnownTestCard(cardNumber)) {
+      setError("Cartão recusado: identificamos um cartão de teste ou gerado artificialmente. Use um cartão real.");
+      return;
+    }
+    const parsedExp = parseCardExpiry(cardExpiry);
+    if (!parsedExp) {
+      setError("Informe a validade do cartão no formato MM/AA.");
+      return;
+    }
+    const now = new Date();
+    if (parsedExp.year < now.getFullYear() || (parsedExp.year === now.getFullYear() && parsedExp.month < now.getMonth() + 1)) {
+      setError("Cartão vencido. Informe um cartão dentro da validade.");
+      return;
+    }
+    const cleanCvv = cardCvv.replace(/\D+/g, "");
+    const expectedCvv = cardBrand === "amex" ? 4 : 3;
+    if (cleanCvv.length !== expectedCvv || /^0+$/.test(cleanCvv)) {
+      setError(`CVV inválido (${expectedCvv} dígitos obrigatórios).`);
+      return;
+    }
+
+    if (!hasCloudApi) {
+      setError("A validação antifraude do teste grátis de 7 dias requer conexão com a API em nuvem.");
+      return;
+    }
+
     setLoading(true);
-
     try {
-      if (hasCloudApi) {
-        try {
-          const cloudSession = await registerCloudAccount(cloudUrl, {
-            email: email.trim().toLowerCase(),
-            password,
-            fullName: name.trim(),
-            organizationName: company.trim() || `Escritório ${name.trim()}`,
-          });
-          setCloudSession(cloudSession);
-          const session: AuthSession = {
-            id: cloudSession.userId,
-            name: cloudSession.fullName || name.trim(),
-            email: cloudSession.email,
-            company: cloudSession.organizationName,
-            mode: "cloud",
-            accessToken: cloudSession.accessToken,
-            createdAt: new Date().toISOString(),
-          };
-          saveAuthSession(session);
-          onAuthenticated(session);
-          return;
-        } catch (cloudErr) {
-          const msg = cloudErr instanceof Error ? cloudErr.message : "Falha ao conectar na nuvem.";
-          // Fallback seamlessly to local registration if cloud server is unreachable
-          const localRes = registerLocalAccount({
-            name,
-            email,
-            password,
-            company,
-          });
-          if (localRes.ok && localRes.session) {
-            onAuthenticated(localRes.session);
-            return;
-          }
-          setError(localRes.error ?? msg);
-          return;
-        }
-      }
-
-      const res = registerLocalAccount({
-        name,
-        email,
+      const cloudSession = await registerCloudAccount(cloudUrl, {
+        email: email.trim().toLowerCase(),
         password,
-        company,
+        fullName: name.trim(),
+        organizationName: company.trim(),
+        cpf: cpf.trim(),
+        phone: phone.trim(),
+        cardHolderName: cardHolderName.trim(),
+        cardNumber: cardNumber.replace(/\D+/g, ""),
+        cardExpMonth: parsedExp.month,
+        cardExpYear: parsedExp.year,
+        cardCvv: cleanCvv,
+        deviceFingerprint: computeDeviceFingerprint(),
       });
-      if (!res.ok || !res.session) {
-        setError(res.error ?? "Não foi possível criar a conta.");
-        return;
-      }
-      onAuthenticated(res.session);
+
+      // Limpa dados sensíveis do cartão da memória do formulário imediatamente
+      setCardNumber("");
+      setCardCvv("");
+      setCardExpiry("");
+
+      setCloudSession(cloudSession);
+      const session: AuthSession = {
+        id: cloudSession.userId,
+        name: cloudSession.fullName || name.trim(),
+        email: cloudSession.email,
+        company: cloudSession.organizationName,
+        mode: "cloud",
+        accessToken: cloudSession.accessToken,
+        createdAt: new Date().toISOString(),
+      };
+      saveAuthSession(session);
+      onAuthenticated(session);
+    } catch (cloudErr) {
+      const msg = cloudErr instanceof Error ? cloudErr.message : "Não foi possível concluir o cadastro.";
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -223,11 +300,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  const handleDemoAccess = () => {
-    const session = createDemoSession();
-    onAuthenticated(session);
-  };
-
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 lg:grid lg:grid-cols-12">
       {/* Left Architectural Branding Panel (Desktop) */}
@@ -258,250 +330,185 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
           <div className="mt-14 max-w-md">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/90 px-3 py-1 text-xs font-medium text-amber-300">
-              <Sparkles className="h-3.5 w-3.5" />
-              Plataforma completa de engenharia
+              <ShieldCheck className="h-3.5 w-3.5" />
+              7 dias grátis • Acesso total Premium
             </span>
-            <h1 className="mt-5 text-3xl font-extrabold leading-tight tracking-tight text-white">
-              Engenharia de custos sob controle, do orçamento à medição final.
+            <h1 className="mt-5 text-3xl font-bold leading-tight tracking-tight text-white">
+              Orçamentos oficiais SINAPI 27 UFs com precisão de engenharia.
             </h1>
-            <p className="mt-4 text-sm leading-relaxed text-slate-400">
-              Entre para acessar suas obras, planilhas EAP, orçamento paramétrico CUB, Valor Agregado (EVM) e Portal do Cliente.
+            <p className="mt-4 text-sm leading-relaxed text-slate-300">
+              Teste todos os recursos do plano Premium por 7 dias sem cobrança hoje. Após o período de teste, continue com a assinatura Premium.
             </p>
           </div>
 
-          <ul className="mt-10 space-y-4 text-sm text-slate-300">
-            <li className="flex items-start gap-3">
-              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-blue-400 ring-1 ring-slate-800">
-                <Layers className="h-4 w-4" />
-              </span>
-              <div>
-                <div className="font-semibold text-white">Bases SINAPI, SEINFRA &amp; BDI TCU</div>
-                <div className="text-xs text-slate-400">Cálculo exato em Decimal.js e auditoria pré-licitação.</div>
-              </div>
-            </li>
-            <li className="flex items-start gap-3">
-              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-emerald-400 ring-1 ring-slate-800">
-                <ShieldCheck className="h-4 w-4" />
-              </span>
-              <div>
-                <div className="font-semibold text-white">Gantt CPM, EVM &amp; Lei 14.133</div>
-                <div className="text-xs text-slate-400">Controle físico-financeiro e mapa comparativo de propostas.</div>
-              </div>
-            </li>
-            <li className="flex items-start gap-3">
-              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-amber-400 ring-1 ring-slate-800">
-                <WifiOff className="h-4 w-4" />
-              </span>
-              <div>
-                <div className="font-semibold text-white">100% Offline em Obra &amp; Nuvem</div>
-                <div className="text-xs text-slate-400">Seus orçamentos ficam salvos com segurança no navegador ou API.</div>
-              </div>
-            </li>
+          <ul className="mt-10 space-y-3.5 text-sm text-slate-300">
+            {[
+              "Base real SINAPI 2026-11 nas 27 UFs (5.038 insumos e 10.757 composições)",
+              "BDI TCU (Acórdão 2622/2013), Encargos Sociais, Curva ABC e EAP",
+              "Validação antifraude PCI-DSS: R$ 0,00 hoje e nenhum número de cartão salvo",
+              "Importação BIM/IFC, Gantt CPM, RDO, Medições e Relatórios PDF/Excel",
+            ].map((item) => (
+              <li key={item} className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>{item}</span>
+              </li>
+            ))}
           </ul>
         </div>
 
-        <div className="relative z-10 border-t border-slate-800/80 pt-5 text-xs text-slate-500">
-          © {new Date().getFullYear()} OrçaObras Pro • Padrão CAIXA / TCU 2622/2013
+        <div className="relative z-10 flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4 text-xs text-slate-300">
+          <Layers className="h-5 w-5 shrink-0 text-brand-400" />
+          <div>
+            <p className="font-semibold text-white">Proteção antifraude de 12 meses</p>
+            <p className="mt-0.5 text-slate-400">
+              1 teste grátis por pessoa/empresa a cada 12 meses, protegido por fingerprint criptográfico seguro.
+            </p>
+          </div>
         </div>
       </aside>
 
-      {/* Right Auth Card Panel */}
-      <main className="flex min-h-screen flex-col lg:col-span-7">
-        {/* Top bar */}
-        <div className="flex items-center justify-between px-4 py-4 sm:px-8">
+      {/* Right Auth Column */}
+      <main className="flex min-h-screen flex-col justify-between px-4 py-6 sm:px-8 lg:col-span-7 lg:px-12">
+        <div className="flex items-center justify-between">
           <button
             type="button"
             onClick={onBackToLanding}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
           >
-            <ArrowLeft className="h-4 w-4" />
-            <span>Voltar para o início</span>
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Voltar ao início</span>
           </button>
 
-          <div className="flex items-center gap-2">
-            <div className="lg:hidden">
-              <BrandLogo size="sm" variant="auto" compact />
-            </div>
-            <button
-              type="button"
-              onClick={onCycleTheme}
-              title={`Alternar tema (${getThemeLabel(themeMode)})`}
-              aria-label="Alternar tema"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <ThemeIcon className="h-4 w-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onCycleTheme}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+            title={`Tema atual: ${getThemeLabel(themeMode)}`}
+          >
+            <ThemeIcon className="h-3.5 w-3.5" />
+            <span>{getThemeLabel(themeMode)}</span>
+          </button>
         </div>
 
-        {/* Centered Card */}
-        <div className="flex flex-1 items-center justify-center px-4 pb-12 pt-4 sm:px-8">
-          <div className="w-full max-w-md">
-            <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-xl shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900 sm:p-8">
-              {/* Segmented Tabs */}
-              {tab !== "forgot" ? (
-                <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-950">
-                  <button
-                    type="button"
-                    onClick={() => switchTab("login")}
-                    className={`rounded-lg py-2 text-sm font-semibold transition-all ${
-                      tab === "login"
-                        ? "bg-white text-slate-950 shadow-xs dark:bg-slate-800 dark:text-white"
-                        : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                    }`}
-                  >
-                    Entrar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchTab("register")}
-                    className={`rounded-lg py-2 text-sm font-semibold transition-all ${
-                      tab === "register"
-                        ? "bg-white text-slate-950 shadow-xs dark:bg-slate-800 dark:text-white"
-                        : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                    }`}
-                  >
-                    Criar conta
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">Recuperar senha</h2>
-                  <button
-                    type="button"
-                    onClick={() => switchTab("login")}
-                    className="text-xs font-semibold text-brand-600 hover:underline dark:text-blue-400"
-                  >
-                    Voltar ao login
-                  </button>
-                </div>
-              )}
+        <div className="mx-auto my-6 w-full max-w-lg">
+          <div className="mb-5 flex justify-center lg:hidden">
+            <BrandLogo size="md" showSubtitle subtitle="OrçaObras Pro • SINAPI 27 UFs" />
+          </div>
 
-              <div className="mt-6">
-                {tab === "login" && (
-                  <>
-                    <h2 className="text-xl font-bold tracking-tight text-slate-950 dark:text-white">
-                      Acesse sua conta
-                    </h2>
-                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                      Entre para abrir seus orçamentos, cronogramas e medições.
-                    </p>
-                  </>
-                )}
-                {tab === "register" && (
-                  <>
-                    <h2 className="text-xl font-bold tracking-tight text-slate-950 dark:text-white">
-                      Crie sua conta gratuita
-                    </h2>
-                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                      Configure seu acesso em segundos — sem cartão de crédito.
-                    </p>
-                  </>
-                )}
-                {tab === "forgot" && (
-                  <p className="text-sm text-slate-500 dark:text-slate-400">
-                    {hasCloudApi
-                      ? "Informe seu e-mail para receber o link de redefinição da conta em nuvem."
-                      : "No modo local do navegador, informe seu e-mail cadastrado e defina uma nova senha."}
-                  </p>
-                )}
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-8">
+            {/* Tabs */}
+            <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-xs font-semibold dark:bg-slate-950">
+              <button
+                type="button"
+                onClick={() => switchTab("login")}
+                className={`rounded-lg py-2.5 transition-all ${
+                  tab === "login"
+                    ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                }`}
+              >
+                Entrar
+              </button>
+              <button
+                type="button"
+                onClick={() => switchTab("register")}
+                className={`rounded-lg py-2.5 transition-all ${
+                  tab === "register"
+                    ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                }`}
+              >
+                Criar conta (7 dias grátis)
+              </button>
+            </div>
+
+            {error && (
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
               </div>
+            )}
 
-              {error && (
-                <div
-                  role="alert"
-                  className="mt-5 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-                >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{error}</span>
+            {info && (
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{info}</span>
+              </div>
+            )}
+
+            {/* LOGIN FORM */}
+            {tab === "login" && (
+              <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
+                <div>
+                  <label htmlFor="auth-login-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    E-mail
+                  </label>
+                  <div className="relative mt-1.5">
+                    <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="auth-login-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="engenharia@construtora.com.br"
+                      className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
                 </div>
-              )}
 
-              {info && (
-                <div
-                  role="status"
-                  className="mt-5 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
-                >
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{info}</span>
-                </div>
-              )}
-
-              {/* LOGIN FORM */}
-              {tab === "login" && (
-                <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
-                  <div>
-                    <label htmlFor="auth-login-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      E-mail profissional
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="auth-login-pass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Senha
                     </label>
-                    <div className="relative mt-1.5">
-                      <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        id="auth-login-email"
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="engenharia@construtora.com.br"
-                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => switchTab("forgot")}
+                      className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
+                    >
+                      Esqueci minha senha
+                    </button>
                   </div>
-
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <label htmlFor="auth-login-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Senha
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => switchTab("forgot")}
-                        className="text-xs font-semibold text-brand-600 hover:underline dark:text-blue-400"
-                      >
-                        Esqueci minha senha
-                      </button>
-                    </div>
-                    <div className="relative mt-1.5">
-                      <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        id="auth-login-password"
-                        type={showPassword ? "text" : "password"}
-                        required
-                        autoComplete="current-password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                      >
-                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
+                  <div className="relative mt-1.5">
+                    <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="auth-login-pass"
+                      type={showPassword ? "text" : "password"}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Sua senha"
+                      className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
                   </div>
+                </div>
 
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 disabled:opacity-60"
-                  >
-                    <span>{loading ? "Entrando..." : "Entrar na plataforma"}</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </form>
-              )}
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 disabled:opacity-60"
+                >
+                  <span>{loading ? "Entrando..." : "Entrar na minha conta"}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </form>
+            )}
 
-              {/* REGISTER FORM */}
-              {tab === "register" && (
-                <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-3.5">
+            {/* REGISTER FORM (7-DAY TRIAL + ANTIFRAUD) */}
+            {tab === "register" && (
+              <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-3.5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label htmlFor="auth-reg-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Nome completo
+                      Nome completo *
                     </label>
                     <div className="relative mt-1">
                       <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -509,175 +516,300 @@ export const AuthView: React.FC<AuthViewProps> = ({
                         id="auth-reg-name"
                         type="text"
                         required
-                        autoComplete="name"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="Eng. Lucas Moreira"
-                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="auth-reg-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      E-mail profissional
-                    </label>
-                    <div className="relative mt-1">
-                      <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        id="auth-reg-email"
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="engenharia@construtora.com.br"
-                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        placeholder="João da Silva"
+                        className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                       />
                     </div>
                   </div>
 
                   <div>
                     <label htmlFor="auth-reg-company" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Empresa ou CREA/CAU <span className="font-normal text-slate-400">(opcional)</span>
+                      Empresa / Construtora *
                     </label>
                     <div className="relative mt-1">
                       <Building2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                       <input
                         id="auth-reg-company"
                         type="text"
-                        autoComplete="organization"
+                        required
                         value={company}
                         onChange={(e) => setCompany(e.target.value)}
-                        placeholder="Construtora Horizonte • CREA-CE"
-                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        placeholder="Construtora Horizonte"
+                        className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                       />
                     </div>
                   </div>
+                </div>
 
+                <div>
+                  <label htmlFor="auth-reg-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    E-mail confiável *
+                  </label>
+                  <div className="relative mt-1">
+                    <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="auth-reg-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="nome@gmail.com ou engenharia@empresa.com.br"
+                      className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    E-mails temporários são bloqueados; variações com pontos, +alias ou subdomínios contam como o mesmo e-mail.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label htmlFor="auth-reg-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Senha <span className="font-normal text-slate-400">(mín. 6 caracteres)</span>
-                    </label>
-                    <div className="relative mt-1">
-                      <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        id="auth-reg-password"
-                        type={showPassword ? "text" : "password"}
-                        required
-                        minLength={6}
-                        autoComplete="new-password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Crie uma senha segura"
-                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                      >
-                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 disabled:opacity-60"
-                  >
-                    <span>{loading ? "Criando conta..." : "Criar conta gratuita"}</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </form>
-              )}
-
-              {/* FORGOT PASSWORD FORM */}
-              {tab === "forgot" && (
-                <form onSubmit={handleForgotSubmit} className="mt-5 space-y-4">
-                  <div>
-                    <label htmlFor="auth-forgot-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      E-mail cadastrado
-                    </label>
-                    <div className="relative mt-1.5">
-                      <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        id="auth-forgot-email"
-                        type="email"
-                        required
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="engenharia@construtora.com.br"
-                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                    </div>
-                  </div>
-
-                  {!hasCloudApi && (
-                    <div>
-                      <label htmlFor="auth-forgot-newpass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Nova senha local
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="auth-reg-cpf" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        CPF *
                       </label>
-                      <div className="relative mt-1.5">
-                        <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      {cpfDigits.length === 11 && (
+                        <span className={`text-[10px] font-semibold ${cpfValid ? "text-emerald-600" : "text-red-500"}`}>
+                          {cpfValid ? "CPF válido" : "CPF inválido"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative mt-1">
+                      <FileBadge2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="auth-reg-cpf"
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={cpf}
+                        onChange={(e) => setCpf(formatCpf(e.target.value))}
+                        placeholder="000.000.000-00"
+                        className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="auth-reg-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Telefone / WhatsApp *
+                      </label>
+                      {phoneDigits.length >= 10 && (
+                        <span className={`text-[10px] font-semibold ${phoneValid ? "text-emerald-600" : "text-red-500"}`}>
+                          {phoneValid ? "Válido" : "Inválido"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative mt-1">
+                      <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="auth-reg-phone"
+                        type="tel"
+                        inputMode="tel"
+                        required
+                        value={phone}
+                        onChange={(e) => setPhone(formatBrazilPhone(e.target.value))}
+                        placeholder="(85) 99999-9999"
+                        className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="auth-reg-pass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Senha *
+                  </label>
+                  <div className="relative mt-1">
+                    <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="auth-reg-pass"
+                      type={showPassword ? "text" : "password"}
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Mínimo 6 caracteres"
+                      className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Credit card validation box */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+                      <CreditCard className="h-4 w-4 text-brand-600" />
+                      Validação de Cartão (R$ 0,00 hoje)
+                    </span>
+                    {cardBrand && (
+                      <span className="rounded bg-slate-900 px-2 py-0.5 text-[10px] font-bold tracking-wider text-white dark:bg-brand-600">
+                        {BRAND_LABELS[cardBrand] ?? cardBrand.toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 space-y-2.5">
+                    <div>
+                      <label htmlFor="auth-card-holder" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        Nome do titular (como no cartão) *
+                      </label>
+                      <input
+                        id="auth-card-holder"
+                        type="text"
+                        required
+                        value={cardHolderName}
+                        onChange={(e) => setCardHolderName(e.target.value)}
+                        placeholder="JOAO DA SILVA"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="auth-card-number" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        Número do cartão de crédito *
+                      </label>
+                      <input
+                        id="auth-card-number"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="cc-number"
+                        required
+                        value={cardNumber}
+                        onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
+                        placeholder="0000 0000 0000 0000"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="auth-card-exp" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          Validade (MM/AA) *
+                        </label>
                         <input
-                          id="auth-forgot-newpass"
-                          type={showPassword ? "text" : "password"}
+                          id="auth-card-exp"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="cc-exp"
                           required
-                          minLength={6}
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="Mínimo 6 caracteres"
-                          className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          value={cardExpiry}
+                          onChange={(e) => setCardExpiry(formatCardExpiry(e.target.value))}
+                          placeholder="12/30"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="auth-card-cvv" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          CVV *
+                        </label>
+                        <input
+                          id="auth-card-cvv"
+                          type="password"
+                          inputMode="numeric"
+                          autoComplete="cc-csc"
+                          maxLength={4}
+                          required
+                          value={cardCvv}
+                          onChange={(e) => setCardCvv(e.target.value.replace(/\D+/g, "").slice(0, 4))}
+                          placeholder="123"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
                       </div>
                     </div>
-                  )}
+                  </div>
 
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 disabled:opacity-60"
-                  >
+                  <p className="mt-2.5 flex items-start gap-1.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                    <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
                     <span>
-                      {loading
-                        ? "Processando..."
-                        : hasCloudApi
-                        ? "Enviar instruções"
-                        : "Redefinir senha"}
+                      <strong>Cobrança R$ 0,00 hoje.</strong> Validação antifraude contra cartões gerados. Segurança PCI-DSS:
+                      o número do cartão nunca é salvo — armazenamos apenas um fingerprint criptográfico por 12 meses.
                     </span>
-                  </button>
-                </form>
-              )}
-
-              {/* Divider + Subtle 1-Click Demo Access */}
-              <div className="relative my-6">
-                <div className="absolute inset-0 flex items-center" aria-hidden="true">
-                  <div className="w-full border-t border-slate-200 dark:border-slate-800" />
+                  </p>
                 </div>
-                <div className="relative flex justify-center text-xs">
-                  <span className="bg-white px-2.5 text-slate-400 dark:bg-slate-900">ou</span>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 disabled:opacity-60"
+                >
+                  <span>{loading ? "Validando e iniciando teste..." : "Iniciar teste grátis de 7 dias"}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </form>
+            )}
+
+            {/* FORGOT PASSWORD FORM */}
+            {tab === "forgot" && (
+              <form onSubmit={handleForgotSubmit} className="mt-5 space-y-4">
+                <div>
+                  <label htmlFor="auth-forgot-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    E-mail cadastrado
+                  </label>
+                  <div className="relative mt-1.5">
+                    <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="auth-forgot-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="engenharia@construtora.com.br"
+                      className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <button
-                type="button"
-                onClick={handleDemoAccess}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                <span>Acessar conta demonstração</span>
-              </button>
+                {!hasCloudApi && (
+                  <div>
+                    <label htmlFor="auth-forgot-newpass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Nova senha local
+                    </label>
+                    <div className="relative mt-1.5">
+                      <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="auth-forgot-newpass"
+                        type={showPassword ? "text" : "password"}
+                        required
+                        minLength={6}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Mínimo 6 caracteres"
+                        className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                )}
 
-              <p className="mt-4 text-center text-[11px] text-slate-400 dark:text-slate-500">
-                {hasCloudApi
-                  ? `Conectado à API em nuvem (${cloudUrl})`
-                  : "Modo local seguro — seus orçamentos permanecem no IndexedDB deste navegador."}
-              </p>
-            </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 disabled:opacity-60"
+                >
+                  <span>{loading ? "Processando..." : hasCloudApi ? "Enviar instruções" : "Redefinir senha"}</span>
+                </button>
+              </form>
+            )}
+
+            <p className="mt-5 text-center text-[11px] text-slate-400 dark:text-slate-500">
+              {hasCloudApi
+                ? `Conectado à API em nuvem (${cloudUrl})`
+                : "API em nuvem desconectada — verifique a configuração da API."}
+            </p>
           </div>
+        </div>
+
+        <div className="text-center text-[11px] text-slate-400">
+          OrçaObras Pro • Teste grátis de 7 dias → Plano Premium • PCI-DSS Safe
         </div>
       </main>
     </div>

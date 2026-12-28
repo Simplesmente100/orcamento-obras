@@ -1,4 +1,4 @@
-"""Catálogo de planos comerciais SaaS e verificação de cotas."""
+"""Catálogo de planos comerciais SaaS (Teste Grátis 7 dias -> Plano Premium) e verificação de cotas."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -22,36 +22,15 @@ class PlanSpec:
     audit_retention_days: int
     api_access: bool
     bases_rate_limit_per_min: int
+    trial_days: int
     features: list[str]
 
 
 PLANS: dict[str, PlanSpec] = {
-    "FREE": PlanSpec(
-        key="FREE",
-        name="Gratuito",
-        description="Ideal para avaliação e pequenas obras em escritório individual.",
-        price_monthly_brl="0.00",
-        price_annual_brl="0.00",
-        max_budgets=3,
-        max_members=1,
-        max_custom_bases=2,
-        cloud_sync=True,
-        monthly_auto_bases=False,
-        audit_retention_days=30,
-        api_access=False,
-        bases_rate_limit_per_min=60,
-        features=[
-            "Até 3 obras ativas",
-            "1 usuário (Proprietário)",
-            "Planilha EAP, BDI TCU, Curva ABC e Relatórios",
-            "Importação manual de bancos SQLite",
-            "Retenção de auditoria por 30 dias",
-        ],
-    ),
-    "PRO": PlanSpec(
-        key="PRO",
-        name="Profissional",
-        description="Para engenheiros orçamentistas, construtoras e escritórios técnicos.",
+    "PREMIUM": PlanSpec(
+        key="PREMIUM",
+        name="Premium",
+        description="Teste grátis por 7 dias com acesso completo; após o período, assinatura Premium.",
         price_monthly_brl="149.00",
         price_annual_brl="1490.00",
         max_budgets=50,
@@ -62,10 +41,12 @@ PLANS: dict[str, PlanSpec] = {
         audit_retention_days=365,
         api_access=True,
         bases_rate_limit_per_min=300,
+        trial_days=7,
         features=[
+            "7 dias de teste grátis com acesso total",
             "Até 50 obras ativas sincronizadas na nuvem",
             "Até 10 membros com papéis RBAC",
-            "Atualização mensal automatizada SINAPI/SEINFRA/SICRO/ORSE",
+            "Base oficial SINAPI 27 UFs e SEINFRA atualizadas",
             "Importação BIM/IFC, Gantt CPM, RDO, Compras e Financeiro",
             "Trilha de auditoria de 1 ano e pacote licitação CAIXA/TCU",
         ],
@@ -84,6 +65,7 @@ PLANS: dict[str, PlanSpec] = {
         audit_retention_days=1825,
         api_access=True,
         bases_rate_limit_per_min=1200,
+        trial_days=7,
         features=[
             "Até 500 obras ativas e 100 usuários com RBAC completo",
             "Todas as bases oficiais em PostgreSQL multi-schema",
@@ -94,9 +76,43 @@ PLANS: dict[str, PlanSpec] = {
     ),
 }
 
+# Compatibilidade interna para organizações legadas ou testes de retenção/cota antigos
+LEGACY_PLANS: dict[str, PlanSpec] = {
+    "PRO": PLANS["PREMIUM"],
+    "FREE": PlanSpec(
+        key="FREE",
+        name="Legado",
+        description="Plano legado descontinuado.",
+        price_monthly_brl="0.00",
+        price_annual_brl="0.00",
+        max_budgets=3,
+        max_members=1,
+        max_custom_bases=2,
+        cloud_sync=True,
+        monthly_auto_bases=False,
+        audit_retention_days=30,
+        api_access=False,
+        bases_rate_limit_per_min=60,
+        trial_days=0,
+        features=[],
+    ),
+}
+
+
+def normalize_plan_key(plan_key: str) -> str:
+    key = (plan_key or "PREMIUM").strip().upper()
+    if key == "PRO":
+        return "PREMIUM"
+    return key
+
 
 def get_plan(plan_key: str) -> PlanSpec:
-    return PLANS.get(plan_key.upper(), PLANS["FREE"])
+    key = (plan_key or "PREMIUM").strip().upper()
+    if key in PLANS:
+        return PLANS[key]
+    if key in LEGACY_PLANS:
+        return LEGACY_PLANS[key]
+    return PLANS["PREMIUM"]
 
 
 def list_plans_dict() -> list[dict[str, Any]]:

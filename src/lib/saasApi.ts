@@ -34,13 +34,27 @@ async function apiFetch<T>(
   });
   if (!resp.ok) {
     let detail = `Erro HTTP ${resp.status}`;
+    let code: string | undefined;
     try {
       const err = await resp.json();
-      if (err?.detail) detail = String(err.detail);
+      if (err?.detail) {
+        if (typeof err.detail === "string") {
+          detail = err.detail;
+        } else if (typeof err.detail === "object") {
+          detail = String(err.detail.message || err.detail.detail || detail);
+          if (err.detail.code) code = String(err.detail.code);
+        }
+      }
     } catch {
       // ignore non-json error body
     }
-    throw new Error(detail);
+    if (resp.status === 402 && code === "TRIAL_EXPIRED_PREMIUM_REQUIRED" && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("orcaobras:trial-expired", { detail: { message: detail, code } }));
+    }
+    const apiErr = new Error(detail) as Error & { status?: number; code?: string };
+    apiErr.status = resp.status;
+    apiErr.code = code;
+    throw apiErr;
   }
   if (resp.status === 204) {
     return undefined as T;
@@ -67,12 +81,18 @@ export function checkBackendHealth(baseUrl: string): Promise<HealthResponse> {
 interface RawAuthResponse {
   access_token: string;
   refresh_token: string;
+  card_verification_mode?: string;
+  card_brand?: string;
+  card_last4?: string;
   user: { id: string; email: string; full_name: string };
   organization: {
     id: string;
     name: string;
     plan_key: PlanKey;
-    subscription_status: "ACTIVE" | "TRIALING" | "PAST_DUE" | "CANCELED";
+    subscription_status: "ACTIVE" | "TRIALING" | "TRIAL_EXPIRED" | "PAST_DUE" | "CANCELED";
+    trial_ends_at?: string | null;
+    trial_days_remaining?: number;
+    trial_expired?: boolean;
   };
   role: UserRole;
 }
@@ -89,12 +109,35 @@ function mapSession(raw: RawAuthResponse): CloudSession {
     role: raw.role,
     planKey: raw.organization.plan_key,
     subscriptionStatus: raw.organization.subscription_status,
+    trialEndsAt: raw.organization.trial_ends_at ?? null,
+    trialDaysRemaining: raw.organization.trial_days_remaining ?? 0,
+    trialExpired: Boolean(raw.organization.trial_expired),
+    cardVerificationMode: raw.card_verification_mode,
+    cardBrand: raw.card_brand,
+    cardLast4: raw.card_last4,
   };
+}
+
+export interface RegisterCloudInput {
+  email: string;
+  password: string;
+  fullName: string;
+  organizationName: string;
+  cpf: string;
+  phone: string;
+  cardHolderName: string;
+  cardNumber?: string;
+  cardExpMonth?: number;
+  cardExpYear?: number;
+  cardCvv?: string;
+  stripeSetupIntentId?: string;
+  deviceFingerprint?: string;
+  cnpj?: string;
 }
 
 export async function registerCloudAccount(
   baseUrl: string,
-  input: { email: string; password: string; fullName: string; organizationName: string; cnpj?: string }
+  input: RegisterCloudInput
 ): Promise<CloudSession> {
   const raw = await apiFetch<RawAuthResponse>(baseUrl, "/api/v1/auth/register", {
     method: "POST",
@@ -103,6 +146,15 @@ export async function registerCloudAccount(
       password: input.password,
       full_name: input.fullName,
       organization_name: input.organizationName,
+      cpf: input.cpf,
+      phone: input.phone,
+      card_holder_name: input.cardHolderName,
+      card_number: input.cardNumber || null,
+      card_exp_month: input.cardExpMonth ?? null,
+      card_exp_year: input.cardExpYear ?? null,
+      card_cvv: input.cardCvv || null,
+      stripe_setup_intent_id: input.stripeSetupIntentId || null,
+      device_fingerprint: input.deviceFingerprint || null,
       cnpj: input.cnpj || null,
     }),
   });
@@ -249,7 +301,7 @@ export function createCloudCheckout(
   input: {
     planKey: PlanKey;
     billingCycle: BillingCycle;
-    provider: BillingProvider;
+    provider?: BillingProvider | "AUTO";
     paymentMethod: PaymentMethod;
   }
 ): Promise<CheckoutApiResponse> {
@@ -261,7 +313,7 @@ export function createCloudCheckout(
       body: JSON.stringify({
         plan_key: input.planKey,
         billing_cycle: input.billingCycle,
-        provider: input.provider,
+        provider: input.provider ?? "AUTO",
         payment_method: input.paymentMethod,
       }),
     },

@@ -76,7 +76,14 @@ const ViewSkeleton: React.FC = () => (
 );
 
 const AppShell: React.FC = () => {
-  const { activeTab, setActiveTab, company, activeBudget, budgets, importedBases, setCloudSession } = useApp();
+  const { activeTab, setActiveTab, company, activeBudget, budgets, importedBases, setCloudSession , saas } = useApp();
+  const [trialExpiredBlocked, setTrialExpiredBlocked] = useState(false);
+
+  useEffect(() => {
+    const onTrialExpired = () => setTrialExpiredBlocked(true);
+    window.addEventListener("orcaobras:trial-expired", onTrialExpired);
+    return () => window.removeEventListener("orcaobras:trial-expired", onTrialExpired);
+  }, []);
 
   const [portalSnapshot, setPortalSnapshot] = useState<ClientPortalSnapshot | null>(() => {
     if (typeof window === "undefined") return null;
@@ -389,7 +396,49 @@ const AppShell: React.FC = () => {
         authSession={authSession}
         onLogout={handleLogout}
       >
-        <Suspense fallback={<ViewSkeleton />}>{renderActiveView()}</Suspense>
+        {saas.cloudSession?.subscriptionStatus === "TRIALING" && !saas.cloudSession?.trialExpired && !trialExpiredBlocked && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+            <span>
+              <strong>Teste Grátis:</strong> {saas.cloudSession.trialDaysRemaining ?? 7} dia(s) restante(s) no Plano Premium.
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab("planos")}
+              className="rounded-lg bg-brand-600 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-700"
+            >
+              Assinar Plano Premium
+            </button>
+          </div>
+        )}
+
+        {(Boolean(saas.cloudSession?.trialExpired) || trialExpiredBlocked) && activeTab !== "planos" ? (
+          <div className="mx-auto my-12 max-w-lg rounded-2xl border border-red-200 bg-white p-8 text-center shadow-sm dark:border-red-900/50 dark:bg-slate-900">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+              Período de teste encerrado
+            </h2>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              Seu teste grátis de 7 dias no OrçaObras Pro terminou. Assine o <strong>Plano Premium</strong> para reativar imediatamente o acesso às suas obras e à base SINAPI 27 UFs.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveTab("planos")}
+                className="rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-700"
+              >
+                Assinar Plano Premium
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+              >
+                Sair
+              </button>
+            </div>
+          </div>
+        ) : (
+          <Suspense fallback={<ViewSkeleton />}>{renderActiveView()}</Suspense>
+        )}
       </Layout>
 
       {wizardOpen && (
