@@ -60,6 +60,8 @@ import { swapItemSource } from "../lib/databaseSwap";
 import { PriceDisplay } from "./PriceDisplay";
 import { MemoriaCalculoDrawer } from "./MemoriaCalculoDrawer";
 import { DataBaseSwapModal } from "./DataBaseSwapModal";
+import { BR_UFS, apiSearchCompositions, apiSearchItems } from "../lib/apiClient";
+import { SINAPI_CLOUD_TOTAL_COMPOSITIONS, SINAPI_CLOUD_TOTAL_ITEMS, SINAPI_REF_2026_11 } from "../data/sinapi202611Excerpt";
 import { RevisionsModal } from "./RevisionsModal";
 import { RoundingDiscountModal } from "./RoundingDiscountModal";
 import { ImportPlanilhaModal } from "./ImportPlanilhaModal";
@@ -77,7 +79,7 @@ const OVERSCAN = 12;
 const CATALOG_PAGE_SIZE = 50;
 
 export const PlanilhaView: React.FC = () => {
-  const { activeBudget, updateBudget, bases, setActiveTab } = useApp();
+  const { activeBudget, updateBudget, bases, setActiveTab, apiConfig, saas } = useApp();
 
   // Undo/Redo history scoped per activeBudget.id
   const [history, setHistory] = useState<HistoryState<BudgetStage[]>>(() =>
@@ -600,7 +602,101 @@ export const PlanilhaView: React.FC = () => {
     setCatalogModal({ mode, stageId, swapItemId });
   };
 
-  const catalogAllMatches = useMemo(() => {
+  const cloudAccessToken = saas.cloudSession?.accessToken ?? null;
+  const isCloudSinapiActive = Boolean(
+    catalogModal &&
+      apiConfig.enabled &&
+      apiConfig.baseUrl &&
+      cloudAccessToken &&
+      searchBaseKey === "sinapi" &&
+      searchRefKey === SINAPI_REF_2026_11
+  );
+  const [cloudMatches, setCloudMatches] = useState<
+    Array<{
+      code: string;
+      description: string;
+      unit: string;
+      category: string;
+      price: string | null;
+      status: PriceStatus;
+    }> | null
+  >(null);
+  const [cloudLoading, setCloudLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isCloudSinapiActive || !cloudAccessToken) {
+      setCloudMatches(null);
+      setCloudLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setCloudLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        if (searchKind === "COMPOSICAO") {
+          const rows = await apiSearchCompositions(
+            apiConfig.baseUrl,
+            "sinapi",
+            {
+              reference_key: searchRefKey,
+              region: searchRegion,
+              regime: searchRegime,
+              q: searchQuery,
+              limit: 80,
+            },
+            cloudAccessToken
+          );
+          if (!cancelled) {
+            setCloudMatches(
+              rows.map((r) => ({
+                code: r.code,
+                description: r.description,
+                unit: r.unit,
+                category: r.category ?? "SERVICO",
+                price: r.base_unit_cost,
+                status: normalizePriceStatus(r.price_status, r.base_unit_cost),
+              }))
+            );
+          }
+        } else {
+          const rows = await apiSearchItems(
+            apiConfig.baseUrl,
+            "sinapi",
+            {
+              reference_key: searchRefKey,
+              region: searchRegion,
+              regime: searchRegime,
+              q: searchQuery,
+              limit: 80,
+            },
+            cloudAccessToken
+          );
+          if (!cancelled) {
+            setCloudMatches(
+              rows.map((r) => ({
+                code: r.code,
+                description: r.description,
+                unit: r.unit,
+                category: String(r.category ?? "MATERIAL"),
+                price: r.unit_price,
+                status: normalizePriceStatus(r.price_status, r.unit_price),
+              }))
+            );
+          }
+        }
+      } catch {
+        if (!cancelled) setCloudMatches(null);
+      } finally {
+        if (!cancelled) setCloudLoading(false);
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isCloudSinapiActive, cloudAccessToken, apiConfig.baseUrl, searchKind, searchRefKey, searchRegion, searchRegime, searchQuery]);
+
+  const localCatalogAllMatches = useMemo(() => {
     if (!catalogModal || !selectedSearchBase) return [];
     const q = normSearch(searchQuery);
 
@@ -669,7 +765,8 @@ export const PlanilhaView: React.FC = () => {
     }
   }, [catalogModal, selectedSearchBase, searchKind, searchRefKey, searchRegion, searchRegime, searchQuery]);
 
-  const totalCatalogPages = Math.max(1, Math.ceil(catalogAllMatches.length / CATALOG_PAGE_SIZE));
+  const catalogAllMatches = isCloudSinapiActive && cloudMatches !== null ? cloudMatches : localCatalogAllMatches;
+    const totalCatalogPages = Math.max(1, Math.ceil(catalogAllMatches.length / CATALOG_PAGE_SIZE));
   const catalogPageItems = useMemo(() => {
     const start = (catalogPage - 1) * CATALOG_PAGE_SIZE;
     return catalogAllMatches.slice(start, start + CATALOG_PAGE_SIZE);
@@ -1509,9 +1606,22 @@ export const PlanilhaView: React.FC = () => {
                     ? "Trocar Insumo / Serviço entre Fontes"
                     : "Inserir Item das Bases de Preços"}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Busca paginada otimizada para catálogos extensos (SINAPI, SEINFRA, SICRO, Base Própria).
-                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-slate-500">
+                    Busca paginada em catálogos oficiais (SINAPI 2026-11, SEINFRA, Base Própria).
+                  </p>
+                  {isCloudSinapiActive ? (
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                      {cloudLoading
+                        ? "Consultando nuvem..."
+                        : `Base Completa em Nuvem · ${SINAPI_CLOUD_TOTAL_ITEMS.toLocaleString("pt-BR")} ins. / ${SINAPI_CLOUD_TOTAL_COMPOSITIONS.toLocaleString("pt-BR")} comp. · 27 UFs`}
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                      Recorte Local Offline
+                    </span>
+                  )}
+                </div>
               </div>
               <button
                 onClick={() => setCatalogModal(null)}
@@ -1563,7 +1673,7 @@ export const PlanilhaView: React.FC = () => {
                 onChange={(e) => setSearchRegion(e.target.value)}
                 className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs md:col-span-1"
               >
-                {(selectedSearchBase?.regions ?? ["CE"]).map((uf) => (
+                {(isCloudSinapiActive ? [...BR_UFS] : selectedSearchBase?.regions ?? ["CE"]).map((uf) => (
                   <option key={uf} value={uf}>
                     {uf}
                   </option>

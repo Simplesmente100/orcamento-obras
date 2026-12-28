@@ -163,6 +163,14 @@ export function deleteMedia(
   );
 }
 
-export function getCloudBasesStatus(baseUrl: string): Promise<CloudBasesCatalogStatus> {
-  return requestJson<CloudBasesCatalogStatus>(baseUrl, "/api/bases/catalog/status");
+export function getCloudBasesStatus(
+  baseUrl: string,
+  accessToken?: string | null
+): Promise<CloudBasesCatalogStatus> {
+  return requestJson<CloudBasesCatalogStatus>(
+    baseUrl,
+    "/api/bases/catalog/status",
+    {},
+    accessToken
+  );
 }

@@ -9,6 +9,8 @@ import type {
 } from "../types";
 import { d, Decimal, normSearch } from "../lib/decimal";
 import { resolveCompositionTree } from "../lib/compositions";
+import { SINAPI_2026_11_EXCERPT, SINAPI_REF_2026_11 } from "./sinapi202611Excerpt";
+export { SINAPI_REF_2026_11 };
 
 export const SINAPI_REF_JAN = "2026-01|BR|ALL";
 export const SINAPI_REF_FEV = "2026-02|BR|ALL";
@@ -531,10 +533,10 @@ const SEINFRA_COMPS: SeedComp[] = [
   },
 ];
 
-export const DEMO_BASES: PriceBaseDataset[] = [
-  buildMultiRefDataset(
+function buildSinapiBaseWithReal202611(): PriceBaseDataset {
+  const base = buildMultiRefDataset(
     "sinapi",
-    "SINAPI — Base de Demonstração (2026-01 e 2026-02)",
+    "SINAPI (CAIXA/IBGE) — 2026-11 (Recorte Local)",
     [
       {
         reference_key: SINAPI_REF_JAN,
@@ -559,11 +561,24 @@ export const DEMO_BASES: PriceBaseDataset[] = [
         },
       },
     ],
-    ["CE", "PI", "SP"],
+    ["CE", "PI", "SP", "RJ", "MG", "BA"],
     SINAPI_INSUMOS,
     SINAPI_COMPS,
     true
-  ),
+  );
+  return {
+    ...base,
+    references: [SINAPI_2026_11_EXCERPT.reference, ...base.references],
+    items: [...SINAPI_2026_11_EXCERPT.items, ...base.items],
+    item_prices: [...SINAPI_2026_11_EXCERPT.item_prices, ...base.item_prices],
+    compositions: [...SINAPI_2026_11_EXCERPT.compositions, ...base.compositions],
+    composition_items: [...SINAPI_2026_11_EXCERPT.composition_items, ...base.composition_items],
+    composition_prices: [...SINAPI_2026_11_EXCERPT.composition_prices, ...base.composition_prices],
+  };
+}
+
+export const DEMO_BASES: PriceBaseDataset[] = [
+  buildSinapiBaseWithReal202611(),
   buildMultiRefDataset(
     "seinfra_ce",
     "SEINFRA/CE — Base de Demonstração (Tab. 028.1)",

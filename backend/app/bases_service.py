@@ -267,6 +267,189 @@ def validate_catalog_entry(
     return entry
 
 
+
+import fcntl
+import gzip
+import hashlib
+import os
+import shutil
+import urllib.request
+
+_HYDRATE_LOCKS_GUARD = threading.Lock()
+_HYDRATE_LOCKS: dict[str, threading.Lock] = {}
+_VERIFIED_SQLITE_STAT: dict[str, tuple[int, int]] = {}
+
+
+def _get_hydrate_lock(key: str) -> threading.Lock:
+    with _HYDRATE_LOCKS_GUARD:
+        lock = _HYDRATE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _HYDRATE_LOCKS[key] = lock
+        return lock
+
+
+def stage_writable_bases_dir(bundled_dir: Path, target_dir: Path) -> Path:
+    """Prepara diretório gravável de bases (ex.: /tmp/orcaobras_bases na Vercel) copiando catalog.json e SQLites locais válidos."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    catalog_src = bundled_dir / "catalog.json"
+    catalog_dst = target_dir / "catalog.json"
+    catalog_data: dict[str, Any] = {}
+    if catalog_src.exists():
+        catalog_bytes = catalog_src.read_bytes()
+        if not catalog_dst.exists() or catalog_dst.read_bytes() != catalog_bytes:
+            tmp_cat = target_dir / f".catalog.json.tmp.{os.getpid()}"
+            tmp_cat.write_bytes(catalog_bytes)
+            os.replace(tmp_cat, catalog_dst)
+        try:
+            catalog_data = json.loads(catalog_bytes.decode("utf-8"))
+        except Exception:
+            catalog_data = {}
+
+    remote_entries: dict[str, dict[str, Any]] = {}
+    for entry in catalog_data.get("bases", []):
+        db_name = str(entry.get("database") or entry.get("file") or "")
+        if db_name:
+            remote_entries[db_name] = entry
+
+    for sqlite_file in bundled_dir.glob("*.sqlite"):
+        entry = remote_entries.get(sqlite_file.name, {})
+        expected_size = entry.get("database_size_bytes")
+        has_remote = bool(entry.get("download_url"))
+        if has_remote and isinstance(expected_size, int) and sqlite_file.stat().st_size != expected_size:
+            # Não copiar seed reduzido quando a base real será hidratada via download_url
+            continue
+        dst = target_dir / sqlite_file.name
+        if not dst.exists() or dst.stat().st_size != sqlite_file.stat().st_size:
+            tmp_dst = target_dir / f".{sqlite_file.name}.tmp.{os.getpid()}"
+            shutil.copy2(sqlite_file, tmp_dst)
+            os.replace(tmp_dst, dst)
+
+    return target_dir
+
+
+def _remote_hydration_enabled(source_key: str) -> bool:
+    if source_key == "sinapi" and os.environ.get("ORCAOBRAS_SINAPI_GZ_URL"):
+        return True
+    env_flag = os.environ.get("ORCAOBRAS_ENABLE_REMOTE_BASES_HYDRATION")
+    if env_flag is not None:
+        return env_flag.strip().lower() in ("1", "true", "yes")
+    return bool(os.environ.get("VERCEL"))
+
+
+def _resolve_download_url(entry: dict[str, Any], source_key: str) -> str | None:
+    if source_key == "sinapi":
+        override = (os.environ.get("ORCAOBRAS_SINAPI_GZ_URL") or "").strip()
+        if override:
+            return override
+    url = str(entry.get("download_url") or "").strip()
+    return url or None
+
+
+def _sqlite_matches_entry(db_path: Path, entry: dict[str, Any]) -> bool:
+    if not db_path.exists():
+        return False
+    st = db_path.stat()
+    key = str(db_path.resolve())
+    cached_stat = _VERIFIED_SQLITE_STAT.get(key)
+    if cached_stat == (st.st_size, st.st_mtime_ns):
+        return True
+    expected_size = entry.get("database_size_bytes")
+    if isinstance(expected_size, int) and st.st_size != expected_size:
+        return False
+    expected_sha = str(entry.get("database_sha256") or "").strip().lower()
+    if expected_sha:
+        h = hashlib.sha256()
+        with db_path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        if h.hexdigest().lower() != expected_sha:
+            return False
+    _VERIFIED_SQLITE_STAT[key] = (st.st_size, st.st_mtime_ns)
+    return True
+
+
+def ensure_sqlite_hydrated(bases_dir: Path, entry: dict[str, Any], source_key: str, db_path: Path) -> Path:
+    """Baixa e descompacta a base SQLite (.sqlite.gz) sob demanda com lock, validação SHA-256 e rename atômico."""
+    if not _remote_hydration_enabled(source_key):
+        return db_path
+    download_url = _resolve_download_url(entry, source_key)
+    if not download_url:
+        return db_path
+    if _sqlite_matches_entry(db_path, entry):
+        return db_path
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_key = str(db_path.resolve())
+    tlock = _get_hydrate_lock(lock_key)
+    lock_file_path = db_path.parent / f".{source_key}.hydrate.lock"
+
+    with tlock:
+        with lock_file_path.open("w") as lock_fp:
+            fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
+            try:
+                if _sqlite_matches_entry(db_path, entry):
+                    return db_path
+
+                pid_tid = f"{os.getpid()}.{threading.get_ident()}"
+                tmp_gz = db_path.parent / f".{db_path.name}.gz.tmp.{pid_tid}"
+                tmp_sqlite = db_path.parent / f".{db_path.name}.tmp.{pid_tid}"
+                expected_gz_sha = str(entry.get("gzip_sha256") or "").strip().lower()
+                expected_db_sha = str(entry.get("database_sha256") or "").strip().lower()
+
+                logger.info("Hidratando base '%s' a partir de %s ...", source_key, download_url)
+                try:
+                    req = urllib.request.Request(
+                        download_url,
+                        headers={"User-Agent": "OrcaObrasPro-Backend/1.0"},
+                    )
+                    gz_hash = hashlib.sha256()
+                    with urllib.request.urlopen(req, timeout=120) as resp, tmp_gz.open("wb") as out_gz:
+                        while True:
+                            chunk = resp.read(256 * 1024)
+                            if not chunk:
+                                break
+                            gz_hash.update(chunk)
+                            out_gz.write(chunk)
+
+                    actual_gz_sha = gz_hash.hexdigest().lower()
+                    if expected_gz_sha and actual_gz_sha != expected_gz_sha:
+                        raise RuntimeError(
+                            f"SHA-256 inválido para {source_key}.sqlite.gz: esperado {expected_gz_sha}, obtido {actual_gz_sha}"
+                        )
+
+                    db_hash = hashlib.sha256()
+                    with gzip.open(tmp_gz, "rb") as gz_in, tmp_sqlite.open("wb") as out_db:
+                        while True:
+                            chunk = gz_in.read(256 * 1024)
+                            if not chunk:
+                                break
+                            db_hash.update(chunk)
+                            out_db.write(chunk)
+
+                    actual_db_sha = db_hash.hexdigest().lower()
+                    if expected_db_sha and actual_db_sha != expected_db_sha:
+                        raise RuntimeError(
+                            f"SHA-256 inválido para {source_key}.sqlite: esperado {expected_db_sha}, obtido {actual_db_sha}"
+                        )
+
+                    os.replace(tmp_sqlite, db_path)
+                    st = db_path.stat()
+                    _VERIFIED_SQLITE_STAT[str(db_path.resolve())] = (st.st_size, st.st_mtime_ns)
+                    logger.info("Base '%s' hidratada com sucesso (%d bytes).", source_key, st.st_size)
+                finally:
+                    for p in (tmp_gz, tmp_sqlite):
+                        try:
+                            if p.exists():
+                                p.unlink()
+                        except Exception:
+                            pass
+            finally:
+                fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
+
+    return db_path
+
+
 def resolve_sqlite_path(bases_dir: Path, entry: dict[str, Any], source_key: str) -> Path:
     db_value = str(entry.get("database") or "")
     if not db_value:
@@ -276,6 +459,11 @@ def resolve_sqlite_path(bases_dir: Path, entry: dict[str, Any], source_key: str)
         db_path = (bases_dir / db_path).resolve()
     else:
         db_path = db_path.resolve()
+    try:
+        db_path = ensure_sqlite_hydrated(bases_dir, entry, source_key, db_path)
+    except Exception as exc:
+        logger.exception("Falha ao hidratar base '%s': %s", source_key, exc)
+        raise HTTPException(status_code=503, detail=f"Falha ao hidratar base '{source_key}': {exc}")
     if not db_path.exists():
         raise HTTPException(status_code=404, detail=f"Arquivo SQLite da base '{source_key}' não encontrado.")
     return db_path
