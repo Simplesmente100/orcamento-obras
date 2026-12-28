@@ -166,6 +166,21 @@ export interface RoundingConfig {
   mode: RoundingMode;
 }
 
+export type PriceChangeAction = "MANUAL_OVERRIDE" | "RESTORE_OFFICIAL";
+
+export interface PriceChangeRecord {
+  id: string;
+  originalPrice: string | null;
+  newPrice: string | null;
+  changedAt: string;
+  changedBy: string;
+  justification: string;
+  referenceSource: string;
+  action: PriceChangeAction;
+}
+
+export type BudgetCompletionStatus = "DRAFT" | "READY" | "FINALIZED";
+
 export interface BudgetLineItem {
   id: string;
   kind: ItemKind;
@@ -187,7 +202,11 @@ export interface BudgetLineItem {
   memoryLines?: MemoryLine[];
   memorialDescritivo?: string;
   discountPercent?: string;
+  /** Trilha cronológica de alterações de preços manuais (Seção 2.2) */
+  priceHistory?: PriceChangeRecord[];
 }
+
+export type BudgetItem = BudgetLineItem;
 
 export interface BudgetStage {
   id: string;
@@ -279,6 +298,10 @@ export interface Budget {
   // Sprint 6B — Mapa Comparativo de Propostas de Empreiteiras
   bidProposals?: ContractorBidProposal[];
   winningProposalId?: string | null;
+  // Seção 2.3 — Status de conclusão e trava de integridade
+  completionStatus?: BudgetCompletionStatus;
+  finalizedAt?: string | null;
+  finalizedBy?: string | null;
   // Fase 4 — Sincronização em Nuvem
   cloudVersion?: number;
   cloudSyncedAt?: string | null;
@@ -308,6 +331,7 @@ export type ActiveTab =
   | "dashboard"
   | "orcamentos"
   | "planilha"
+  | "integridade"
   | "bim"
   | "composicoes"
   | "bdi"

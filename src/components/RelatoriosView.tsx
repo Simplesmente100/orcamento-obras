@@ -9,8 +9,7 @@ import {
   Square,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import { calculateBudget } from "../lib/budgetCalc";
-import { calculateTcuBdi } from "../lib/bdi";
+import { evaluateBudgetEngine } from "../lib/budgetEngine";
 import { exportBudgetToExcel } from "../lib/exportExcel";
 import {
   ALL_PDF_SECTIONS,
@@ -24,8 +23,17 @@ import { EditalAuditPanel } from "./EditalAuditPanel";
 export const RelatoriosView: React.FC = () => {
   const { activeBudget, bases, company } = useApp();
 
-  const summary = useMemo(() => calculateBudget(activeBudget), [activeBudget]);
-  const bdiStd = useMemo(() => calculateTcuBdi(activeBudget.bdiParams), [activeBudget.bdiParams]);
+  const engine = useMemo(
+    () =>
+      evaluateBudgetEngine(activeBudget, bases, {
+        includeAbc: false,
+        includeIntegrity: true,
+        includeCompositions: false,
+      }),
+    [activeBudget, bases]
+  );
+  const summary = engine.summary;
+  const bdiStd = engine.bdi.standard;
 
   const [selectedPdfSections, setSelectedPdfSections] = useState<PdfSectionKey[]>([
     "capa",

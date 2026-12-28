@@ -35,6 +35,7 @@ const OnboardingWizard = lazy(() => import("./components/OnboardingWizard").then
 const HelpShortcutsModal = lazy(() => import("./components/HelpShortcutsModal").then((m) => ({ default: m.HelpShortcutsModal })));
 const BudgetsView = lazy(() => import("./components/BudgetsView").then((m) => ({ default: m.BudgetsView })));
 const PlanilhaView = lazy(() => import("./components/PlanilhaView").then((m) => ({ default: m.PlanilhaView })));
+const IntegridadeView = lazy(() => import("./components/IntegridadeView").then((m) => ({ default: m.IntegridadeView })));
 const BimImportView = lazy(() => import("./components/BimImportView").then((m) => ({ default: m.BimImportView })));
 const ComposicoesView = lazy(() => import("./components/ComposicoesView").then((m) => ({ default: m.ComposicoesView })));
 const BdiView = lazy(() => import("./components/BdiView").then((m) => ({ default: m.BdiView })));
@@ -339,6 +340,8 @@ const AppShell: React.FC = () => {
         return <BudgetsView />;
       case "planilha":
         return <PlanilhaView />;
+      case "integridade":
+        return <IntegridadeView />;
       case "parametrico-cub":
         return <CubParametricView />;
       case "bim":

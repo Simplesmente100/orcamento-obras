@@ -1,10 +1,9 @@
 import type ExcelJS from "exceljs";
 import type { Budget, CompanySettings, PriceBaseDataset } from "../types";
-import { calculateBudget, getBudgetRounding } from "./budgetCalc";
-import { calculateAbcInputs, calculateAbcServices } from "./curvaAbc";
+import { getBudgetRounding } from "./budgetCalc";
+import { evaluateBudgetEngine } from "./budgetEngine";
 import { calculateSchedule } from "./schedule";
 import { calculateBulletin } from "./measurements";
-import { calculateTcuBdi } from "./bdi";
 import { calculateEncargosTotals } from "./encargos";
 import { resolveCompositionTree } from "./compositions";
 import { evaluateMemoryLine } from "./formulaEval";
@@ -204,14 +203,15 @@ export async function buildBudgetWorkbook(
   wb.created = new Date();
   wb.modified = new Date();
 
-  const summary = calculateBudget(budget);
+  const engine = evaluateBudgetEngine(budget, bases);
+  const summary = engine.summary;
   const rounding = getBudgetRounding(budget);
-  const abcInputs = calculateAbcInputs(budget, bases);
-  const abcServices = calculateAbcServices(budget);
+  const abcInputs = engine.abcInputs;
+  const abcServices = engine.abcServices;
   const schedule = calculateSchedule(budget);
-  const bdiStdCalc = calculateTcuBdi(budget.bdiParams);
-  const bdiDiffCalc = calculateTcuBdi(budget.bdiDiffParams);
-  const encTotals = calculateEncargosTotals(budget.encargos);
+  const bdiStdCalc = engine.bdi.standard;
+  const bdiDiffCalc = engine.bdi.differentiated;
+  const encTotals = engine.encargos.totals ?? calculateEncargosTotals(budget.encargos);
 
   // Create sheets in official CAIXA / TCU order
   const wsResumo = wb.addWorksheet(mode === "LICITACAO_CAIXA" ? "Capa e Resumo" : "Resumo");
@@ -225,6 +225,8 @@ export async function buildBudgetWorkbook(
   const wsMem = wb.addWorksheet("Memória de Cálculo");
   const wsMd = wb.addWorksheet("Memorial Descritivo");
   const wsMed = budget.measurements.length > 0 ? wb.addWorksheet("Medições") : null;
+  const wsManual =
+    engine.manualPrices.items.length > 0 ? wb.addWorksheet("Precos_Manuais") : null;
 
   // =========================================================================
   // 1. SINTÉTICO (populate first so we know exact totalRow for cross-sheet links)
@@ -952,6 +954,86 @@ export async function buildBudgetWorkbook(
       wsMed.getCell(`F${r}`).numFmt = FMT_PCT;
     }
     configureSheetPrint(wsMed, "landscape", 2, [28, 14, 24, 18, 18, 12]);
+  }
+
+
+  // =========================================================================
+  // 12. RASTREABILIDADE DE PREÇOS MANUAIS (AUDITORIA / LICITAÇÃO - SEÇÃO 2.2)
+  // =========================================================================
+  if (wsManual) {
+    wsManual.mergeCells("A1:K1");
+    wsManual.getCell("A1").value =
+      "RASTREABILIDADE E HISTÓRICO DE PREÇOS MANUAIS — " + (budget.name || "ORÇAMENTO").toUpperCase();
+    wsManual.getCell("A1").font = { name: "Calibri", size: 12, bold: true, color: { argb: "FFFFFFFF" } };
+    wsManual.getCell("A1").fill = { type: "pattern", pattern: "solid", fgColor: { argb: NAVY_DARK } };
+    wsManual.getCell("A1").alignment = { horizontal: "left", vertical: "middle" };
+    wsManual.getRow(1).height = 24;
+
+    wsManual.getRow(2).values = [
+      "Etapa",
+      "Código",
+      "Descrição",
+      "Unid.",
+      "Preço Oficial (R$)",
+      "Preço Manual Atual (R$)",
+      "Variação (%)",
+      "Ação",
+      "Data / Hora",
+      "Responsável",
+      "Justificativa / Fonte de Referência",
+    ];
+    styleHeaderRow(wsManual, 2, 11);
+
+    let mRow = 3;
+    for (const entry of engine.manualPrices.items) {
+      const records =
+        entry.history.length > 0
+          ? entry.history
+          : [
+              {
+                id: "legacy",
+                originalPrice: entry.item.baseUnitPrice,
+                newPrice: entry.item.manualUnitPrice,
+                changedAt: budget.updatedAt,
+                changedBy: budget.responsavelTecnico || "usuario",
+                justification: "Preço manual informado sem registro anterior",
+                referenceSource: "Ajuste manual",
+                action: "MANUAL_OVERRIDE" as const,
+              },
+            ];
+
+      for (const rec of records) {
+        const r = mRow++;
+        const officialVal = entry.officialPrice !== null ? entry.officialPrice.toNumber() : null;
+        const manualVal = rec.newPrice !== null ? Number(rec.newPrice) : null;
+        const deltaPct = entry.deltaPercent !== null ? entry.deltaPercent.div(100).toNumber() : null;
+        const actionLabel =
+          rec.action === "RESTORE_OFFICIAL" ? "Restaurado p/ Oficial" : "Alteração Manual";
+        const justSource = [rec.justification, rec.referenceSource ? "Fonte: " + rec.referenceSource : ""]
+          .filter(Boolean)
+          .join(" | ");
+
+        wsManual.getRow(r).values = [
+          entry.stageName,
+          entry.item.code,
+          entry.item.description,
+          entry.item.unit,
+          officialVal,
+          manualVal,
+          deltaPct,
+          actionLabel,
+          rec.changedAt,
+          rec.changedBy,
+          justSource,
+        ];
+        styleDataRow(wsManual, r, 11, (r - 3) % 2 === 1 ? "zebra" : "normal");
+        if (officialVal !== null) wsManual.getCell("E" + r).numFmt = FMT_BRL;
+        if (manualVal !== null) wsManual.getCell("F" + r).numFmt = FMT_BRL;
+        if (deltaPct !== null) wsManual.getCell("G" + r).numFmt = FMT_PCT;
+      }
+    }
+
+    configureSheetPrint(wsManual, "landscape", 2, [22, 12, 34, 8, 15, 16, 12, 18, 20, 22, 40]);
   }
 
   return wb;

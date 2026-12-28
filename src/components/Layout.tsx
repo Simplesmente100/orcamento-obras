@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -32,6 +32,7 @@ import {
   Ruler,
   Scale,
   Share2,
+  ShieldCheck,
   ShoppingCart,
   Sun,
   Users,
@@ -48,6 +49,7 @@ import { getThemeLabel } from "../lib/theme";
 import { BrandLogo } from "./BrandLogo";
 import { getNetworkStatusMeta, usePwaStatus } from "../lib/pwa";
 import { getUserInitials, type AuthSession } from "../lib/authSession";
+import { evaluateBudgetEngine } from "../lib/budgetEngine";
 
 interface NavItem {
   id: ActiveTab;
@@ -60,6 +62,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, group: "Principal" },
   { id: "orcamentos", label: "Obras / Orçamentos", icon: FolderKanban, group: "Principal" },
   { id: "planilha", label: "Planilha EAP / WBS", icon: FileSpreadsheet, group: "Engenharia" },
+  { id: "integridade", label: "Painel de Integridade", icon: ShieldCheck, group: "Engenharia" },
   { id: "parametrico-cub", label: "Paramétrico CUB", icon: Ruler, group: "Engenharia" },
   { id: "bim", label: "BIM / IFC (QTO)", icon: Boxes, group: "Engenharia" },
   { id: "composicoes", label: "Composições (CPU)", icon: Layers, group: "Engenharia" },
@@ -108,6 +111,7 @@ export const Layout: React.FC<LayoutProps> = ({
     budgets,
     activeBudget,
     setActiveBudgetId,
+    allBases,
     hasOnlyDemoBases,
     company,
     saas,
@@ -115,6 +119,15 @@ export const Layout: React.FC<LayoutProps> = ({
     isCloudMode,
   } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const integritySummary = useMemo(
+    () =>
+      evaluateBudgetEngine(activeBudget, allBases, {
+        includeAbc: false,
+        includeIntegrity: true,
+        includeCompositions: true,
+      }).integrityReport,
+    [activeBudget, allBases]
+  );
   const pwa = usePwaStatus();
   const netMeta = getNetworkStatusMeta(pwa.isOnline);
 
@@ -159,7 +172,31 @@ export const Layout: React.FC<LayoutProps> = ({
                     }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
+                    <span className="flex-1 truncate text-left">{item.label}</span>
+                    {item.id === "integridade" && (
+                      integritySummary.blockerCount > 0 ? (
+                        <span
+                          className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                          title={`${integritySummary.blockerCount} bloqueio(s) de integridade`}
+                        >
+                          {integritySummary.blockerCount}
+                        </span>
+                      ) : integritySummary.warningCount > 0 ? (
+                        <span
+                          className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950"
+                          title={`${integritySummary.warningCount} alerta(s) de integridade`}
+                        >
+                          {integritySummary.warningCount}
+                        </span>
+                      ) : (
+                        <span
+                          className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
+                          title="Orçamento íntegro"
+                        >
+                          OK
+                        </span>
+                      )
+                    )}
                   </button>
                 );
               })}

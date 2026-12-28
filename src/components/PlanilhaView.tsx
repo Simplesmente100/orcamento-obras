@@ -65,6 +65,9 @@ import { SINAPI_CLOUD_TOTAL_COMPOSITIONS, SINAPI_CLOUD_TOTAL_ITEMS, SINAPI_REF_2
 import { RevisionsModal } from "./RevisionsModal";
 import { RoundingDiscountModal } from "./RoundingDiscountModal";
 import { ImportPlanilhaModal } from "./ImportPlanilhaModal";
+import { PriceHistoryModal } from "./PriceHistoryModal";
+import { evaluateBudgetEngine } from "../lib/budgetEngine";
+import { applyManualPriceChange, restoreOfficialPrice } from "../lib/priceHistory";
 
 type EditableField = "description" | "unit" | "quantity" | "manualUnitPrice";
 const EDITABLE_FIELDS: EditableField[] = ["description", "unit", "quantity", "manualUnitPrice"];
@@ -79,7 +82,7 @@ const OVERSCAN = 12;
 const CATALOG_PAGE_SIZE = 50;
 
 export const PlanilhaView: React.FC = () => {
-  const { activeBudget, updateBudget, bases, setActiveTab, apiConfig, saas } = useApp();
+  const { activeBudget, updateBudget, bases, allBases, setActiveTab, apiConfig, saas, currentUserEmail } = useApp();
 
   // Undo/Redo history scoped per activeBudget.id
   const [history, setHistory] = useState<HistoryState<BudgetStage[]>>(() =>
@@ -145,7 +148,17 @@ export const PlanilhaView: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleUndo, handleRedo]);
 
-  const summary = useMemo(() => calculateBudget(activeBudget), [activeBudget]);
+  const engine = useMemo(
+    () =>
+      evaluateBudgetEngine(activeBudget, allBases, {
+        includeAbc: false,
+        includeIntegrity: true,
+        includeCompositions: true,
+      }),
+    [activeBudget, allBases]
+  );
+  const summary = engine.summary;
+  const integrityReport = engine.integrityReport;
   const rounding = useMemo(() => getBudgetRounding(activeBudget), [activeBudget]);
 
   // UI state
@@ -161,6 +174,13 @@ export const PlanilhaView: React.FC = () => {
     itemId: string;
     field: EditableField;
     value: string;
+  } | null>(null);
+
+  // Manual price history modal (Seção 2.2)
+  const [priceHistoryTarget, setPriceHistoryTarget] = useState<{
+    stageId: string;
+    stageName: string;
+    itemId: string;
   } | null>(null);
 
   // Stage modal
@@ -368,12 +388,36 @@ export const PlanilhaView: React.FC = () => {
         updateItemField(stageId, itemId, { quantity: dec.toFixed(Math.min(rounding.quantityDecimals, 4)) });
       }
     } else if (field === "manualUnitPrice") {
-      if (trimmed === "") {
-        updateItemField(stageId, itemId, { manualUnitPrice: null });
-      } else {
-        const dec = tryDecimal(trimmed);
-        if (dec !== null && dec.gte(0)) {
-          updateItemField(stageId, itemId, { manualUnitPrice: dec.toFixed(rounding.unitPriceDecimals) });
+      const targetStage = activeBudget.stages.find((s) => s.id === stageId);
+      const targetItem = targetStage?.items.find((x) => x.id === itemId);
+      if (targetItem) {
+        if (trimmed === "") {
+          if (targetItem.manualUnitPrice !== null) {
+            const restored = restoreOfficialPrice(targetItem, {
+              changedBy: currentUserEmail || "usuario@local",
+            });
+            updateItemField(stageId, itemId, {
+              manualUnitPrice: restored.manualUnitPrice,
+              priceHistory: restored.priceHistory,
+            });
+          }
+        } else {
+          const dec = tryDecimal(trimmed);
+          if (dec !== null && dec.gte(0)) {
+            const formatted = dec.toFixed(rounding.unitPriceDecimals);
+            if (formatted !== targetItem.manualUnitPrice) {
+              const updated = applyManualPriceChange(targetItem, {
+                newPrice: formatted,
+                changedBy: currentUserEmail || "usuario@local",
+                justification: "Alteração direta na Planilha EAP",
+                referenceSource: "Ajuste manual na planilha",
+              });
+              updateItemField(stageId, itemId, {
+                manualUnitPrice: updated.manualUnitPrice,
+                priceHistory: updated.priceHistory,
+              });
+            }
+          }
         }
       }
     }
@@ -1002,6 +1046,28 @@ export const PlanilhaView: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab("integridade")}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              integrityReport.blockerCount > 0
+                ? "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                : integrityReport.warningCount > 0
+                  ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+            }`}
+            title="Abrir Painel de Integridade do Orçamento (10 verificações)"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>
+              Integridade {integrityReport.score}%
+              {integrityReport.blockerCount > 0
+                ? ` • ${integrityReport.blockerCount} bloq.`
+                : integrityReport.warningCount > 0
+                  ? ` • ${integrityReport.warningCount} alert.`
+                  : " • OK"}
+            </span>
+          </button>
+
+          <button
             onClick={() => setActiveTab("relatorios")}
             className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             title="Auditoria Pré-Licitação (CAIXA / TCU) e Exportação PDF/Excel"
@@ -1474,6 +1540,27 @@ export const PlanilhaView: React.FC = () => {
                             )}
                           </button>
                           <button
+                            onClick={() =>
+                              setPriceHistoryTarget({
+                                stageId: row.stage.id,
+                                stageName: row.stage.name,
+                                itemId: it.id,
+                              })
+                            }
+                            className={`rounded p-1 ${
+                              ci.isManualPrice || (it.priceHistory && it.priceHistory.length > 0)
+                                ? "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                : "text-slate-400 hover:bg-slate-100 hover:text-indigo-600"
+                            }`}
+                            title={
+                              ci.isManualPrice
+                                ? `Preço manual ativo — clique para ver histórico (${it.priceHistory?.length ?? 0}) ou restaurar oficial`
+                                : "Editar preço manual com justificativa e histórico"
+                            }
+                          >
+                            <History className="h-3.5 w-3.5" />
+                          </button>
+                          <button
                             onClick={() => openCatalogModal("swap", row.stage.id, it.id)}
                             className="rounded p-1 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600"
                             title="Trocar item/fonte no catálogo"
@@ -1883,6 +1970,48 @@ export const PlanilhaView: React.FC = () => {
           }}
         />
       )}
+
+      {/* Manual Price History Modal (Seção 2.2) */}
+      {priceHistoryTarget && (() => {
+        const st = activeBudget.stages.find((s) => s.id === priceHistoryTarget.stageId);
+        const targetItem = st?.items.find((x) => x.id === priceHistoryTarget.itemId) ?? null;
+        return (
+          <PriceHistoryModal
+            open={Boolean(targetItem)}
+            stageName={priceHistoryTarget.stageName}
+            item={targetItem}
+            currentUserLabel={currentUserEmail || "usuario@local"}
+            onClose={() => setPriceHistoryTarget(null)}
+            onApplyManualPrice={({ newPrice, justification, referenceSource }) => {
+              if (!targetItem) return;
+              const updated = applyManualPriceChange(targetItem, {
+                newPrice,
+                changedBy: currentUserEmail || "usuario@local",
+                justification,
+                referenceSource,
+              });
+              updateItemField(priceHistoryTarget.stageId, targetItem.id, {
+                manualUnitPrice: updated.manualUnitPrice,
+                priceHistory: updated.priceHistory,
+              });
+              showToast(`Preço manual salvo e registrado no histórico (${targetItem.code}).`);
+            }}
+            onRestoreOfficialPrice={({ justification, referenceSource }) => {
+              if (!targetItem) return;
+              const restored = restoreOfficialPrice(targetItem, {
+                changedBy: currentUserEmail || "usuario@local",
+                justification,
+                referenceSource,
+              });
+              updateItemField(priceHistoryTarget.stageId, targetItem.id, {
+                manualUnitPrice: restored.manualUnitPrice,
+                priceHistory: restored.priceHistory,
+              });
+              showToast(`Preço oficial restaurado para ${targetItem.code}.`);
+            }}
+          />
+        );
+      })()}
 
       {/* Rounding & Group Discounts Modal */}
       {showRoundingModal && (

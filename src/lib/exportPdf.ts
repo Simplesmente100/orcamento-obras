@@ -1,10 +1,8 @@
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { Budget, CompanySettings, PriceBaseDataset } from "../types";
-import { calculateBudget } from "./budgetCalc";
-import { calculateTcuBdi } from "./bdi";
+import { evaluateBudgetEngine } from "./budgetEngine";
 import { calculateEncargosTotals } from "./encargos";
-import { calculateAbcInputs, calculateAbcServices } from "./curvaAbc";
 import { calculateSchedule } from "./schedule";
 import { calculateBulletin } from "./measurements";
 import { resolveCompositionTree } from "./compositions";
@@ -161,12 +159,13 @@ export function generateBudgetPdf(
   const sections = options.sections.length > 0 ? options.sections : (["capa", "sintetico"] as PdfSectionKey[]);
   const docTitle = options.documentTitle || "ORÇAMENTO DE OBRA — PADRÃO EDITAL";
 
-  const summary = calculateBudget(budget);
-  const bdiStd = calculateTcuBdi(budget.bdiParams);
-  const bdiDiff = calculateTcuBdi(budget.bdiDiffParams);
-  const encTotals = calculateEncargosTotals(budget.encargos);
-  const abcInputs = calculateAbcInputs(budget, bases);
-  const abcServices = calculateAbcServices(budget);
+  const engine = evaluateBudgetEngine(budget, bases);
+  const summary = engine.summary;
+  const bdiStd = engine.bdi.standard;
+  const bdiDiff = engine.bdi.differentiated;
+  const encTotals = engine.encargos.totals ?? calculateEncargosTotals(budget.encargos);
+  const abcInputs = engine.abcInputs;
+  const abcServices = engine.abcServices;
   const schedule = calculateSchedule(budget);
 
   let isFirstSection = true;
@@ -326,7 +325,7 @@ export function generateBudgetPdf(
         seen.add(k);
         const base = bases.find((b) => b.source_key === ci.item.source_key);
         if (!base) continue;
-        const tree = resolveCompositionTree(base, ci.item.code, ci.item.reference_key, ci.item.region, ci.item.regime);
+        const tree = engine.compositions[ci.item.id] ?? resolveCompositionTree(base, ci.item.code, ci.item.reference_key, ci.item.region, ci.item.regime);
         anaBody.push([
           { content: `${ci.item.source_key.toUpperCase()} ${ci.item.code} — ${ci.item.description} (${ci.item.unit})`, colSpan: 5, styles: { fontStyle: "bold", fillColor: LIGHT_BG } },
           { content: formatBRL(ci.effectiveUnitPrice ?? tree.calculatedUnitCost), styles: { fontStyle: "bold", halign: "right", fillColor: LIGHT_BG } },

@@ -11,7 +11,8 @@ import {
   YAxis,
 } from "recharts";
 import { useApp } from "../context/AppContext";
-import { calculateAbcInputs, calculateAbcServices, type AbcClass } from "../lib/curvaAbc";
+import type { AbcClass } from "../lib/curvaAbc";
+import { evaluateBudgetEngine } from "../lib/budgetEngine";
 import { formatBRL, formatNumber } from "../lib/decimal";
 import { exportAbcOnlyToExcel } from "../lib/exportExcel";
 
@@ -21,8 +22,17 @@ export const CurvaAbcView: React.FC = () => {
   const [classFilter, setClassFilter] = useState<"ALL" | AbcClass>("ALL");
   const [catFilter, setCatFilter] = useState<string>("ALL");
 
-  const abcInputs = useMemo(() => calculateAbcInputs(activeBudget, bases), [activeBudget, bases]);
-  const abcServices = useMemo(() => calculateAbcServices(activeBudget), [activeBudget]);
+  const engine = useMemo(
+    () =>
+      evaluateBudgetEngine(activeBudget, bases, {
+        includeAbc: true,
+        includeIntegrity: false,
+        includeCompositions: false,
+      }),
+    [activeBudget, bases]
+  );
+  const abcInputs = engine.abcInputs;
+  const abcServices = engine.abcServices;
 
   const current = mode === "INSUMOS" ? abcInputs : abcServices;
 
