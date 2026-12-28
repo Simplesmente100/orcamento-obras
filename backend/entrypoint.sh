@@ -7,7 +7,7 @@ alembic upgrade head
 if [ "${ORCAOBRAS_SEED_CLOUD_BASES:-true}" = "true" ]; then
   BASES_DIR="${ORCAOBRAS_BASES_DIR:-/data/bases}"
   if [ ! -f "${BASES_DIR}/catalog.json" ]; then
-    echo "[entrypoint] Semeando bases oficiais iniciais em ${BASES_DIR}..."
+    echo "[entrypoint] Semeando bases demonstrativas iniciais (DEMO) em ${BASES_DIR}..."
     python -m worker.seed_cloud_bases --output-dir "${BASES_DIR}" || echo "[entrypoint] Aviso: falha ao semear bases iniciais."
   fi
 fi

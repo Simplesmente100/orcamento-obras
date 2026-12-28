@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Generator
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -93,15 +93,15 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def compute_trial_state(organization: Organization) -> dict[str, object]:
     """Calcula estado do teste grátis de 7 dias da organização."""
     sub_status = (organization.subscription_status or "ACTIVE").strip().upper()
     trial_end = _as_utc(organization.trial_ends_at)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     if sub_status == "ACTIVE":
         return {
@@ -128,10 +128,7 @@ def compute_trial_state(organization: Organization) -> dict[str, object]:
 
 
 def _is_trial_exempt_path(path: str) -> bool:
-    for prefix in TRIAL_EXPIRED_ALLOWED_PREFIXES:
-        if path == prefix or path.startswith(prefix):
-            return True
-    return False
+    return any(path == prefix or path.startswith(prefix) for prefix in TRIAL_EXPIRED_ALLOWED_PREFIXES)
 
 
 def enforce_trial_not_expired(organization: Organization, request_path: str) -> None:
@@ -239,7 +236,7 @@ def require_active_subscription(
     if plan_key == "FREE":
         return
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     period_end = _as_utc(organization.current_period_end)
     grace_days = settings.subscription_grace_days if settings is not None else 7
 

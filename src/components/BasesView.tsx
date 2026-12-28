@@ -553,17 +553,29 @@ export const BasesView: React.FC = () => {
                   {cloudCatalog.total_items.toLocaleString("pt-BR")} insumos ·{" "}
                   {cloudCatalog.total_compositions.toLocaleString("pt-BR")} composições
                 </div>
-                {cloudCatalog.sources.map((src) => (
-                  <div key={src.source_key} className="flex justify-between text-[11px] text-emerald-900">
-                    <span>
-                      <strong>{src.display_name}</strong> ({src.reference_code ?? "—"})
-                    </span>
-                    <span className="font-mono">
-                      {src.items_count.toLocaleString("pt-BR")} ins. /{" "}
-                      {src.compositions_count.toLocaleString("pt-BR")} comp.
-                    </span>
-                  </div>
-                ))}
+                {cloudCatalog.sources.map((src) => {
+                  const isDemo = src.is_demo ?? src.origin_type === "DEMO";
+                  return (
+                    <div key={src.source_key} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-900">
+                      <span className="flex items-center gap-1.5">
+                        <strong>{src.display_name}</strong> ({src.reference_code ?? "—"})
+                        {isDemo ? (
+                          <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                            Base Demonstrativa — não usar como tabela oficial completa
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                            Base Oficial
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono">
+                        {src.items_count.toLocaleString("pt-BR")} ins. /{" "}
+                        {src.compositions_count.toLocaleString("pt-BR")} comp.
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -604,8 +616,8 @@ export const BasesView: React.FC = () => {
                         Base Própria
                       </span>
                     ) : (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                        Recorte Local (Offline)
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                        Base Demonstrativa (Offline — não oficial completa)
                       </span>
                     )}
                   </td>

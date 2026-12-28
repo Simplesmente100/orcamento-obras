@@ -9,7 +9,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.message import EmailMessage as StdEmailMessage
 from html import escape
 from typing import Any
@@ -192,7 +192,7 @@ class EmailService:
         sync: bool = False,
     ) -> SentEmail:
         plain = text or subject
-        sent_at = datetime.now(timezone.utc).isoformat()
+        sent_at = datetime.now(UTC).isoformat()
         provider = self.provider
         safe_meta = _sanitize_metadata(metadata)
 

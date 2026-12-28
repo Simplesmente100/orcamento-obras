@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +15,10 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.config import load_settings
-from app.database import build_engine, build_session_factory
-from app.models import AuditLog, Organization
-from app.plans import get_plan
+from app.config import load_settings  # noqa: E402
+from app.database import build_engine, build_session_factory  # noqa: E402
+from app.models import AuditLog, Organization  # noqa: E402
+from app.plans import get_plan  # noqa: E402
 
 logger = logging.getLogger("orcaobras.worker.maintenance")
 
@@ -28,9 +28,9 @@ def purge_expired_audit_logs(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Expurga audit_logs além de PlanLimits.audit_retention_days de cada organização."""
-    ref_now = now or datetime.now(timezone.utc)
+    ref_now = now or datetime.now(UTC)
     if ref_now.tzinfo is None:
-        ref_now = ref_now.replace(tzinfo=timezone.utc)
+        ref_now = ref_now.replace(tzinfo=UTC)
 
     orgs = db.execute(select(Organization)).scalars().all()
     purged_total = 0

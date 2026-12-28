@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -35,7 +35,7 @@ ROOT_BACKEND = Path(__file__).resolve().parent.parent
 if str(ROOT_BACKEND) not in sys.path:
     sys.path.insert(0, str(ROOT_BACKEND))
 
-from app.bases_service import (
+from app.bases_service import (  # noqa: E402
     SAFE_SCHEMA_RE,
     SAFE_SOURCE_KEY_RE,
     get_bases_pg_engine,
@@ -43,9 +43,9 @@ from app.bases_service import (
     load_catalog,
     schema_name_for_source,
 )
-from app.config import load_settings
-from app.database import Base, build_engine, build_session_factory
-from app.models import BaseSyncRun
+from app.config import load_settings  # noqa: E402
+from app.database import Base, build_engine, build_session_factory  # noqa: E402
+from app.models import BaseSyncRun  # noqa: E402
 
 CANONICAL_TABLES = [
     "base_references",
@@ -64,7 +64,7 @@ NUMERIC_COLUMNS_BY_TABLE: dict[str, set[str]] = {
 
 
 def utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -607,7 +607,7 @@ def run_extraction(
     Base.metadata.create_all(bind=engine)
     SessionLocal = build_session_factory(engine)
 
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
     target_backend = "postgres_multi_schema" if (sync_to_pg and settings.bases_pg_url) else "sqlite"
     sqlite_file = settings.bases_dir / f"{source_key}.sqlite"
 
@@ -674,7 +674,7 @@ def run_extraction(
         status_str = "ERROR"
         message = str(exc)
 
-    finished = datetime.now(timezone.utc)
+    finished = datetime.now(UTC)
     record = {
         "source_key": source_key,
         "reference_code": reference_code,
@@ -737,7 +737,7 @@ def main() -> None:
         print(f"[worker] Agendador mensal ativo: dia {args.day} às {args.hour:02d}:00 UTC | fontes={sources}", flush=True)
         last_run_month = ""
         while True:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             ym = now.strftime("%Y-%m")
             if now.day == args.day and now.hour == args.hour and last_run_month != ym:
                 for src in sources:

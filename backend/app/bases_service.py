@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
+import gzip
+import hashlib
 import json
 import logging
+import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
 import unicodedata
+import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -57,10 +64,8 @@ def dispose_bases_pg_engines() -> None:
     """Fecha e limpa todos os pools PostgreSQL em cache (uso em shutdown/testes)."""
     with _PG_ENGINES_LOCK:
         for eng in _PG_ENGINES.values():
-            try:
+            with contextlib.suppress(Exception):
                 eng.dispose()
-            except Exception:
-                pass
         _PG_ENGINES.clear()
 
 
@@ -208,8 +213,8 @@ def decode_cursor(cursor: str) -> str:
         if not isinstance(code, str) or not code:
             raise ValueError("cursor sem code")
         return code
-    except Exception:
-        raise HTTPException(status_code=400, detail="Parâmetro 'cursor' inválido.")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Parâmetro 'cursor' inválido.") from exc
 
 
 def norm_text(value: str) -> str:
@@ -268,12 +273,6 @@ def validate_catalog_entry(
 
 
 
-import fcntl
-import gzip
-import hashlib
-import os
-import shutil
-import urllib.request
 
 _HYDRATE_LOCKS_GUARD = threading.Lock()
 _HYDRATE_LOCKS: dict[str, threading.Lock] = {}
@@ -384,8 +383,7 @@ def ensure_sqlite_hydrated(bases_dir: Path, entry: dict[str, Any], source_key: s
     tlock = _get_hydrate_lock(lock_key)
     lock_file_path = db_path.parent / f".{source_key}.hydrate.lock"
 
-    with tlock:
-        with lock_file_path.open("w") as lock_fp:
+    with tlock, lock_file_path.open("w") as lock_fp:
             fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
             try:
                 if _sqlite_matches_entry(db_path, entry):
@@ -463,7 +461,7 @@ def resolve_sqlite_path(bases_dir: Path, entry: dict[str, Any], source_key: str)
         db_path = ensure_sqlite_hydrated(bases_dir, entry, source_key, db_path)
     except Exception as exc:
         logger.exception("Falha ao hidratar base '%s': %s", source_key, exc)
-        raise HTTPException(status_code=503, detail=f"Falha ao hidratar base '{source_key}': {exc}")
+        raise HTTPException(status_code=503, detail=f"Falha ao hidratar base '{source_key}': {exc}") from exc
     if not db_path.exists():
         raise HTTPException(status_code=404, detail=f"Arquivo SQLite da base '{source_key}' não encontrado.")
     return db_path

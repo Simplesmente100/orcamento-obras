@@ -11,10 +11,11 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import unicodedata
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -354,17 +355,28 @@ def _build_sqlite_base(output_dir: Path, spec: dict[str, Any], imported_at: str)
     finally:
         conn.close()
 
+    sha256_hex = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    ref_key = f"{source_key}:{spec['reference_code']}:{spec['region']}:SEM_DESONERACAO"
     return {
         "source_key": source_key,
-        "display_name": spec["display_name"],
+        "display_name": f"{spec['display_name']} [DEMO]",
         "database": db_file,
         "file": db_file,
         "reference_code": spec["reference_code"],
+        "reference_key": ref_key,
         "region": spec["region"],
+        "uf": spec["region"],
+        "regime": "SEM_DESONERACAO",
         "regimes": ["SEM_DESONERACAO", "DESONERADA"],
-        "latest_reference_key": f"{source_key}:{spec['reference_code']}:{spec['region']}:SEM_DESONERACAO",
+        "latest_reference_key": ref_key,
         "items_count": len(spec["items"]),
         "compositions_count": len(spec["compositions"]),
+        "item_count": len(spec["items"]),
+        "composition_count": len(spec["compositions"]),
+        "is_demo": True,
+        "origin_type": "DEMO",
+        "integrity_sha256": sha256_hex,
+        "validation_status": "DEMO_ONLY",
         "updated_at": imported_at,
     }
 
@@ -373,7 +385,7 @@ def seed_cloud_bases(output_dir: Path) -> dict[str, Any]:
     """Cria catalog.json + sinapi.sqlite + seinfra_ce.sqlite no diretório informado."""
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     bases_meta = [
         _build_sqlite_base(output_dir, SINAPI_SEED, now_iso),

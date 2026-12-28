@@ -54,7 +54,16 @@
       "gzip_sha256": "31149d278f115f20ce31c750117380faa2e5fa16fddb0e2953d96098bb82142c",
       "gzip_size_bytes": 12758528,
       "download_url": "https://github.com/Simplesmente100/orcamento-obras/releases/download/sinapi-2026-11/sinapi.sqlite.gz",
-      "updated_at": "2026-12-28T04:19:41.228098+00:00"
+      "updated_at": "2026-12-28T04:19:41.228098+00:00",
+      "is_demo": false,
+      "origin_type": "OFFICIAL",
+      "reference_key": "2026-11|BR|ALL",
+      "uf": "BR",
+      "regime": "SEM_DESONERACAO",
+      "item_count": 5038,
+      "composition_count": 10757,
+      "integrity_sha256": "53ac10fa45e2155cd26d3200b458aee2b50541a8f86559d0ffe133673b25318c",
+      "validation_status": "VERIFIED"
     },
     {
       "source_key": "seinfra_ce",
@@ -70,7 +79,16 @@
       "latest_reference_key": "seinfra_ce:028.1:CE:SEM_DESONERACAO",
       "items_count": 6,
       "compositions_count": 4,
-      "updated_at": "2026-12-28T04:07:44.216739+00:00"
+      "updated_at": "2026-12-28T04:07:44.216739+00:00",
+      "is_demo": true,
+      "origin_type": "DEMO",
+      "reference_key": "seinfra_ce:028.1:CE:SEM_DESONERACAO",
+      "uf": "CE",
+      "regime": "SEM_DESONERACAO",
+      "item_count": 6,
+      "composition_count": 4,
+      "integrity_sha256": "51f207c9483a6852429a02b8e0a52327924df88bcc45a55ec91c5d5e50200f1b",
+      "validation_status": "DEMO_ONLY"
     }
   ]
 }

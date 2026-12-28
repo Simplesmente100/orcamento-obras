@@ -47,6 +47,7 @@ import {
   type QuotaCheckResult,
 } from "../lib/saasEngine";
 import { fetchCloudMembers, syncCloudBudgets } from "../lib/saasApi";
+import { fromCloudBudgetPayload } from "../lib/budgetSyncContract";
 
 interface AppContextValue {
   activeTab: ActiveTab;
@@ -486,12 +487,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const res = await syncCloudBudgets(apiConfig.baseUrl, saas.cloudSession.accessToken, budgets);
     const localIds = new Set(budgets.map((b) => b.id));
-    const syncedBudgets: Budget[] = res.budgets.map((cb) => ({
-      ...cb.payload,
-      id: cb.id,
-      cloudVersion: cb.version,
-      cloudSyncedAt: res.synced_at,
-    }));
+    const syncedBudgets: Budget[] = res.budgets.map((cb) => fromCloudBudgetPayload(cb, res.synced_at));
     const pulledCount = syncedBudgets.filter((b) => !localIds.has(b.id)).length;
 
     if (syncedBudgets.length > 0) {

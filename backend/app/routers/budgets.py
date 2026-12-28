@@ -14,10 +14,10 @@ from sqlalchemy.orm import Session
 from ..audit import record_audit
 from ..config import Settings
 from ..deps import AuthContext, get_current_context, get_db, get_settings, require_active_subscription
-from ..webhooks_service import dispatch_outbound_webhook
 from ..models import BudgetItem, BudgetRevision, BudgetStage, CloudBudget, utcnow
 from ..plans import enforce_budget_quota
 from ..security import require_role_permission
+from ..webhooks_service import dispatch_outbound_webhook
 
 router = APIRouter(prefix="/api/v1/budgets", tags=["budgets"])
 
@@ -72,24 +72,53 @@ def _to_decimal(value: Any, default: str = "0") -> Decimal:
         return Decimal(default)
 
 
-def _extract_bdi_multiplier(payload: dict[str, Any]) -> Decimal:
-    bdi_pct = Decimal("0")
-    for key in ("bdi_percent", "bdiPercent", "bdiRate", "bdi_rate"):
+def _extract_bdi_rates(payload: dict[str, Any]) -> tuple[Decimal, Decimal]:
+    """Extrai BDI padrão e diferenciado suportando contrato frontend (bdiPadrao/bdiDiferenciado) e legado."""
+    bdi_padrao = Decimal("0")
+    for key in ("bdiPadrao", "bdi_padrao", "bdi_percent", "bdiPercent", "bdiRate", "bdi_rate"):
         if key in payload and payload[key] is not None:
-            bdi_pct = _to_decimal(payload[key])
+            bdi_padrao = _to_decimal(payload[key])
             break
     else:
         bdi_obj = payload.get("bdi")
         if isinstance(bdi_obj, dict):
             for key in ("total", "percent", "rate", "bdiPercent"):
                 if key in bdi_obj and bdi_obj[key] is not None:
-                    bdi_pct = _to_decimal(bdi_obj[key])
+                    bdi_padrao = _to_decimal(bdi_obj[key])
                     break
         elif isinstance(bdi_obj, (int, float, str)):
-            bdi_pct = _to_decimal(bdi_obj)
-    if bdi_pct < 0:
-        bdi_pct = Decimal("0")
-    return Decimal("1") + (bdi_pct / Decimal("100"))
+            bdi_padrao = _to_decimal(bdi_obj)
+
+    if bdi_padrao < 0:
+        bdi_padrao = Decimal("0")
+
+    bdi_diff: Decimal | None = None
+    for key in ("bdiDiferenciado", "bdi_diferenciado", "bdiDiff", "bdi_diff"):
+        if key in payload and payload[key] is not None:
+            bdi_diff = _to_decimal(payload[key])
+            break
+    if bdi_diff is None:
+        bdi_diff = bdi_padrao
+    elif bdi_diff < 0:
+        bdi_diff = Decimal("0")
+
+    return bdi_padrao, bdi_diff
+
+
+def _extract_bdi_multiplier(payload: dict[str, Any]) -> Decimal:
+    bdi_padrao, _ = _extract_bdi_rates(payload)
+    return Decimal("1") + (bdi_padrao / Decimal("100"))
+
+
+def _resolve_item_unit_price(raw: dict[str, Any]) -> Decimal:
+    """Resolve preço unitário respeitando manualUnitPrice ?? unit_price ?? baseUnitPrice."""
+    for key in ("manualUnitPrice", "manual_unit_price"):
+        if key in raw and raw[key] is not None and raw[key] != "":
+            return _to_decimal(raw[key])
+    for key in ("unit_price", "unitPrice", "unitCost", "baseUnitPrice", "base_unit_price"):
+        if key in raw and raw[key] is not None and raw[key] != "":
+            return _to_decimal(raw[key])
+    return Decimal("0")
 
 
 def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Decimal, Decimal]:
@@ -114,11 +143,14 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
     if not isinstance(payload, dict):
         return Decimal("0"), Decimal("0")
 
-    bdi_mult = _extract_bdi_multiplier(payload)
+    bdi_padrao_pct, bdi_diff_pct = _extract_bdi_rates(payload)
+    bdi_padrao_mult = Decimal("1") + (bdi_padrao_pct / Decimal("100"))
+    bdi_diff_mult = Decimal("1") + (bdi_diff_pct / Decimal("100"))
     raw_stages = payload.get("stages")
     raw_items = payload.get("items")
 
     stage_totals: dict[str, Decimal] = {}
+    stage_bdi_totals: dict[str, Decimal] = {}
     stage_meta: list[dict[str, Any]] = []
     stage_code_by_id: dict[str, str] = {}
     extracted_items: list[dict[str, Any]] = []
@@ -135,25 +167,37 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
         )[:64]
         item_code = str(raw.get("item_code") or raw.get("code") or raw.get("compositionCode") or "")[:64]
         source_key = str(
-            raw.get("source_key") or raw.get("sourceKey") or raw.get("source") or budget.default_source_key or ""
+            raw.get("source_key")
+            or raw.get("sourceKey")
+            or raw.get("source")
+            or raw.get("origin")
+            or budget.default_source_key
+            or ""
         )[:64]
-        reference_key = str(raw.get("reference_key") or raw.get("referenceKey") or "")[:128]
+        reference_key = str(raw.get("reference_key") or raw.get("referenceKey") or raw.get("reference") or "")[:128]
         description = str(raw.get("description") or raw.get("name") or "")
         unit = str(raw.get("unit") or raw.get("unidade") or "")[:32]
         qty = _to_decimal(raw.get("quantity") if "quantity" in raw else raw.get("qty"))
-        unit_price = _to_decimal(
-            raw.get("unit_price")
-            if "unit_price" in raw
-            else (raw.get("unitPrice") if "unitPrice" in raw else raw.get("unitCost"))
-        )
-        if "total_price" in raw or "totalPrice" in raw or "total" in raw:
-            total_price = _to_decimal(
-                raw.get("total_price")
-                if "total_price" in raw
-                else (raw.get("totalPrice") if "totalPrice" in raw else raw.get("total"))
-            )
+        unit_price = _resolve_item_unit_price(raw)
+
+        if "total_price" in raw and raw["total_price"] is not None:
+            total_price = _to_decimal(raw["total_price"])
+        elif "totalPrice" in raw and raw["totalPrice"] is not None:
+            total_price = _to_decimal(raw["totalPrice"])
+        elif "total" in raw and raw["total"] is not None:
+            total_price = _to_decimal(raw["total"])
         else:
             total_price = (qty * unit_price).quantize(Decimal("0.0001"))
+
+        use_diff_bdi = bool(raw.get("useDifferentiatedBdi") or raw.get("use_differentiated_bdi"))
+        bdi_type = str(raw.get("bdiType") or raw.get("bdi_type") or ("DIFERENCIADO" if use_diff_bdi else "PADRAO")).upper()
+        if bdi_type == "ISENTO":
+            item_bdi_mult = Decimal("1")
+        elif bdi_type == "DIFERENCIADO":
+            item_bdi_mult = bdi_diff_mult
+        else:
+            item_bdi_mult = bdi_padrao_mult
+        item_total_with_bdi = (total_price * item_bdi_mult).quantize(Decimal("0.0001"))
 
         raw_status = raw.get("price_status") or raw.get("priceStatus")
         if raw_status:
@@ -162,6 +206,7 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
             price_status = "AVAILABLE" if unit_price > 0 else "SEM_CUSTO"
 
         stage_totals[st_code] = stage_totals.get(st_code, Decimal("0")) + total_price
+        stage_bdi_totals[st_code] = stage_bdi_totals.get(st_code, Decimal("0")) + item_total_with_bdi
         extracted_items.append(
             {
                 "stage_code": st_code,
@@ -236,12 +281,16 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
     for meta in stage_meta:
         st_code = meta["stage_code"]
         computed_direct = stage_totals.get(st_code, Decimal("0"))
+        computed_bdi = stage_bdi_totals.get(st_code, computed_direct * bdi_padrao_mult)
         total_direct = (
             meta["explicit_direct"] if meta["explicit_direct"] is not None else computed_direct
         ).quantize(Decimal("0.0001"))
-        total_with_bdi = (
-            meta["explicit_bdi"] if meta["explicit_bdi"] is not None else (total_direct * bdi_mult)
-        ).quantize(Decimal("0.0001"))
+        if meta["explicit_bdi"] is not None:
+            total_with_bdi = meta["explicit_bdi"].quantize(Decimal("0.0001"))
+        elif meta["explicit_direct"] is not None:
+            total_with_bdi = (total_direct * bdi_padrao_mult).quantize(Decimal("0.0001"))
+        else:
+            total_with_bdi = computed_bdi.quantize(Decimal("0.0001"))
         grand_direct += total_direct
         grand_bdi += total_with_bdi
         db.add(

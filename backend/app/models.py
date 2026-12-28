@@ -1,7 +1,7 @@
 """Modelos ORM multi-tenant do OrçaObras Pro SaaS."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -12,7 +12,7 @@ from .database import Base
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def new_uuid() -> str:
@@ -34,7 +34,7 @@ class User(Base):
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    memberships: Mapped[list["OrganizationMember"]] = relationship(
+    memberships: Mapped[list[OrganizationMember]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -56,10 +56,10 @@ class Organization(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
-    members: Mapped[list["OrganizationMember"]] = relationship(
+    members: Mapped[list[OrganizationMember]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
     )
-    budgets: Mapped[list["CloudBudget"]] = relationship(
+    budgets: Mapped[list[CloudBudget]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
     )
 
@@ -83,8 +83,8 @@ class OrganizationMember(Base):
     status: Mapped[str] = mapped_column(String(32), default="ACTIVE", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    organization: Mapped["Organization"] = relationship(back_populates="members")
-    user: Mapped["User | None"] = relationship(back_populates="memberships")
+    organization: Mapped[Organization] = relationship(back_populates="members")
+    user: Mapped[User | None] = relationship(back_populates="memberships")
 
 
 class CloudBudget(Base):
@@ -108,7 +108,7 @@ class CloudBudget(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    organization: Mapped["Organization"] = relationship(back_populates="budgets")
+    organization: Mapped[Organization] = relationship(back_populates="budgets")
 
 
 class AuditLog(Base):

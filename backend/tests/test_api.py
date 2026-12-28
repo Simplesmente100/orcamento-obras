@@ -391,7 +391,7 @@ def test_billing_plans_quotas_and_webhooks(client: TestClient):
     )
 
     ts = str(int(time.time()))
-    sig = hmac.new(b"whsec_test_secret_123", f"{ts}.".encode("utf-8") + stripe_payload, hashlib.sha256).hexdigest()
+    sig = hmac.new(b"whsec_test_secret_123", f"{ts}.".encode() + stripe_payload, hashlib.sha256).hexdigest()
     ok_stripe = client.post(
         "/api/v1/billing/webhooks/stripe",
         content=stripe_payload,

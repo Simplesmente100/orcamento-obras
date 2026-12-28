@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import {
+  LOCAL_OFFLINE_AUTH_NOTICE,
   loginLocalAccount,
   resetLocalPassword,
   saveAuthSession,
@@ -772,7 +773,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 {!hasCloudApi && (
                   <div>
                     <label htmlFor="auth-forgot-newpass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Nova senha local
+                      Nova senha local — {LOCAL_OFFLINE_AUTH_NOTICE}
                     </label>
                     <div className="relative mt-1.5">
                       <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />

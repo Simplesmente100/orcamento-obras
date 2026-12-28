@@ -10,13 +10,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..audit import record_audit
-from ..deps import AuthContext, get_current_context, get_db
+from ..config import Settings
+from ..deps import AuthContext, get_current_context, get_db, get_settings
 from ..models import OutboundWebhook
 from ..webhooks_service import (
     OUTBOUND_WEBHOOK_DELIVERIES,
+    WebhookSSRFError,
     clear_webhook_deliveries,
     dispatch_outbound_webhook,
     sign_webhook_payload,
+    validate_webhook_url,
     verify_webhook_signature,
 )
 
@@ -76,12 +79,14 @@ def create_webhook(
     body: OutboundWebhookCreateInput,
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
     _require_owner_or_admin(ctx.membership.role)
 
-    url = body.url.strip()
-    if not (url.startswith("https://") or url.startswith("http://")):
-        raise HTTPException(status_code=400, detail="URL do webhook deve iniciar com https:// ou http://.")
+    try:
+        url = validate_webhook_url(body.url, allow_http=False, strict_dns=settings.is_production)
+    except WebhookSSRFError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     cleaned_events = [e.strip() for e in body.events if e and e.strip()] or ["*"]
     secret_val = body.secret.strip() if body.secret else f"whsec_{secrets.token_hex(24)}"

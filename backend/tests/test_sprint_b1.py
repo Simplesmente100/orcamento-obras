@@ -23,33 +23,33 @@ from app.config import (
     validate_production_settings,
 )
 from app.main import create_app
-from tests.helpers import make_register_payload
-from app.models import Organization, OrganizationMember, RefreshToken
+from app.models import Organization, OrganizationMember
 from app.security import AuthRateLimiter, hash_password, verify_password
+from tests.helpers import make_register_payload
 
 
 def _make_settings(tmp_path: Path, **overrides) -> Settings:
     db_file = tmp_path / "b1.db"
-    base = dict(
-        database_url=f"sqlite:///{db_file}",
-        bases_dir=tmp_path / "bases",
-        bases_pg_url=None,
-        jwt_secret="b1-test-super-secret-key-with-more-than-32-bytes!",
-        jwt_access_ttl_seconds=900,
-        jwt_refresh_ttl_seconds=86400,
-        cors_origins=["https://simplesmente100.github.io"],
-        auth_rate_limit_per_min=50,
-        asaas_api_key=None,
-        asaas_api_url="https://api.asaas.com/v3",
-        asaas_webhook_token="prod-asaas-webhook-secret-xyz",
-        stripe_secret_key=None,
-        stripe_webhook_secret="whsec_prod_stripe_secret_xyz",
-        app_base_url="https://simplesmente100.github.io/orcamento-obras",
-        media_local_dir=tmp_path / "media",
-        email_provider="dev",
-        orcaobras_env="dev",
-        require_s3_in_production=True,
-    )
+    base = {
+        "database_url": f"sqlite:///{db_file}",
+        "bases_dir": tmp_path / "bases",
+        "bases_pg_url": None,
+        "jwt_secret": "b1-test-super-secret-key-with-more-than-32-bytes!",
+        "jwt_access_ttl_seconds": 900,
+        "jwt_refresh_ttl_seconds": 86400,
+        "cors_origins": ["https://simplesmente100.github.io"],
+        "auth_rate_limit_per_min": 50,
+        "asaas_api_key": None,
+        "asaas_api_url": "https://api.asaas.com/v3",
+        "asaas_webhook_token": "prod-asaas-webhook-secret-xyz",
+        "stripe_secret_key": None,
+        "stripe_webhook_secret": "whsec_prod_stripe_secret_xyz",
+        "app_base_url": "https://simplesmente100.github.io/orcamento-obras",
+        "media_local_dir": tmp_path / "media",
+        "email_provider": "dev",
+        "orcaobras_env": "dev",
+        "require_s3_in_production": True,
+    }
     base.update(overrides)
     return Settings(**base)
 
@@ -381,7 +381,7 @@ def test_b1_webhook_idempotency_and_stripe_replay_protection(tmp_path: Path):
         }
     ).encode("utf-8")
     old_ts = str(int(time.time()) - 600)
-    old_sig = hmac.new(b"whsec_prod_stripe_secret_xyz", f"{old_ts}.".encode("utf-8") + stripe_payload, hashlib.sha256).hexdigest()
+    old_sig = hmac.new(b"whsec_prod_stripe_secret_xyz", f"{old_ts}.".encode() + stripe_payload, hashlib.sha256).hexdigest()
     replay_resp = client.post(
         "/api/v1/billing/webhooks/stripe",
         content=stripe_payload,
@@ -391,7 +391,7 @@ def test_b1_webhook_idempotency_and_stripe_replay_protection(tmp_path: Path):
 
     # Fresh Stripe timestamp succeeds once, then duplicate is ignored
     fresh_ts = str(int(time.time()))
-    fresh_sig = hmac.new(b"whsec_prod_stripe_secret_xyz", f"{fresh_ts}.".encode("utf-8") + stripe_payload, hashlib.sha256).hexdigest()
+    fresh_sig = hmac.new(b"whsec_prod_stripe_secret_xyz", f"{fresh_ts}.".encode() + stripe_payload, hashlib.sha256).hexdigest()
     ok1 = client.post(
         "/api/v1/billing/webhooks/stripe",
         content=stripe_payload,

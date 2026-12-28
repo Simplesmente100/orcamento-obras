@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -18,26 +17,26 @@ def _make_client(tmp_path: Path, **overrides) -> TestClient:
     db_file = tmp_path / "antifraud.db"
     bases_dir = tmp_path / "bases"
     bases_dir.mkdir(parents=True, exist_ok=True)
-    base = dict(
-        database_url=f"sqlite:///{db_file}",
-        bases_dir=bases_dir,
-        bases_pg_url=None,
-        jwt_secret="antifraud-test-secret-key-with-at-least-32-bytes",
-        jwt_access_ttl_seconds=3600,
-        jwt_refresh_ttl_seconds=86400,
-        cors_origins=["http://localhost:5173"],
-        auth_rate_limit_per_min=500,
-        asaas_api_key=None,
-        asaas_api_url="https://sandbox.asaas.com/api/v3",
-        asaas_webhook_token="tok",
-        stripe_secret_key=None,
-        stripe_webhook_secret="whsec_test",
-        app_base_url="http://localhost:5173",
-        media_local_dir=tmp_path / "media",
-        email_provider="dev",
-        orcaobras_env="dev",
-        auto_create_tables=True,
-    )
+    base = {
+        "database_url": f"sqlite:///{db_file}",
+        "bases_dir": bases_dir,
+        "bases_pg_url": None,
+        "jwt_secret": "antifraud-test-secret-key-with-at-least-32-bytes",
+        "jwt_access_ttl_seconds": 3600,
+        "jwt_refresh_ttl_seconds": 86400,
+        "cors_origins": ["http://localhost:5173"],
+        "auth_rate_limit_per_min": 500,
+        "asaas_api_key": None,
+        "asaas_api_url": "https://sandbox.asaas.com/api/v3",
+        "asaas_webhook_token": "tok",
+        "stripe_secret_key": None,
+        "stripe_webhook_secret": "whsec_test",
+        "app_base_url": "http://localhost:5173",
+        "media_local_dir": tmp_path / "media",
+        "email_provider": "dev",
+        "orcaobras_env": "dev",
+        "auto_create_tables": True,
+    }
     base.update(overrides)
     app = create_app(Settings(**base))
     return TestClient(app)
@@ -277,6 +276,7 @@ def test_card_setup_intent_endpoint_local_mode(tmp_path: Path):
 
 def test_payment_gateway_routing_rules():
     from decimal import Decimal
+
     from app.routers.billing import select_payment_provider
 
     # 1. Cartão de crédito -> ASAAS (qualquer valor)

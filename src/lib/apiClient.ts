@@ -18,6 +18,14 @@ export interface ApiBaseInfo {
   latest_reference_key?: string;
   items_count?: number;
   compositions_count?: number;
+  item_count?: number;
+  composition_count?: number;
+  is_demo?: boolean;
+  origin_type?: "OFFICIAL" | "DEMO" | "USER_IMPORT";
+  validation_status?: string;
+  integrity_sha256?: string | null;
+  uf?: string;
+  regime?: string;
   updated_at?: string;
   references?: Array<{ reference_key: string; reference_code?: string; region: string; regime: string }>;
 }

@@ -22,13 +22,13 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.config import Settings, load_settings
-from app.database import build_engine, build_session_factory
-from app.models import BackgroundJob, BudgetItem, BudgetStage, CloudBudget, MediaAsset, Organization, utcnow
-from app.plans import enforce_budget_quota
-from app.routers.budgets import _extract_bdi_multiplier, sync_budget_normalized_tables
-from app.storage import MediaStorage
-from app.webhooks_service import dispatch_outbound_webhook
+from app.config import Settings, load_settings  # noqa: E402
+from app.database import build_engine, build_session_factory  # noqa: E402
+from app.models import BackgroundJob, BudgetItem, BudgetStage, CloudBudget, MediaAsset, Organization, utcnow  # noqa: E402
+from app.plans import enforce_budget_quota  # noqa: E402
+from app.routers.budgets import _extract_bdi_multiplier, sync_budget_normalized_tables  # noqa: E402
+from app.storage import MediaStorage  # noqa: E402
+from app.webhooks_service import dispatch_outbound_webhook  # noqa: E402
 
 logger = logging.getLogger("orcaobras.worker.queue")
 

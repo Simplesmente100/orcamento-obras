@@ -1,6 +1,7 @@
 """Armazenamento de mídia S3 / Cloudflare R2 com fallback automático em disco local e Presigned PUT (Sprint B2)."""
 from __future__ import annotations
 
+import contextlib
 import logging
 from pathlib import Path
 from typing import Any
@@ -192,10 +193,8 @@ class MediaStorage:
 
     def delete_object(self, storage_key: str) -> None:
         if self.is_s3:
-            try:
+            with contextlib.suppress(Exception):  # pragma: no cover
                 self._s3_client.delete_object(Bucket=self.bucket, Key=storage_key)
-            except Exception:  # pragma: no cover
-                pass
             return
         target = self._local_path(storage_key)
         if target.exists():

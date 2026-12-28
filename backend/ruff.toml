@@ -1,0 +1,10 @@
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "C4", "PIE", "SIM"]
+ignore = [
+    "B008",   # FastAPI Depends/Query/Header in function defaults
+    "E501",   # Line length handled pragmatically
+    "SIM108", # Ternary readability
+]

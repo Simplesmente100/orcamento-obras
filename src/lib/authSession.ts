@@ -1,6 +1,50 @@
 import { ENTRY_STORAGE_KEY } from "./onboarding";
 
 export const AUTH_SESSION_STORAGE_KEY = "orcaobras_auth_session";
+export const AUTH_TOKEN_SESSION_STORAGE_KEY = "orcaobras_auth_access_token_ephemeral";
+
+/**
+ * Aviso explícito de segurança: contas locais funcionam APENAS em modo offline no navegador.
+ * Autenticação SaaS real ocorre exclusivamente via backend FastAPI (Argon2id + JWT + cookie HttpOnly).
+ */
+export const LOCAL_OFFLINE_AUTH_NOTICE =
+  "Modo offline local (navegador): não substitui a autenticação SaaS do servidor.";
+
+let inMemoryAccessToken: string | undefined;
+
+function getEphemeralSessionStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setInMemoryAccessToken(token?: string): void {
+  inMemoryAccessToken = token;
+  const ss = getEphemeralSessionStorage();
+  try {
+    if (token) {
+      ss?.setItem(AUTH_TOKEN_SESSION_STORAGE_KEY, token);
+    } else {
+      ss?.removeItem(AUTH_TOKEN_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getInMemoryAccessToken(): string | undefined {
+  if (inMemoryAccessToken) return inMemoryAccessToken;
+  const ss = getEphemeralSessionStorage();
+  try {
+    const t = ss?.getItem(AUTH_TOKEN_SESSION_STORAGE_KEY) || undefined;
+    if (t) inMemoryAccessToken = t;
+    return t;
+  } catch {
+    return undefined;
+  }
+}
 export const LOCAL_ACCOUNTS_STORAGE_KEY = "orcaobras_local_accounts_v1";
 
 export type AuthMode = "login" | "register";
@@ -102,7 +146,21 @@ export function loadAuthSession(
       company: typeof parsed.company === "string" ? parsed.company.trim() : undefined,
       creaCau: typeof parsed.creaCau === "string" ? parsed.creaCau.trim() : undefined,
       mode,
-      accessToken: typeof parsed.accessToken === "string" ? parsed.accessToken : undefined,
+      accessToken: (() => {
+        // Migra/remove token legado salvo em localStorage para memória + sessionStorage
+        if (typeof parsed.accessToken === "string" && parsed.accessToken) {
+          setInMemoryAccessToken(parsed.accessToken);
+          try {
+            const sanitized = { ...parsed };
+            delete sanitized.accessToken;
+            store?.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(sanitized));
+          } catch {
+            // ignore
+          }
+          return parsed.accessToken;
+        }
+        return getInMemoryAccessToken();
+      })(),
       createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : new Date().toISOString(),
     };
   } catch {
@@ -114,9 +172,13 @@ export function saveAuthSession(
   session: AuthSession,
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null
 ): void {
+  setInMemoryAccessToken(session.accessToken);
   try {
     const store = getStorage(storage);
-    store?.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
+    // Nunca grava accessToken permanentemente em localStorage
+    const { accessToken: _omit, ...safeSession } = session;
+    void _omit;
+    store?.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(safeSession));
   } catch {
     // ignore storage restrictions
   }
@@ -125,6 +187,7 @@ export function saveAuthSession(
 export function clearAuthSession(
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null
 ): void {
+  setInMemoryAccessToken(undefined);
   try {
     const store = getStorage(storage);
     store?.removeItem(AUTH_SESSION_STORAGE_KEY);

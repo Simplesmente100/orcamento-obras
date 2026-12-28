@@ -10,6 +10,7 @@ import type {
   UserRole,
 } from "../types";
 import type { CloudBudgetRecord } from "./saasEngine";
+import { toCloudBudgetPayload } from "./budgetSyncContract";
 
 function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
@@ -28,8 +29,10 @@ async function apiFetch<T>(
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
+  const isAuthEndpoint = path.startsWith("/api/v1/auth/");
   const resp = await fetch(`${cleanBaseUrl(baseUrl)}${path}`, {
     ...options,
+    credentials: options.credentials ?? (isAuthEndpoint ? "include" : undefined),
     headers,
   });
   if (!resp.ok) {
@@ -270,15 +273,7 @@ export function syncCloudBudgets(
     {
       method: "POST",
       body: JSON.stringify({
-        budgets: budgets.map((b) => ({
-          id: b.id,
-          name: b.name,
-          uf: b.uf,
-          default_source_key: b.defaultSourceKey,
-          default_regime: b.defaultRegime,
-          version: b.cloudVersion ?? 0,
-          payload: b,
-        })),
+        budgets: budgets.map((b) => toCloudBudgetPayload(b)),
       }),
     },
     token

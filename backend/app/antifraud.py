@@ -311,7 +311,7 @@ class CardVerificationResult:
 def hash_identifier(value: str, pepper: str, namespace: str) -> str:
     """Gera HMAC-SHA256 irreversível com pepper do servidor (nunca armazena dado sensível puro)."""
     key = (pepper or "orcaobras-antifraud-pepper").encode("utf-8")
-    msg = f"{namespace}:{value}".encode("utf-8")
+    msg = f"{namespace}:{value}".encode()
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
@@ -514,9 +514,9 @@ def detect_card_brand(digits: str) -> str | None:
     length = len(digits)
     if digits.startswith(ELO_PREFIXES) and length == 16:
         return "elo"
-    if (digits.startswith("606282") or digits.startswith("3841")) and length in (13, 16, 19):
+    if (digits.startswith(("606282", "3841"))) and length in (13, 16, 19):
         return "hipercard"
-    if (digits.startswith("34") or digits.startswith("37")) and length == 15:
+    if (digits.startswith(("34", "37"))) and length == 15:
         return "amex"
     if digits.startswith("4") and length in (13, 16, 19):
         return "visa"
@@ -525,9 +525,9 @@ def detect_card_brand(digits: str) -> str | None:
         first4 = int(digits[:4])
         if (51 <= first2 <= 55) or (2221 <= first4 <= 2720):
             return "mastercard"
-    if (digits.startswith("36") or digits.startswith("38") or digits.startswith("300") or digits.startswith("305")) and length == 14:
+    if (digits.startswith(("36", "38", "300", "305"))) and length == 14:
         return "diners"
-    if (digits.startswith("6011") or digits.startswith("65")) and length == 16:
+    if (digits.startswith(("6011", "65"))) and length == 16:
         return "discover"
     return None
 
@@ -544,9 +544,7 @@ def _looks_like_generated_or_test_card(digits: str) -> bool:
         if seq in digits:
             return True
     # Padrão alternado de 2 dígitos repetido 4+ vezes (ex.: 42424242, 51515151)
-    if re.search(r"(\d\d)\1{3,}", digits):
-        return True
-    return False
+    return bool(re.search(r"(\d\d)\1{3,}", digits))
 
 
 def create_stripe_setup_intent(settings: Settings, customer_email: str | None = None) -> dict:

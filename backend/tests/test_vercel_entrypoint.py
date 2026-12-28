@@ -1,7 +1,6 @@
 """Valida o entrypoint ASGI da Vercel com auto-migrate e bases SINAPI/SEINFRA embarcadas."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from fastapi.testclient import TestClient

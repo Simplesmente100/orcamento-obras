@@ -688,12 +688,34 @@ export const ComposicoesView: React.FC = () => {
                   </h2>
                 </div>
                 <div className="flex flex-col items-end gap-1.5">
-                  <div className="rounded-xl bg-blue-600 px-3.5 py-1.5 text-right text-white">
-                    <div className="text-[10px] uppercase text-blue-100">
-                      Custo Unitário Calculado
+                  <div
+                    className={`rounded-xl px-3.5 py-1.5 text-right text-white ${
+                      treeResult.integrityStatus === "COMPLETE"
+                        ? "bg-blue-600"
+                        : treeResult.integrityStatus === "CYCLIC" || treeResult.integrityStatus === "INVALID"
+                          ? "bg-rose-600"
+                          : "bg-amber-600"
+                    }`}
+                  >
+                    <div className="text-[10px] uppercase opacity-90">
+                      {treeResult.integrityStatus === "COMPLETE"
+                        ? "Custo Unitário Completo"
+                        : treeResult.integrityStatus === "PARTIAL"
+                          ? "Custo Parcial (Incompleto)"
+                          : treeResult.integrityStatus === "NO_COST"
+                            ? "Sem Custo Calculável"
+                            : treeResult.integrityStatus === "CYCLIC"
+                              ? "Inválido (Ciclo)"
+                              : treeResult.integrityStatus === "INVALID"
+                                ? "Inválido (Dados)"
+                                : "Sem Analítico"}
                     </div>
                     <div className="font-mono text-base font-bold">
-                      {formatBRL(treeResult.calculatedUnitCost)}
+                      {treeResult.completeUnitCost !== null
+                        ? formatBRL(treeResult.completeUnitCost)
+                        : treeResult.integrityStatus === "PARTIAL"
+                          ? `${formatBRL(treeResult.partialUnitCost)} *`
+                          : "—"}
                     </div>
                   </div>
                   {!isCustomEditing && (
@@ -711,7 +733,23 @@ export const ComposicoesView: React.FC = () => {
               {treeResult.hasCycle && (
                 <div className="mx-4 mt-3 flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
-                  Referência circular detectada: {treeResult.cyclePath.join(" → ")}. A recursão foi interrompida com segurança.
+                  Referência circular detectada (CYCLIC): {treeResult.cyclePath.join(" → ")}. A recursão foi interrompida com segurança.
+                </div>
+              )}
+
+              {(treeResult.integrityStatus === "PARTIAL" || treeResult.integrityStatus === "NO_COST") && (
+                <div className="mx-4 mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1">
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                    Composição {treeResult.integrityStatus === "PARTIAL" ? "Parcial (PARTIAL)" : "Sem Custo (NO_COST)"} — custo parcial ({formatBRL(treeResult.partialUnitCost)}) não representa custo oficial completo.
+                  </div>
+                  {treeResult.missingInputs.length > 0 && (
+                    <div className="text-[11px] text-amber-900">
+                      Insumos sem preço ({treeResult.missingInputs.length}):{" "}
+                      {treeResult.missingInputs.slice(0, 6).map((m) => `${m.code} (${m.description})`).join("; ")}
+                      {treeResult.missingInputs.length > 6 ? ` e mais ${treeResult.missingInputs.length - 6}...` : ""}
+                    </div>
+                  )}
                 </div>
               )}
 

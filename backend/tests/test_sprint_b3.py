@@ -6,7 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -16,7 +16,6 @@ from sqlalchemy import select
 
 from app.config import Settings
 from app.main import create_app
-from tests.helpers import make_register_payload
 from app.models import AuditLog, BudgetItem, BudgetStage, CloudBudget, Organization
 from app.webhooks_service import (
     OUTBOUND_WEBHOOK_DELIVERIES,
@@ -24,31 +23,32 @@ from app.webhooks_service import (
     sign_webhook_payload,
     verify_webhook_signature,
 )
+from tests.helpers import make_register_payload
 from worker.maintenance import purge_expired_audit_logs
 
 
 def _make_settings(tmp_path: Path, **overrides) -> Settings:
-    defaults = dict(
-        database_url=f"sqlite:///{tmp_path / 'sprint_b3.db'}",
-        bases_dir=tmp_path / "bases",
-        bases_pg_url=None,
-        jwt_secret="test-sprint-b3-jwt-secret-key-at-least-32-bytes-long",
-        jwt_access_ttl_seconds=900,
-        jwt_refresh_ttl_seconds=3600 * 24,
-        cors_origins=["http://localhost:5173"],
-        auth_rate_limit_per_min=100,
-        asaas_api_key=None,
-        asaas_api_url="https://api.asaas.com/v3",
-        asaas_webhook_token="test-asaas-token",
-        stripe_secret_key=None,
-        stripe_webhook_secret="whsec_test_secret",
-        app_base_url="https://simplesmente100.github.io/orcamento-obras",
-        media_local_dir=tmp_path / "media",
-        email_provider="dev",
-        orcaobras_env="dev",
-        auto_create_tables=True,
-        subscription_grace_days=7,
-    )
+    defaults = {
+        "database_url": f"sqlite:///{tmp_path / 'sprint_b3.db'}",
+        "bases_dir": tmp_path / "bases",
+        "bases_pg_url": None,
+        "jwt_secret": "test-sprint-b3-jwt-secret-key-at-least-32-bytes-long",
+        "jwt_access_ttl_seconds": 900,
+        "jwt_refresh_ttl_seconds": 3600 * 24,
+        "cors_origins": ["http://localhost:5173"],
+        "auth_rate_limit_per_min": 100,
+        "asaas_api_key": None,
+        "asaas_api_url": "https://api.asaas.com/v3",
+        "asaas_webhook_token": "test-asaas-token",
+        "stripe_secret_key": None,
+        "stripe_webhook_secret": "whsec_test_secret",
+        "app_base_url": "https://simplesmente100.github.io/orcamento-obras",
+        "media_local_dir": tmp_path / "media",
+        "email_provider": "dev",
+        "orcaobras_env": "dev",
+        "auto_create_tables": True,
+        "subscription_grace_days": 7,
+    }
     defaults.update(overrides)
     return Settings(**defaults)
 
@@ -279,7 +279,7 @@ def test_b3_portal_links_lifecycle_privacy_password_expiry_and_revoke(tmp_path: 
     assert r_revoked.status_code == 410
 
     # 2. Link expirado -> 410 Gone
-    past = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    past = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     exp_link = client.post(
         "/api/v1/portal-links",
         headers=headers,
@@ -311,7 +311,7 @@ def test_b3_subscription_lifecycle_grace_period_and_readonly_enforcement(tmp_pat
         org = db.get(Organization, org_id)
         org.plan_key = "PRO"
         org.subscription_status = "PAST_DUE"
-        org.current_period_end = datetime.now(timezone.utc) - timedelta(days=3)
+        org.current_period_end = datetime.now(UTC) - timedelta(days=3)
         db.commit()
 
     r_grace = client.post(
@@ -324,7 +324,7 @@ def test_b3_subscription_lifecycle_grace_period_and_readonly_enforcement(tmp_pat
     # 2. PAST_DUE após carência (venceu há 10 dias) -> escrita bloqueada com 402, leitura GET continua 200
     with app.state.session_factory() as db:
         org = db.get(Organization, org_id)
-        org.current_period_end = datetime.now(timezone.utc) - timedelta(days=10)
+        org.current_period_end = datetime.now(UTC) - timedelta(days=10)
         db.commit()
 
     assert client.post(
@@ -350,7 +350,7 @@ def test_b3_subscription_lifecycle_grace_period_and_readonly_enforcement(tmp_pat
     with app.state.session_factory() as db:
         org = db.get(Organization, org_id)
         org.subscription_status = "CANCELED"
-        org.current_period_end = datetime.now(timezone.utc) - timedelta(days=1)
+        org.current_period_end = datetime.now(UTC) - timedelta(days=1)
         db.commit()
 
     assert client.put(
@@ -369,7 +369,7 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
 
     free_org_id = s_free["organization"]["id"]
     pro_org_id = s_pro["organization"]["id"]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     with app.state.session_factory() as db:
         pro_org = db.get(Organization, pro_org_id)
@@ -431,7 +431,14 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
         assert "MID_PRO_EVENT" in remaining_actions
 
 
-def test_b3_outbound_webhooks_crud_hmac_and_domain_events(tmp_path: Path):
+def test_b3_outbound_webhooks_crud_hmac_and_domain_events(tmp_path: Path, monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(port or 443)))],
+    )
     clear_webhook_deliveries()
     app = create_app(_make_settings(tmp_path))
     client = TestClient(app)

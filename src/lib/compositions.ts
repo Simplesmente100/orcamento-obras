@@ -7,6 +7,22 @@ import type {
 import { d, Decimal, tryDecimal } from "./decimal";
 import { normalizePriceStatus } from "./priceStatus";
 
+export type CompositionIntegrityStatus =
+  | "COMPLETE"
+  | "PARTIAL"
+  | "NO_COST"
+  | "NO_ANALYTIC"
+  | "INVALID"
+  | "CYCLIC";
+
+export interface MissingCompositionInput {
+  code: string;
+  description: string;
+  unit: string;
+  itemType: string;
+  priceStatus: PriceStatus;
+}
+
 export interface CompositionTreeNode {
   item: CompositionItem;
   depth: number;
@@ -21,7 +37,16 @@ export interface CompositionTreeResult {
   compositionCode: string;
   referenceKey: string;
   nodes: CompositionTreeNode[];
+  /** Estado explícito de integridade da composição analítica */
+  integrityStatus: CompositionIntegrityStatus;
+  /** Somente preenchido quando integrityStatus === "COMPLETE"; caso contrário null */
+  completeUnitCost: Decimal | null;
+  /** Soma parcial dos insumos que possuem preço calculável */
+  partialUnitCost: Decimal;
+  /** Compatibilidade legada: completeUnitCost ?? partialUnitCost */
   calculatedUnitCost: Decimal;
+  /** Lista explícita dos insumos/subcomposições sem preço */
+  missingInputs: MissingCompositionInput[];
   hasMissingPrices: boolean;
   hasCycle: boolean;
   cyclePath: string[];
@@ -65,7 +90,9 @@ export function wouldCreateCycle(
 }
 
 /**
- * Resolves a composition recursively (multi-level tree) with cycle detection and exact Decimal.js bottom-up cost calculation.
+ * Resolves a composition recursively (multi-level tree) with cycle detection,
+ * explicit integrity status (COMPLETE/PARTIAL/NO_COST/NO_ANALYTIC/INVALID/CYCLIC)
+ * and exact Decimal.js bottom-up cost calculation.
  */
 export function resolveCompositionTree(
   base: PriceBaseDataset,
@@ -102,7 +129,27 @@ export function resolveCompositionTree(
 
   let hasMissingPrices = false;
   let hasCycle = false;
+  let hasInvalidData = false;
+  let pricedLeafCount = 0;
+  let totalLeafCount = 0;
   let cyclePath: string[] = [];
+  const missingInputs: MissingCompositionInput[] = [];
+  const seenMissing = new Set<string>();
+
+  function recordMissing(ci: CompositionItem, status: PriceStatus) {
+    hasMissingPrices = true;
+    const key = `${ci.item_type}::${ci.item_code}`;
+    if (!seenMissing.has(key)) {
+      seenMissing.add(key);
+      missingInputs.push({
+        code: ci.item_code,
+        description: ci.description,
+        unit: ci.unit,
+        itemType: ci.item_type,
+        priceStatus: status,
+      });
+    }
+  }
 
   function expand(
     parentCode: string,
@@ -114,10 +161,13 @@ export function resolveCompositionTree(
     let total = new Decimal(0);
 
     for (const ci of childrenItems) {
-      const coeff = d(ci.coefficient);
+      const parsedCoeff = tryDecimal(ci.coefficient);
+      if (parsedCoeff === null || parsedCoeff.lt(0)) {
+        hasInvalidData = true;
+      }
+      const coeff = parsedCoeff !== null && parsedCoeff.gte(0) ? parsedCoeff : d(0);
 
       if (ci.item_type === "COMPOSICAO") {
-        // Cycle detection
         if (ancestors.includes(ci.item_code) || depth >= maxDepth) {
           hasCycle = true;
           if (cyclePath.length === 0) {
@@ -153,9 +203,11 @@ export function resolveCompositionTree(
           continue;
         }
 
-        // Auxiliary composition without child breakdown in dataset: fall back to published price or explicit unit_price
+        totalLeafCount += 1;
         const explicit = tryDecimal(ci.unit_price);
         if (explicit !== null) {
+          if (explicit.lt(0)) hasInvalidData = true;
+          pricedLeafCount += 1;
           const partial = explicit.mul(coeff).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
           total = total.plus(partial);
           nodes.push({
@@ -173,7 +225,12 @@ export function resolveCompositionTree(
         const cp = compPriceMap.get(ci.item_code);
         const st = normalizePriceStatus(cp?.status, cp?.price);
         const dec = st === "AVAILABLE" || st === "PUBLISHED_ZERO" ? tryDecimal(cp?.price) : null;
-        if (dec === null) hasMissingPrices = true;
+        if (dec === null) {
+          recordMissing(ci, st);
+        } else {
+          if (dec.lt(0)) hasInvalidData = true;
+          pricedLeafCount += 1;
+        }
         const partial = dec !== null ? dec.mul(coeff).toDecimalPlaces(4, Decimal.ROUND_HALF_UP) : new Decimal(0);
         total = total.plus(partial);
         nodes.push({
@@ -186,7 +243,7 @@ export function resolveCompositionTree(
           children: [],
         });
       } else {
-        // Leaf INSUMO
+        totalLeafCount += 1;
         const explicit = tryDecimal(ci.unit_price);
         let unitCost: Decimal | null = explicit;
         let status: PriceStatus = "MISSING";
@@ -201,7 +258,12 @@ export function resolveCompositionTree(
           }
         }
 
-        if (unitCost === null) hasMissingPrices = true;
+        if (unitCost === null) {
+          recordMissing(ci, status);
+        } else {
+          if (unitCost.lt(0)) hasInvalidData = true;
+          pricedLeafCount += 1;
+        }
         const partial = unitCost !== null ? unitCost.mul(coeff).toDecimalPlaces(4, Decimal.ROUND_HALF_UP) : new Decimal(0);
         total = total.plus(partial);
 
@@ -221,12 +283,32 @@ export function resolveCompositionTree(
   }
 
   const root = expand(compositionCode, 0, [compositionCode]);
+  const partialUnitCost = root.total.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+  let integrityStatus: CompositionIntegrityStatus;
+  if (hasCycle) {
+    integrityStatus = "CYCLIC";
+  } else if (hasInvalidData) {
+    integrityStatus = "INVALID";
+  } else if (root.nodes.length === 0) {
+    integrityStatus = "NO_ANALYTIC";
+  } else if (hasMissingPrices) {
+    integrityStatus = pricedLeafCount === 0 && totalLeafCount > 0 ? "NO_COST" : "PARTIAL";
+  } else {
+    integrityStatus = "COMPLETE";
+  }
+
+  const completeUnitCost = integrityStatus === "COMPLETE" ? partialUnitCost : null;
 
   return {
     compositionCode,
     referenceKey,
     nodes: root.nodes,
-    calculatedUnitCost: root.total.toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+    integrityStatus,
+    completeUnitCost,
+    partialUnitCost,
+    calculatedUnitCost: completeUnitCost ?? partialUnitCost,
+    missingInputs,
     hasMissingPrices,
     hasCycle,
     cyclePath,
@@ -235,6 +317,7 @@ export function resolveCompositionTree(
 
 /**
  * Recalculates all composition_prices in a custom base bottom-up using exact Decimal.js.
+ * Preserves explicit integrity status: never marks PARTIAL/NO_COST/CYCLIC compositions as AVAILABLE complete costs.
  */
 export function recalculateCustomBaseCompositions(base: PriceBaseDataset): PriceBaseDataset {
   const refKey = base.references[0]?.reference_key ?? "PROPRIA|BR|ALL";
@@ -247,9 +330,16 @@ export function recalculateCustomBaseCompositions(base: PriceBaseDataset): Price
     for (const region of regions) {
       for (const regime of regimes) {
         const tree = resolveCompositionTree(base, comp.code, comp.reference_key || refKey, region, regime);
-        if (tree.nodes.length === 0) continue; // Keep existing price if composition has no analytical items
+        if (tree.integrityStatus === "NO_ANALYTIC") continue;
 
-        const costStr = tree.calculatedUnitCost.toFixed(2);
+        const isComplete = tree.integrityStatus === "COMPLETE" && tree.completeUnitCost !== null;
+        const costStr = isComplete ? tree.completeUnitCost!.toFixed(2) : null;
+        const priceStatus: PriceStatus = isComplete
+          ? tree.completeUnitCost!.isZero()
+            ? "PUBLISHED_ZERO"
+            : "AVAILABLE"
+          : "MISSING";
+
         const existingIdx = nextPrices.findIndex(
           (cp) =>
             cp.code === comp.code &&
@@ -267,7 +357,7 @@ export function recalculateCustomBaseCompositions(base: PriceBaseDataset): Price
           locality: region,
           base_unit_cost: costStr,
           currency: "BRL",
-          price_status: tree.calculatedUnitCost.isZero() ? ("PUBLISHED_ZERO" as PriceStatus) : ("AVAILABLE" as PriceStatus),
+          price_status: priceStatus,
           as_percent: null,
         };
 

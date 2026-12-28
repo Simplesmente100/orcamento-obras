@@ -1,5 +1,5 @@
 import type { BdiParams } from "../types";
-import { d, Decimal } from "./decimal";
+import { Decimal, tryDecimal } from "./decimal";
 
 export interface TcuBdiRange {
   obraType: string;
@@ -8,6 +8,11 @@ export interface TcuBdiRange {
   medio: number;  // Médio (%)
   q3: number;     // 3º Quartil (%)
   defaults: Omit<BdiParams, "obraType">;
+}
+
+export interface BdiValidationError {
+  field: keyof BdiParams | "tributos" | "denominator";
+  message: string;
 }
 
 /**
@@ -106,13 +111,116 @@ export const TCU_BDI_PRESETS: TcuBdiRange[] = [
   },
 ];
 
+export interface BdiBreakdown {
+  ac: Decimal;
+  sg: Decimal;
+  r: Decimal;
+  df: Decimal;
+  l: Decimal;
+  pis: Decimal;
+  cofins: Decimal;
+  iss: Decimal;
+  cprb: Decimal;
+  totalTributosPercent: Decimal;
+  numerator: Decimal;
+  denominator: Decimal;
+}
+
 export interface BdiCalculationResult {
+  valid: boolean;
+  errors: BdiValidationError[];
+  /** Null quando matematicamente inválido; nunca mascara denominador <= 0 */
+  bdiPercentOrNull: Decimal | null;
+  /** Compatibilidade: quando válido retorna o BDI calculado; quando inválido retorna NaN Decimal ou 0 somente via bdiPercentOrNull */
   bdiPercent: Decimal;
   totalTributosPercent: Decimal;
   numerator: Decimal;
   denominator: Decimal;
-  compliance: "ABAIXO_Q1" | "DENTRO_FAIXA" | "ACIMA_Q3";
+  breakdown: BdiBreakdown;
+  compliance: "ABAIXO_Q1" | "DENTRO_FAIXA" | "ACIMA_Q3" | "INVALIDO";
   range: TcuBdiRange;
+}
+
+export interface BdiValidatedOutput {
+  valid: boolean;
+  errors: BdiValidationError[];
+  bdiPercent: number | null;
+  breakdown: BdiBreakdown;
+  compliance: BdiCalculationResult["compliance"];
+  range: TcuBdiRange;
+}
+
+const PARAM_LABELS: Record<Exclude<keyof BdiParams, "obraType">, string> = {
+  ac: "Administração Central (AC)",
+  sg: "Seguros e Garantias (S+G)",
+  r: "Riscos (R)",
+  df: "Despesas Financeiras (DF)",
+  l: "Lucro (L)",
+  pis: "PIS",
+  cofins: "COFINS",
+  iss: "ISS",
+  cprb: "CPRB",
+};
+
+/**
+ * Valida todos os parâmetros do BDI TCU antes do cálculo.
+ * Nunca substitui silenciosamente denominador nulo ou negativo.
+ */
+export function validateBdiParams(params: BdiParams): {
+  valid: boolean;
+  errors: BdiValidationError[];
+  parsed: Record<Exclude<keyof BdiParams, "obraType">, Decimal>;
+} {
+  const errors: BdiValidationError[] = [];
+  const fields: Array<Exclude<keyof BdiParams, "obraType">> = [
+    "ac",
+    "sg",
+    "r",
+    "df",
+    "l",
+    "pis",
+    "cofins",
+    "iss",
+    "cprb",
+  ];
+  const parsed = {} as Record<Exclude<keyof BdiParams, "obraType">, Decimal>;
+
+  for (const field of fields) {
+    const raw = params[field];
+    const dec = tryDecimal(raw);
+    if (dec === null || !dec.isFinite()) {
+      errors.push({
+        field,
+        message: `${PARAM_LABELS[field]} deve ser um número válido.`,
+      });
+      parsed[field] = new Decimal(0);
+      continue;
+    }
+    if (dec.lt(0)) {
+      errors.push({
+        field,
+        message: `${PARAM_LABELS[field]} não pode ser negativo (${dec.toFixed(2)}%).`,
+      });
+    }
+    if (dec.gte(100)) {
+      errors.push({
+        field,
+        message: `${PARAM_LABELS[field]} deve ser menor que 100% (${dec.toFixed(2)}%).`,
+      });
+    }
+    parsed[field] = dec;
+  }
+
+  const totalTributos = parsed.pis.plus(parsed.cofins).plus(parsed.iss).plus(parsed.cprb);
+  const denominator = new Decimal(1).minus(totalTributos.div(100));
+  if (denominator.lte(0)) {
+    errors.push({
+      field: "denominator",
+      message: `Soma dos tributos (PIS + COFINS + ISS + CPRB = ${totalTributos.toFixed(2)}%) torna o denominador (1 - T = ${denominator.toFixed(4)}) menor ou igual a zero. Reduza os tributos para menos de 100%.`,
+    });
+  }
+
+  return { valid: errors.length === 0, errors, parsed };
 }
 
 /**
@@ -121,17 +229,18 @@ export interface BdiCalculationResult {
  * Onde todos os parâmetros são convertidos de % para fração decimal.
  */
 export function calculateTcuBdi(params: BdiParams): BdiCalculationResult {
+  const { valid, errors, parsed } = validateBdiParams(params);
   const hundred = new Decimal(100);
-  const ac = d(params.ac).div(hundred);
-  const sg = d(params.sg).div(hundred);
-  const r = d(params.r).div(hundred);
-  const df = d(params.df).div(hundred);
-  const l = d(params.l).div(hundred);
+  const ac = parsed.ac.div(hundred);
+  const sg = parsed.sg.div(hundred);
+  const r = parsed.r.div(hundred);
+  const df = parsed.df.div(hundred);
+  const l = parsed.l.div(hundred);
 
-  const totalTributosPercent = d(params.pis)
-    .plus(d(params.cofins))
-    .plus(d(params.iss))
-    .plus(d(params.cprb));
+  const totalTributosPercent = parsed.pis
+    .plus(parsed.cofins)
+    .plus(parsed.iss)
+    .plus(parsed.cprb);
   const i = totalTributosPercent.div(hundred);
 
   const numerator = new Decimal(1)
@@ -142,11 +251,44 @@ export function calculateTcuBdi(params: BdiParams): BdiCalculationResult {
     .mul(new Decimal(1).plus(l));
 
   const denominator = new Decimal(1).minus(i);
-  const safeDenom = denominator.lte(new Decimal("0.01")) ? new Decimal("0.01") : denominator;
-  const bdiPercent = numerator.div(safeDenom).minus(1).mul(hundred).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-
   const range =
     TCU_BDI_PRESETS.find((p) => p.obraType === params.obraType) ?? TCU_BDI_PRESETS[0];
+
+  const breakdown: BdiBreakdown = {
+    ac: parsed.ac,
+    sg: parsed.sg,
+    r: parsed.r,
+    df: parsed.df,
+    l: parsed.l,
+    pis: parsed.pis,
+    cofins: parsed.cofins,
+    iss: parsed.iss,
+    cprb: parsed.cprb,
+    totalTributosPercent,
+    numerator,
+    denominator,
+  };
+
+  if (!valid || denominator.lte(0)) {
+    return {
+      valid: false,
+      errors,
+      bdiPercentOrNull: null,
+      bdiPercent: new Decimal(0),
+      totalTributosPercent,
+      numerator,
+      denominator,
+      breakdown,
+      compliance: "INVALIDO",
+      range,
+    };
+  }
+
+  const bdiPercent = numerator
+    .div(denominator)
+    .minus(1)
+    .mul(hundred)
+    .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
   let compliance: "ABAIXO_Q1" | "DENTRO_FAIXA" | "ACIMA_Q3" = "DENTRO_FAIXA";
   if (bdiPercent.lt(range.q1)) {
@@ -156,17 +298,34 @@ export function calculateTcuBdi(params: BdiParams): BdiCalculationResult {
   }
 
   return {
+    valid: true,
+    errors: [],
+    bdiPercentOrNull: bdiPercent,
     bdiPercent,
     totalTributosPercent,
     numerator,
-    denominator: safeDenom,
+    denominator,
+    breakdown,
     compliance,
     range,
   };
 }
 
+export function calculateTcuBdiValidated(params: BdiParams): BdiValidatedOutput {
+  const res = calculateTcuBdi(params);
+  return {
+    valid: res.valid,
+    errors: res.errors,
+    bdiPercent: res.bdiPercentOrNull !== null ? res.bdiPercentOrNull.toNumber() : null,
+    breakdown: res.breakdown,
+    compliance: res.compliance,
+    range: res.range,
+  };
+}
+
 export function createDefaultBdiParams(obraType = "EDIFICIOS"): BdiParams {
-  const preset = TCU_BDI_PRESETS.find((p) => p.obraType === obraType) ?? TCU_BDI_PRESETS[0];
+  const preset =
+    TCU_BDI_PRESETS.find((p) => p.obraType === obraType) ?? TCU_BDI_PRESETS[0];
   return {
     obraType: preset.obraType,
     ...preset.defaults,

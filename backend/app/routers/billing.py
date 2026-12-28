@@ -546,7 +546,7 @@ def verify_stripe_signature(
     if tolerance_seconds > 0 and abs(current_ts - timestamp) > tolerance_seconds:
         return False
 
-    signed_payload = f"{timestamp_str}.".encode("utf-8") + raw_body
+    signed_payload = f"{timestamp_str}.".encode() + raw_body
     expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
 

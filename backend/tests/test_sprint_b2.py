@@ -21,8 +21,8 @@ from app.bases_service import (
 )
 from app.config import Settings
 from app.main import create_app
-from tests.helpers import make_register_payload
 from app.plans import get_plan
+from tests.helpers import make_register_payload
 from worker.seed_cloud_bases import seed_cloud_bases
 from worker.sync_bases import (
     build_pg_atomic_swap_sql,
@@ -34,27 +34,27 @@ from worker.sync_bases import (
 
 
 def _make_settings(tmp_path: Path, **overrides) -> Settings:
-    defaults = dict(
-        database_url=f"sqlite:///{tmp_path / 'b2_test.db'}",
-        bases_dir=tmp_path / "bases",
-        bases_pg_url=None,
-        jwt_secret="b2-test-secret-key-with-more-than-32-bytes-123456",
-        jwt_access_ttl_seconds=900,
-        jwt_refresh_ttl_seconds=3600,
-        cors_origins=["*"],
-        auth_rate_limit_per_min=200,
-        asaas_api_key=None,
-        asaas_api_url="https://api.asaas.com/v3",
-        asaas_webhook_token="test-asaas-tok",
-        stripe_secret_key=None,
-        stripe_webhook_secret="whsec_test_b2",
-        app_base_url="http://localhost:5173",
-        media_local_dir=tmp_path / "media",
-        email_provider="dev",
-        orcaobras_env="dev",
-        auto_create_tables=True,
-        public_bases=False,
-    )
+    defaults = {
+        "database_url": f"sqlite:///{tmp_path / 'b2_test.db'}",
+        "bases_dir": tmp_path / "bases",
+        "bases_pg_url": None,
+        "jwt_secret": "b2-test-secret-key-with-more-than-32-bytes-123456",
+        "jwt_access_ttl_seconds": 900,
+        "jwt_refresh_ttl_seconds": 3600,
+        "cors_origins": ["*"],
+        "auth_rate_limit_per_min": 200,
+        "asaas_api_key": None,
+        "asaas_api_url": "https://api.asaas.com/v3",
+        "asaas_webhook_token": "test-asaas-tok",
+        "stripe_secret_key": None,
+        "stripe_webhook_secret": "whsec_test_b2",
+        "app_base_url": "http://localhost:5173",
+        "media_local_dir": tmp_path / "media",
+        "email_provider": "dev",
+        "orcaobras_env": "dev",
+        "auto_create_tables": True,
+        "public_bases": False,
+    }
     defaults.update(overrides)
     return Settings(**defaults)
 

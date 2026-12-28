@@ -9,12 +9,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from worker.queue import enqueue_job
+
 from ..audit import record_audit
 from ..config import Settings
 from ..deps import AuthContext, get_current_context, get_db, get_settings, require_active_subscription
 from ..models import BackgroundJob, CloudBudget
 from ..security import require_any_permission, require_role_permission
-from worker.queue import enqueue_job
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 

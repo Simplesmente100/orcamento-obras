@@ -60,7 +60,7 @@ jobs:
 
       - name: Lint (ruff)
         working-directory: backend
-        run: ruff check app worker tests || true
+        run: ruff check app worker tests
 
       - name: Run Alembic migrations against PostgreSQL 16
         working-directory: backend

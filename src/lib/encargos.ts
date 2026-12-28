@@ -83,3 +83,244 @@ export function calculateEncargosTotals(config: EncargosConfig): EncargosTotals 
     },
   };
 }
+
+export type EncargosRegime = "DESONERADO" | "NAO_DESONERADO";
+export type EncargosWorkerType = "HORISTA" | "MENSALISTA";
+
+export interface EncargosComponent {
+  code: string;
+  group: "A" | "B" | "C" | "D";
+  description: string;
+  percent: string;
+}
+
+export interface EncargosTable {
+  id: string;
+  name: string;
+  uf: string;
+  reference: string;
+  regime: EncargosRegime;
+  workerType: EncargosWorkerType;
+  category: string;
+  components: EncargosComponent[];
+  totalPercent: string;
+  effectiveDate: string;
+  source: string;
+  isPreset?: boolean;
+}
+
+export function computeEncargosTableTotal(components: EncargosComponent[]): Decimal {
+  let total = new Decimal(0);
+  for (const c of components) {
+    total = total.plus(d(c.percent));
+  }
+  return total.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+}
+
+export function createEncargosTableFromConfig(input: {
+  id: string;
+  name: string;
+  uf: string;
+  reference: string;
+  regime: EncargosRegime;
+  workerType: EncargosWorkerType;
+  category?: string;
+  effectiveDate: string;
+  source: string;
+  isPreset?: boolean;
+  config?: EncargosConfig;
+}): EncargosTable {
+  const cfg =
+    input.config ??
+    createEncargosPreset(input.regime === "DESONERADO" ? "DESONERADA" : "SEM_DESONERACAO");
+  const components: EncargosComponent[] = cfg.items.map((it) => ({
+    code: it.code,
+    group: it.group,
+    description: it.description,
+    percent: input.workerType === "HORISTA" ? it.horista : it.mensalista,
+  }));
+  return {
+    id: input.id,
+    name: input.name,
+    uf: input.uf.toUpperCase(),
+    reference: input.reference,
+    regime: input.regime,
+    workerType: input.workerType,
+    category: input.category ?? "OBRAS_CIVIS",
+    components,
+    totalPercent: computeEncargosTableTotal(components).toFixed(2),
+    effectiveDate: input.effectiveDate,
+    source: input.source,
+    isPreset: input.isPreset ?? false,
+  };
+}
+
+export const DEFAULT_ENCARGOS_TABLES: EncargosTable[] = [
+  createEncargosTableFromConfig({
+    id: "preset-sinapi-ce-nd-horista",
+    name: "SINAPI CE — Não Desonerado (Horista)",
+    uf: "CE",
+    reference: "2026-11",
+    regime: "NAO_DESONERADO",
+    workerType: "HORISTA",
+    effectiveDate: "2026-11-01",
+    source: "SINAPI / CAIXA — Referência CE (Preset editável)",
+    isPreset: true,
+  }),
+  createEncargosTableFromConfig({
+    id: "preset-sinapi-ce-d-horista",
+    name: "SINAPI CE — Desonerado (Horista)",
+    uf: "CE",
+    reference: "2026-11",
+    regime: "DESONERADO",
+    workerType: "HORISTA",
+    effectiveDate: "2026-11-01",
+    source: "SINAPI / CAIXA — Referência CE (Preset editável)",
+    isPreset: true,
+  }),
+  createEncargosTableFromConfig({
+    id: "preset-sinapi-ce-nd-mensalista",
+    name: "SINAPI CE — Não Desonerado (Mensalista)",
+    uf: "CE",
+    reference: "2026-11",
+    regime: "NAO_DESONERADO",
+    workerType: "MENSALISTA",
+    effectiveDate: "2026-11-01",
+    source: "SINAPI / CAIXA — Referência CE (Preset editável)",
+    isPreset: true,
+  }),
+  createEncargosTableFromConfig({
+    id: "preset-sinapi-ce-d-mensalista",
+    name: "SINAPI CE — Desonerado (Mensalista)",
+    uf: "CE",
+    reference: "2026-11",
+    regime: "DESONERADO",
+    workerType: "MENSALISTA",
+    effectiveDate: "2026-11-01",
+    source: "SINAPI / CAIXA — Referência CE (Preset editável)",
+    isPreset: true,
+  }),
+];
+
+export function serializeEncargosTablesJson(tables: EncargosTable[]): string {
+  return JSON.stringify(
+    {
+      schema: "orcaobras.encargos.v1",
+      exportedAt: new Date().toISOString(),
+      tables,
+    },
+    null,
+    2
+  );
+}
+
+export function parseEncargosTablesJson(rawJson: string): EncargosTable[] {
+  const parsed = JSON.parse(rawJson) as unknown;
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && Array.isArray((parsed as { tables?: unknown }).tables)
+      ? (parsed as { tables: unknown[] }).tables
+      : null;
+  if (!list || list.length === 0) {
+    throw new Error("JSON de encargos inválido: informe uma lista ou objeto com campo 'tables'.");
+  }
+  return list.map((entry, idx) => {
+    const obj = entry as Partial<EncargosTable>;
+    if (!obj || typeof obj !== "object" || !Array.isArray(obj.components) || obj.components.length === 0) {
+      throw new Error(`Tabela de encargos #${idx + 1} sem componentes válidos.`);
+    }
+    const components: EncargosComponent[] = obj.components.map((c, cIdx) => {
+      const grp = String(c.group || "A").toUpperCase();
+      if (!["A", "B", "C", "D"].includes(grp)) {
+        throw new Error(`Componente #${cIdx + 1} com grupo inválido: ${grp}`);
+      }
+      return {
+        code: String(c.code || `${grp}${cIdx + 1}`),
+        group: grp as "A" | "B" | "C" | "D",
+        description: String(c.description || ""),
+        percent: d(c.percent).toFixed(2),
+      };
+    });
+    const regime: EncargosRegime = obj.regime === "DESONERADO" ? "DESONERADO" : "NAO_DESONERADO";
+    const workerType: EncargosWorkerType = obj.workerType === "MENSALISTA" ? "MENSALISTA" : "HORISTA";
+    return {
+      id: String(obj.id || `enc-${Date.now()}-${idx}`),
+      name: String(obj.name || `Tabela Encargos ${obj.uf || "BR"} (${obj.reference || "Custom"})`),
+      uf: String(obj.uf || "BR").toUpperCase(),
+      reference: String(obj.reference || "CUSTOM"),
+      regime,
+      workerType,
+      category: String(obj.category || "OBRAS_CIVIS"),
+      components,
+      totalPercent: computeEncargosTableTotal(components).toFixed(2),
+      effectiveDate: String(obj.effectiveDate || new Date().toISOString().slice(0, 10)),
+      source: String(obj.source || "Importação JSON"),
+      isPreset: false,
+    };
+  });
+}
+
+export function serializeEncargosTableCsv(table: EncargosTable): string {
+  const header = "group;code;description;percent";
+  const rows = table.components.map(
+    (c) => `${c.group};${c.code};"${c.description.replace(/"/g, '""')}";${c.percent}`
+  );
+  return [
+    `# name=${table.name} | uf=${table.uf} | reference=${table.reference} | regime=${table.regime} | workerType=${table.workerType} | effectiveDate=${table.effectiveDate} | source=${table.source}`,
+    header,
+    ...rows,
+  ].join("\n");
+}
+
+export function parseEncargosTableCsv(
+  rawCsv: string,
+  meta: {
+    id?: string;
+    name: string;
+    uf: string;
+    reference: string;
+    regime: EncargosRegime;
+    workerType: EncargosWorkerType;
+    effectiveDate: string;
+    source: string;
+  }
+): EncargosTable {
+  const lines = rawCsv
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+  if (lines.length < 2) {
+    throw new Error("CSV de encargos vazio ou sem cabeçalho (esperado: group;code;description;percent).");
+  }
+  const sep = lines[0].includes(";") ? ";" : ",";
+  const components: EncargosComponent[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
+    if (cols.length < 4) continue;
+    const grp = cols[0].toUpperCase();
+    if (!["A", "B", "C", "D"].includes(grp)) continue;
+    components.push({
+      group: grp as "A" | "B" | "C" | "D",
+      code: cols[1] || `${grp}${i}`,
+      description: cols[2] || "",
+      percent: d(cols[3].replace(",", ".")).toFixed(2),
+    });
+  }
+  if (components.length === 0) {
+    throw new Error("Nenhum componente de encargos válido encontrado no CSV.");
+  }
+  return {
+    id: meta.id || `enc-csv-${Date.now()}`,
+    name: meta.name,
+    uf: meta.uf.toUpperCase(),
+    reference: meta.reference,
+    regime: meta.regime,
+    workerType: meta.workerType,
+    category: "OBRAS_CIVIS",
+    components,
+    totalPercent: computeEncargosTableTotal(components).toFixed(2),
+    effectiveDate: meta.effectiveDate,
+    source: meta.source || "Importação CSV",
+    isPreset: false,
+  };
+}

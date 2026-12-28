@@ -4,10 +4,11 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
@@ -44,7 +45,14 @@ from ..models import (
     User,
     utcnow,
 )
-from ..security import ROLE_PERMISSIONS, decode_jwt, encode_jwt, hash_password, verify_password
+from ..security import (
+    ROLE_PERMISSIONS,
+    decode_jwt,
+    encode_jwt,
+    hash_password,
+    needs_password_rehash,
+    verify_password,
+)
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -75,8 +83,11 @@ class LoginInput(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+REFRESH_COOKIE_NAME = "orcaobras_refresh_token"
+
+
 class RefreshInput(BaseModel):
-    refresh_token: str = Field(..., min_length=10)
+    refresh_token: str | None = Field(default=None, min_length=10)
 
 
 class LogoutInput(BaseModel):
@@ -97,14 +108,64 @@ class ResetPasswordInput(BaseModel):
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
+def _set_refresh_cookie(response: Response, refresh_token: str, settings: Settings) -> None:
+    """Emite cookie HttpOnly/Secure/SameSite=None para refresh token (compatível cross-origin)."""
+    max_age = int(settings.jwt_refresh_ttl_seconds)
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        max_age=max_age,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="none" if settings.is_production else "lax",
+        path="/api/v1/auth",
+    )
+
+
+def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="none" if settings.is_production else "lax",
+        path="/api/v1/auth",
+    )
+
+
+def _validate_cookie_csrf(request: Request, settings: Settings) -> None:
+    """Valida Origin/Referer quando o refresh token é enviado via cookie HttpOnly."""
+    origin = (request.headers.get("origin") or "").strip()
+    referer = (request.headers.get("referer") or "").strip()
+    candidate = origin
+    if not candidate and referer:
+        parsed = urlparse(referer)
+        if parsed.scheme and parsed.netloc:
+            candidate = f"{parsed.scheme}://{parsed.netloc}"
+    if not candidate:
+        if settings.is_production:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cabeçalho Origin/Referer obrigatório para renovação via cookie.",
+            )
+        return
+    allowed = [o.rstrip("/") for o in settings.cors_origins]
+    if "*" in allowed:
+        return
+    if candidate.rstrip("/") not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Origem não autorizada para renovação de sessão via cookie.",
+        )
+
+
 def _hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
 def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _slugify(value: str) -> str:
@@ -200,6 +261,7 @@ def card_setup_intent(
 def register(
     body: RegisterInput,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
@@ -354,6 +416,7 @@ def register(
         },
     )
 
+    _set_refresh_cookie(response, payload["refresh_token"], settings)
     return payload
 
 
@@ -426,6 +489,7 @@ def verify_email(
 def login(
     body: LoginInput,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
@@ -436,6 +500,10 @@ def login(
     user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Credenciais inválidas.")
+
+    # Upgrade transparente de hash legado (ex.: PBKDF2) para Argon2id
+    if needs_password_rehash(user.password_hash):
+        user.password_hash = hash_password(body.password)
 
     membership = db.execute(
         select(OrganizationMember)
@@ -471,21 +539,33 @@ def login(
         ip_address=ip,
     )
     db.commit()
+    _set_refresh_cookie(response, payload["refresh_token"], settings)
     return payload
 
 
 @router.post("/refresh")
 def refresh_token(
-    body: RefreshInput,
     request: Request,
+    response: Response,
+    body: RefreshInput | None = None,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
     ip = get_client_ip(request) or "unknown"
     request.app.state.rate_limiter.check(f"refresh:ip:{ip}")
 
-    payload = decode_jwt(body.refresh_token, settings.jwt_secret, expected_type="refresh")
-    token_hash = _hash_token(body.refresh_token)
+    raw_refresh = body.refresh_token if (body and body.refresh_token) else None
+    used_cookie = False
+    if not raw_refresh:
+        raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
+        used_cookie = bool(raw_refresh)
+    if not raw_refresh:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token ausente.")
+    if used_cookie:
+        _validate_cookie_csrf(request, settings)
+
+    payload = decode_jwt(raw_refresh, settings.jwt_secret, expected_type="refresh")
+    token_hash = _hash_token(raw_refresh)
     rt_row = db.execute(
         select(RefreshToken).where(RefreshToken.token_hash == token_hash)
     ).scalar_one_or_none()
@@ -540,17 +620,22 @@ def refresh_token(
     rt_row.revoked_at = utcnow()
     rt_row.replaced_by_hash = new_hash
     db.commit()
+    _set_refresh_cookie(response, new_payload["refresh_token"], settings)
     return new_payload
 
 
 @router.post("/logout")
 def logout(
-    body: LogoutInput,
     request: Request,
+    response: Response,
+    body: LogoutInput | None = None,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
+    body = body or LogoutInput()
+    cookie_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
+    effective_refresh = body.refresh_token or cookie_refresh
     ip = get_client_ip(request) or "unknown"
     request.app.state.rate_limiter.check(f"logout:ip:{ip}")
 
@@ -567,9 +652,9 @@ def logout(
 
     if body.all_sessions:
         target_user_id = auth_user_id
-        if target_user_id is None and body.refresh_token:
+        if target_user_id is None and effective_refresh:
             rt_row = db.execute(
-                select(RefreshToken).where(RefreshToken.token_hash == _hash_token(body.refresh_token))
+                select(RefreshToken).where(RefreshToken.token_hash == _hash_token(effective_refresh))
             ).scalar_one_or_none()
             if rt_row is not None:
                 target_user_id = rt_row.user_id
@@ -579,9 +664,9 @@ def logout(
                 detail="Autenticação necessária para encerrar todas as sessões.",
             )
         revoked_count = revoke_all_user_refresh_tokens(db, target_user_id)
-    elif body.refresh_token:
+    elif effective_refresh:
         rt_row = db.execute(
-            select(RefreshToken).where(RefreshToken.token_hash == _hash_token(body.refresh_token))
+            select(RefreshToken).where(RefreshToken.token_hash == _hash_token(effective_refresh))
         ).scalar_one_or_none()
         if rt_row is not None and rt_row.revoked_at is None:
             rt_row.revoked_at = now
@@ -595,6 +680,7 @@ def logout(
         )
 
     db.commit()
+    _clear_refresh_cookie(response, settings)
     return {"ok": True, "revoked_count": revoked_count}
 
 

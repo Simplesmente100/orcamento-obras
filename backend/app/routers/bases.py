@@ -68,6 +68,50 @@ def _inspect_sqlite_counts(db_path: Path) -> tuple[int, int, str | None]:
         conn.close()
 
 
+
+def _normalize_base_metadata(entry: dict[str, Any], items_c: int | None = None, comps_c: int | None = None) -> dict[str, Any]:
+    """Garante metadados canônicos de origem oficial vs demonstrativa em cada base."""
+    ic = items_c if items_c is not None else int(entry.get("item_count") or entry.get("items_count") or 0)
+    cc = comps_c if comps_c is not None else int(entry.get("composition_count") or entry.get("compositions_count") or 0)
+    raw_origin = str(entry.get("origin_type") or "").upper()
+    if raw_origin in ("OFFICIAL", "DEMO", "USER_IMPORT"):
+        origin_type = raw_origin
+        is_demo = bool(entry.get("is_demo")) if "is_demo" in entry else (origin_type == "DEMO")
+    elif "is_demo" in entry:
+        is_demo = bool(entry["is_demo"])
+        origin_type = "DEMO" if is_demo else "OFFICIAL"
+    else:
+        # Heurística de segurança: base reduzida sem selo oficial é classificada como DEMO
+        is_demo = ic < 50 and cc < 50
+        origin_type = "DEMO" if is_demo else "OFFICIAL"
+
+    integrity = entry.get("integrity_sha256") or entry.get("database_sha256")
+    validation_status = entry.get("validation_status") or (
+        "DEMO_ONLY" if is_demo else ("VERIFIED" if integrity else "UNVERIFIED")
+    )
+    regimes = entry.get("regimes") or ["SEM_DESONERACAO"]
+    uf = entry.get("uf") or entry.get("region") or "BR"
+    regime = entry.get("regime") or (regimes[0] if isinstance(regimes, list) and regimes else "SEM_DESONERACAO")
+    ref_key = entry.get("reference_key") or entry.get("latest_reference_key")
+
+    return {
+        **entry,
+        "is_demo": is_demo,
+        "origin_type": origin_type,
+        "reference_key": ref_key,
+        "latest_reference_key": ref_key,
+        "uf": uf,
+        "region": entry.get("region") or uf,
+        "regime": regime,
+        "items_count": ic,
+        "compositions_count": cc,
+        "item_count": ic,
+        "composition_count": cc,
+        "integrity_sha256": integrity,
+        "validation_status": validation_status,
+    }
+
+
 @router.get("/api/bases")
 def list_bases(
     _ctx: AuthContext | None = Depends(_require_bases_access),
@@ -78,7 +122,7 @@ def list_bases(
         "schema_version": catalog.get("schema_version", "1.0"),
         "updated_at": catalog.get("updated_at"),
         "storage_mode": "postgres_multi_schema" if settings.bases_pg_url else "sqlite_per_source",
-        "bases": catalog.get("bases", []),
+        "bases": [_normalize_base_metadata(b) for b in catalog.get("bases", [])],
     }
 
 
@@ -107,16 +151,26 @@ def catalog_status(
             latest_reference_key = ref_key
         total_items += items_c
         total_compositions += comps_c
+        meta = _normalize_base_metadata(entry, items_c=items_c, comps_c=comps_c)
         sources.append(
             {
                 "source_key": source_key,
-                "display_name": entry.get("display_name") or source_key.upper(),
-                "region": entry.get("region"),
-                "reference_code": entry.get("reference_code"),
-                "latest_reference_key": ref_key,
+                "display_name": meta.get("display_name") or source_key.upper(),
+                "region": meta.get("region"),
+                "uf": meta.get("uf"),
+                "regime": meta.get("regime"),
+                "reference_code": meta.get("reference_code"),
+                "reference_key": ref_key or meta.get("reference_key"),
+                "latest_reference_key": ref_key or meta.get("latest_reference_key"),
                 "items_count": items_c,
                 "compositions_count": comps_c,
-                "updated_at": entry.get("updated_at") or catalog.get("updated_at"),
+                "item_count": items_c,
+                "composition_count": comps_c,
+                "is_demo": meta["is_demo"],
+                "origin_type": meta["origin_type"],
+                "integrity_sha256": meta["integrity_sha256"],
+                "validation_status": meta["validation_status"],
+                "updated_at": meta.get("updated_at") or catalog.get("updated_at"),
             }
         )
 

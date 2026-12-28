@@ -118,8 +118,9 @@ def build_session_factory(engine: Engine) -> sessionmaker[Session]:
 
 def run_alembic_upgrade_head(database_url: str) -> None:
     """Executa migrações Alembic até head de forma idempotente (ideal para cold start serverless)."""
-    from alembic import command
     from alembic.config import Config
+
+    from alembic import command
 
     normalized = normalize_database_url(database_url)
     backend_dir = Path(__file__).resolve().parent.parent

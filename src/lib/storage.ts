@@ -8,6 +8,8 @@ const KEYS = {
   COMPANY: "orcaobras_company_v1",
   API_CONFIG: "orcaobras_api_config_v1",
   SAAS_STATE: "orcaobras_saas_state_v1",
+  SAAS_TOKENS_SESSION: "orcaobras_saas_tokens_ephemeral_v1",
+  ENCARGOS_TABLES: "orcaobras_encargos_tables_v1",
 };
 
 const IDB_NAME = "orcaobras_app_state_v1";
@@ -193,20 +195,107 @@ export function saveApiConfig(config: ApiConfig): void {
   localStorage.setItem(KEYS.API_CONFIG, JSON.stringify(config));
 }
 
+let inMemoryCloudTokens: { accessToken: string; refreshToken: string } | null = null;
+
+function saveEphemeralCloudTokens(tokens: { accessToken: string; refreshToken: string } | null): void {
+  inMemoryCloudTokens = tokens;
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (tokens && (tokens.accessToken || tokens.refreshToken)) {
+      sessionStorage.setItem(KEYS.SAAS_TOKENS_SESSION, JSON.stringify(tokens));
+    } else {
+      sessionStorage.removeItem(KEYS.SAAS_TOKENS_SESSION);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function loadEphemeralCloudTokens(): { accessToken: string; refreshToken: string } | null {
+  if (inMemoryCloudTokens) return inMemoryCloudTokens;
+  try {
+    if (typeof sessionStorage === "undefined") return null;
+    const raw = sessionStorage.getItem(KEYS.SAAS_TOKENS_SESSION);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { accessToken?: string; refreshToken?: string };
+    if (parsed && (parsed.accessToken || parsed.refreshToken)) {
+      inMemoryCloudTokens = {
+        accessToken: parsed.accessToken || "",
+        refreshToken: parsed.refreshToken || "",
+      };
+      return inMemoryCloudTokens;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function stripTokensForPersistentStorage(state: SaasState): SaasState {
+  if (!state.cloudSession) return state;
+  return {
+    ...state,
+    cloudSession: {
+      ...state.cloudSession,
+      accessToken: "",
+      refreshToken: "",
+    },
+  };
+}
+
+function rehydrateCloudTokens(state: SaasState): SaasState {
+  if (!state.cloudSession) return state;
+  // Migra tokens legados que possam existir em localStorage e limpa do armazenamento persistente
+  if (state.cloudSession.accessToken || state.cloudSession.refreshToken) {
+    saveEphemeralCloudTokens({
+      accessToken: state.cloudSession.accessToken,
+      refreshToken: state.cloudSession.refreshToken,
+    });
+    try {
+      localStorage.setItem(KEYS.SAAS_STATE, JSON.stringify(stripTokensForPersistentStorage(state)));
+    } catch {
+      // ignore
+    }
+    return state;
+  }
+  const ephem = loadEphemeralCloudTokens();
+  if (!ephem) {
+    return { ...state, cloudSession: null };
+  }
+  return {
+    ...state,
+    cloudSession: {
+      ...state.cloudSession,
+      accessToken: ephem.accessToken,
+      refreshToken: ephem.refreshToken,
+    },
+  };
+}
+
 export function loadSaasState(): SaasState {
   try {
     const raw = localStorage.getItem(KEYS.SAAS_STATE);
     if (!raw) return createDefaultSaasState();
-    return { ...createDefaultSaasState(), ...JSON.parse(raw) };
+    const merged: SaasState = { ...createDefaultSaasState(), ...JSON.parse(raw) };
+    return rehydrateCloudTokens(merged);
   } catch {
     return createDefaultSaasState();
   }
 }
 
 export function saveSaasState(state: SaasState): void {
-  void idbSet(KEYS.SAAS_STATE, state);
+  if (state.cloudSession && (state.cloudSession.accessToken || state.cloudSession.refreshToken)) {
+    saveEphemeralCloudTokens({
+      accessToken: state.cloudSession.accessToken,
+      refreshToken: state.cloudSession.refreshToken,
+    });
+  } else {
+    saveEphemeralCloudTokens(null);
+  }
+  const safeState = stripTokensForPersistentStorage(state);
+  void idbSet(KEYS.SAAS_STATE, safeState);
   try {
-    localStorage.setItem(KEYS.SAAS_STATE, JSON.stringify(state));
+    localStorage.setItem(KEYS.SAAS_STATE, JSON.stringify(safeState));
   } catch {
     // IndexedDB holds the full copy
   }
@@ -214,6 +303,25 @@ export function saveSaasState(state: SaasState): void {
 
 export async function loadSaasStateFromIdb(): Promise<SaasState | null> {
   const fromIdb = await idbGet<SaasState>(KEYS.SAAS_STATE);
-  if (fromIdb) return { ...createDefaultSaasState(), ...fromIdb };
+  if (fromIdb) return rehydrateCloudTokens({ ...createDefaultSaasState(), ...fromIdb });
   return null;
+}
+
+export function loadEncargosTables<T>(fallback: T[]): T[] {
+  try {
+    const raw = localStorage.getItem(KEYS.ENCARGOS_TABLES);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as T[]) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveEncargosTables<T>(tables: T[]): void {
+  try {
+    localStorage.setItem(KEYS.ENCARGOS_TABLES, JSON.stringify(tables));
+  } catch {
+    // ignore
+  }
 }

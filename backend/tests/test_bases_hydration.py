@@ -239,6 +239,6 @@ def test_remote_hydration_validates_sha256_and_serves_queries(tmp_path: Path, mo
     bad_target = tmp_path / "bad_dir" / "sinapi.sqlite"
     try:
         ensure_sqlite_hydrated(tmp_path / "bad_dir", bad_entry, "sinapi", bad_target)
-        assert False, "Esperava erro de SHA-256 inválido"
+        raise AssertionError("Esperava erro de SHA-256 inválido")
     except RuntimeError as exc:
         assert "SHA-256 inválido" in str(exc)

@@ -18,9 +18,10 @@ logger = logging.getLogger("orcaobras.security")
 
 try:
     from argon2 import PasswordHasher as _Argon2Hasher
+    from argon2 import Type as _Argon2Type
     from argon2.exceptions import VerifyMismatchError as _Argon2Mismatch
 
-    _ARGON2: _Argon2Hasher | None = _Argon2Hasher()
+    _ARGON2: _Argon2Hasher | None = _Argon2Hasher(type=_Argon2Type.ID)
 except ImportError:  # pragma: no cover
     _ARGON2 = None
     _Argon2Mismatch = Exception
@@ -82,6 +83,18 @@ def hash_password(password: str) -> str:
     return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt}${dk.hex()}"
 
 
+def needs_password_rehash(stored_hash: str) -> bool:
+    """Retorna True se o hash legado (PBKDF2) ou Argon2 desatualizado deve ser migrado para Argon2id."""
+    if _ARGON2 is None:
+        return False
+    if not stored_hash.startswith("$argon2id$"):
+        return True
+    try:
+        return bool(_ARGON2.check_needs_rehash(stored_hash))
+    except Exception:
+        return True
+
+
 def verify_password(password: str, stored_hash: str) -> bool:
     """Verifica senha suportando hashes Argon2id e PBKDF2-SHA256 legados."""
     if stored_hash.startswith("$argon2"):
@@ -139,15 +152,15 @@ def decode_jwt(token: str, secret: str, expected_type: str = "access") -> dict[s
     expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
     try:
         actual_sig = _b64url_decode(sig_b64)
-    except Exception:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Assinatura JWT inválida.")
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Assinatura JWT inválida.") from exc
     if not hmac.compare_digest(actual_sig, expected_sig):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Assinatura JWT inválida.")
 
     try:
         payload = json.loads(_b64url_decode(b_b64).decode("utf-8"))
-    except Exception:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Payload JWT inválido.")
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Payload JWT inválido.") from exc
 
     if payload.get("type") != expected_type:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Tipo de token inválido.")

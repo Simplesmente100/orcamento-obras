@@ -749,7 +749,7 @@ export async function buildBudgetWorkbook(
       setFormula(wsAbcIn, `H${r}`, `ROUND(F${r}*G${r},2)`, entry.totalCost.toNumber(), FMT_BRL);
       setFormula(wsAbcIn, `I${r}`, `IF($H$${abcInTotalRow}=0,0,H${r}/$H$${abcInTotalRow})`, entry.percent.div(100).toNumber(), FMT_PCT);
       setFormula(wsAbcIn, `J${r}`, r === abcInStart ? `I${r}` : `J${r - 1}+I${r}`, entry.cumulativePercent.div(100).toNumber(), FMT_PCT);
-      setFormula(wsAbcIn, `K${r}`, `IF(J${r}<=0.8,"A",IF(J${r}<=0.95,"B","C"))`, entry.abcClass);
+      setFormula(wsAbcIn, `K${r}`, r === abcInStart ? `IF(H${r}>0,"A","C")` : `IF(J${r}<=0.80005,"A",IF(J${r}<=0.95005,"B","C"))`, entry.abcClass);
     }
   }
   configureSheetPrint(wsAbcIn, "landscape", 2, [12, 12, 46, 7, 14, 12, 14, 15, 10, 10, 8]);
@@ -793,7 +793,7 @@ export async function buildBudgetWorkbook(
       setFormula(wsAbcSv, `G${r}`, `ROUND(E${r}*F${r},2)`, entry.totalCost.toNumber(), FMT_BRL);
       setFormula(wsAbcSv, `H${r}`, `IF($G$${abcSvTotalRow}=0,0,G${r}/$G$${abcSvTotalRow})`, entry.percent.div(100).toNumber(), FMT_PCT);
       setFormula(wsAbcSv, `I${r}`, r === abcSvStart ? `H${r}` : `I${r - 1}+H${r}`, entry.cumulativePercent.div(100).toNumber(), FMT_PCT);
-      setFormula(wsAbcSv, `J${r}`, `IF(I${r}<=0.8,"A",IF(I${r}<=0.95,"B","C"))`, entry.abcClass);
+      setFormula(wsAbcSv, `J${r}`, r === abcSvStart ? `IF(G${r}>0,"A","C")` : `IF(I${r}<=0.80005,"A",IF(I${r}<=0.95005,"B","C"))`, entry.abcClass);
     }
   }
   configureSheetPrint(wsAbcSv, "landscape", 2, [12, 12, 48, 7, 12, 15, 16, 10, 10, 8]);

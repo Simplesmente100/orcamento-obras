@@ -118,8 +118,8 @@ async def upload_media(
     else:
         try:
             body = await request.json()
-        except Exception:
-            raise HTTPException(status_code=400, detail="Envie multipart/form-data ou JSON com data_url.")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Envie multipart/form-data ou JSON com data_url.") from exc
         data_url = str(body.get("data_url") or "").strip()
         match = _DATA_URL_RE.match(data_url)
         if not match:
@@ -127,8 +127,8 @@ async def upload_media(
         mime_type = match.group(1).strip().lower()
         try:
             raw_bytes = base64.b64decode(match.group(2), validate=True)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Conteúdo base64 inválido.")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Conteúdo base64 inválido.") from exc
         filename = str(body.get("filename") or "foto-rdo")
         budget_id = str(body.get("budget_id")).strip() if body.get("budget_id") else None
         rdo_id = str(body.get("rdo_id")).strip() if body.get("rdo_id") else None

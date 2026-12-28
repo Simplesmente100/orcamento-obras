@@ -19,6 +19,9 @@ export const BdiView: React.FC = () => {
   };
 
   const calc = calculateTcuBdi(current);
+  const stdCalc = calculateTcuBdi(params);
+  const diffCalc = calculateTcuBdi(diffParams);
+  const canApplyBdi = stdCalc.valid && diffCalc.valid;
 
   const handleSelectPreset = (obraType: string) => {
     const preset = TCU_BDI_PRESETS.find((p) => p.obraType === obraType);
@@ -29,6 +32,9 @@ export const BdiView: React.FC = () => {
   const handleApplyToBudget = () => {
     const stdResult = calculateTcuBdi(params);
     const diffResult = calculateTcuBdi(diffParams);
+    if (!stdResult.valid || !diffResult.valid || !stdResult.bdiPercentOrNull || !diffResult.bdiPercentOrNull) {
+      return;
+    }
     updateBudget({
       ...activeBudget,
       obraType: params.obraType,
@@ -58,17 +64,36 @@ export const BdiView: React.FC = () => {
         </div>
         <button
           onClick={handleApplyToBudget}
-          className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700"
+          disabled={!canApplyBdi}
+          title={!canApplyBdi ? "Corrija os erros matemáticos do BDI antes de aplicar." : undefined}
+          className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 disabled:cursor-not-allowed disabled:bg-slate-400"
         >
           <Calculator className="h-4 w-4" />
           Aplicar BDI ao Orçamento Ativo
         </button>
       </div>
 
+      {(!calc.valid || !canApplyBdi) && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900 space-y-1.5">
+          <div className="flex items-center gap-2 font-bold">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+            BDI matematicamente inválido — aplicação bloqueada
+          </div>
+          <ul className="list-disc pl-5 text-xs space-y-0.5">
+            {[...stdCalc.errors, ...diffCalc.errors].map((err, idx) => (
+              <li key={`${err.field}-${idx}`}>{err.message}</li>
+            ))}
+          </ul>
+          <div className="text-[11px] font-mono text-rose-800 pt-1">
+            Fórmula TCU: BDI = [((1 + AC + S+G + R) × (1 + DF) × (1 + L)) / (1 − T)] − 1 · Numerador = {calc.numerator.toFixed(6)} · Denominador (1 − T) = {calc.denominator.toFixed(6)}
+          </div>
+        </div>
+      )}
+
       {savedNotice && (
         <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800">
           <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          BDI Padrão ({calculateTcuBdi(params).bdiPercent.toFixed(2)}%) e BDI Diferenciado (
+          BDI Padrão ({stdCalc.valid ? `${stdCalc.bdiPercent.toFixed(2)}%` : "Inválido"}) e BDI Diferenciado (
           {calculateTcuBdi(diffParams).bdiPercent.toFixed(2)}%) aplicados ao orçamento ativo!
         </div>
       )}
@@ -89,7 +114,7 @@ export const BdiView: React.FC = () => {
             mode === "DIFERENCIADO" ? "bg-purple-600 text-white" : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          BDI Diferenciado ({calculateTcuBdi(diffParams).bdiPercent.toFixed(2)}%)
+          BDI Diferenciado ({diffCalc.valid ? `${diffCalc.bdiPercent.toFixed(2)}%` : "Inválido"})
         </button>
       </div>
 
