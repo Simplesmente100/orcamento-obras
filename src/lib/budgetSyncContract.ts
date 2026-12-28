@@ -6,6 +6,7 @@ import type {
 } from "../types";
 import type { CloudBudgetRecord } from "./saasEngine";
 import { evaluateBudgetEngine } from "./budgetEngine";
+import { normalizeMeasurementsList } from "./measurements";
 import { normalizePriceHistory } from "./priceHistory";
 
 export interface CloudBudgetSyncItemPayload {
@@ -123,6 +124,7 @@ export function fromCloudBudgetPayload(
 ): Budget {
   const raw = (record.payload ?? {}) as Partial<Budget> & Record<string, unknown>;
   const stages = Array.isArray(raw.stages) ? raw.stages.map(normalizeStageForCloud) : [];
+  const measurements = normalizeMeasurementsList(Array.isArray(raw.measurements) ? raw.measurements : []);
 
   const bdiPadrao =
     typeof raw.bdiPadrao === "string"
@@ -150,6 +152,7 @@ export function fromCloudBudgetPayload(
     bdiPadrao,
     bdiDiferenciado,
     stages,
+    measurements,
     ...(completionStatus ? { completionStatus } : {}),
     finalizedAt: typeof raw.finalizedAt === "string" ? raw.finalizedAt : null,
     finalizedBy: typeof raw.finalizedBy === "string" ? raw.finalizedBy : null,

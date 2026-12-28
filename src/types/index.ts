@@ -320,9 +320,28 @@ export interface ScheduleAllocation {
   [stageId: string]: string[];
 }
 
+export type MeasurementStatus = "DRAFT" | "SUBMITTED" | "APPROVED" | "REJECTED";
+
+export type MeasurementHistoryAction =
+  | "CREATED"
+  | "EDITED"
+  | "SUBMITTED"
+  | "APPROVED"
+  | "REJECTED"
+  | "REOPENED";
+
+export interface MeasurementHistoryEvent {
+  id: string;
+  action: MeasurementHistoryAction;
+  timestamp: string;
+  actor: string;
+  note?: string;
+}
+
 export interface MeasurementEntry {
   itemId: string;
   quantityMeasured: string;
+  notes?: string;
 }
 
 export interface MeasurementBulletin {
@@ -332,8 +351,22 @@ export interface MeasurementBulletin {
   date: string;
   periodStart: string;
   periodEnd: string;
+  responsible?: string;
   notes: string;
   entries: Record<string, string>; // itemId -> quantityMeasured in this bulletin
+  entryNotes?: Record<string, string>; // itemId -> optional observation per item
+  /** Status do fluxo de medição (legados sem status migram para APPROVED) */
+  status?: MeasurementStatus;
+  submittedAt?: string | null;
+  submittedBy?: string | null;
+  approvedAt?: string | null;
+  approvedBy?: string | null;
+  rejectedAt?: string | null;
+  rejectedBy?: string | null;
+  rejectionReason?: string | null;
+  history?: MeasurementHistoryEvent[];
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface BudgetRevision {
