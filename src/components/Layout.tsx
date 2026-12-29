@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
+  ArrowLeftRight,
   BarChart3,
   Boxes,
   Building2,
@@ -82,6 +83,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "evm", label: "Valor Agregado (EVM)", icon: Activity, group: "Controle" },
   { id: "propostas", label: "Propostas / Concorrência", icon: Scale, group: "Controle" },
   { id: "bases", label: "Bases de Dados", icon: Database, group: "Sistema" },
+  { id: "comparador-bases", label: "Comparador de Bases", icon: ArrowLeftRight, group: "Sistema" },
   { id: "relatorios", label: "Relatórios / Exportar", icon: Printer, group: "Sistema" },
   { id: "portal-cliente", label: "Portal do Cliente", icon: Share2, group: "Sistema" },
   { id: "empresa", label: "Empresa & API", icon: Building2, group: "Sistema" },
