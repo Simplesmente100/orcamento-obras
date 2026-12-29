@@ -22,6 +22,7 @@ export const PlanosView: React.FC = () => {
 
   const [cycle, setCycle] = useState<BillingCycle>(saas.billingCycle || "MONTHLY");
   const [method, setMethod] = useState<PaymentMethod>("PIX");
+  const [payerDoc, setPayerDoc] = useState<string>("");
   const [busyPlan, setBusyPlan] = useState<PlanKey | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const pricesByMethod = usePlanPrices(apiConfig.baseUrl);
@@ -49,6 +50,7 @@ export const PlanosView: React.FC = () => {
           billingCycle: cycle,
           provider: "AUTO",
           paymentMethod: method,
+          cpfCnpj: payerDoc.trim() || undefined,
         });
         setPlanLocalOrCloud(planKey, res.provider, cycle);
         if (res.status === "ACTIVE") {
@@ -220,6 +222,23 @@ export const PlanosView: React.FC = () => {
             })}
           </div>
         </div>
+
+        {isCloudMode && (
+          <div className="mt-3 flex flex-col gap-1 sm:max-w-sm">
+            <label htmlFor="checkout-cpf-cnpj" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              CPF ou CNPJ do pagador (obrigatório na primeira cobrança se a empresa não tiver CNPJ)
+            </label>
+            <input
+              id="checkout-cpf-cnpj"
+              type="text"
+              inputMode="numeric"
+              value={payerDoc}
+              onChange={(e) => setPayerDoc(e.target.value)}
+              placeholder="000.000.000-00 ou 00.000.000/0001-00"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+        )}
 
         <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-400 sm:grid-cols-3">
           <div className="flex items-center gap-1.5">

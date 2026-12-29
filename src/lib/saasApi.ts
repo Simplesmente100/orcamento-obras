@@ -312,19 +312,24 @@ export function createCloudCheckout(
     billingCycle: BillingCycle;
     provider?: BillingProvider | "AUTO";
     paymentMethod: PaymentMethod;
+    cpfCnpj?: string;
   }
 ): Promise<CheckoutApiResponse> {
+  const payload: Record<string, unknown> = {
+    plan_key: input.planKey,
+    billing_cycle: input.billingCycle,
+    provider: input.provider ?? "AUTO",
+    payment_method: input.paymentMethod,
+  };
+  if (input.cpfCnpj && input.cpfCnpj.trim()) {
+    payload.cpf_cnpj = input.cpfCnpj.trim();
+  }
   return apiFetch<CheckoutApiResponse>(
     baseUrl,
     "/api/v1/billing/checkout",
     {
       method: "POST",
-      body: JSON.stringify({
-        plan_key: input.planKey,
-        billing_cycle: input.billingCycle,
-        provider: input.provider ?? "AUTO",
-        payment_method: input.paymentMethod,
-      }),
+      body: JSON.stringify(payload),
     },
     token
   );
@@ -498,246 +503,3 @@ export interface CloudSyncV2Response {
     server_updated_by?: string | null;
     server_deleted_at?: string | null;
     server_budget?: CloudBudgetRecord & {
-      uf?: string;
-      default_source_key?: string;
-      default_regime?: string;
-      deleted_at?: string | null;
-    };
-  }>;
-  synced_at: string;
-  budgets: Array<
-    CloudBudgetRecord & {
-      uf?: string;
-      default_source_key?: string;
-      default_regime?: string;
-      deleted_at?: string | null;
-    }
-  >;
-  deleted_budgets?: CloudTrashItem[];
-}
-
-export function syncCloudBudgetsV2(
-  baseUrl: string,
-  token: string,
-  input: {
-    budgets: Array<{ budget: Budget; baseRevision: number }>;
-    deletedIds: Array<{ id: string; deletedAt?: string | null }>;
-    idempotencyKey?: string;
-  }
-): Promise<CloudSyncV2Response> {
-  const headers: Record<string, string> = {};
-  if (input.idempotencyKey) {
-    headers["Idempotency-Key"] = input.idempotencyKey;
-  }
-  return apiFetch<CloudSyncV2Response>(
-    baseUrl,
-    "/api/v1/budgets/sync",
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        budgets: input.budgets.map(({ budget, baseRevision }) => ({
-          ...toCloudBudgetPayload(budget),
-          version: baseRevision,
-          base_revision: baseRevision,
-        })),
-        deleted_ids: input.deletedIds.map((d) => ({ id: d.id, deleted_at: d.deletedAt ?? null })),
-        include_deleted: true,
-        idempotency_key: input.idempotencyKey ?? null,
-      }),
-    },
-    token
-  );
-}
-
-export interface CloudRevisionItem {
-  id: string;
-  organization_id: string;
-  budget_id: string;
-  revision_code: string;
-  version: number;
-  source: string;
-  label: string;
-  notes: string;
-  summary?: {
-    stage_count?: number;
-    item_count?: number;
-    total_direct?: number;
-    total_with_bdi?: number;
-  };
-  total_direct: number;
-  total_with_bdi: number;
-  created_by: string | null;
-  created_at: string;
-  payload?: Budget;
-}
-
-export function fetchCloudRevisions(
-  baseUrl: string,
-  token: string,
-  budgetId: string
-): Promise<CloudRevisionItem[]> {
-  return apiFetch<CloudRevisionItem[]>(
-    baseUrl,
-    `/api/v1/budgets/${encodeURIComponent(budgetId)}/revisions`,
-    {},
-    token
-  );
-}
-
-export function createCloudRevision(
-  baseUrl: string,
-  token: string,
-  budgetId: string,
-  input: { label: string; notes?: string; revisionCode?: string }
-): Promise<CloudRevisionItem> {
-  return apiFetch<CloudRevisionItem>(
-    baseUrl,
-    `/api/v1/budgets/${encodeURIComponent(budgetId)}/revisions`,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        revision_code: input.revisionCode ?? null,
-        label: input.label,
-        notes: input.notes ?? "",
-      }),
-    },
-    token
-  );
-}
-
-export function restoreCloudRevision(
-  baseUrl: string,
-  token: string,
-  budgetId: string,
-  revisionId: string
-): Promise<CloudBudgetRecord & { uf?: string; default_source_key?: string; default_regime?: string }> {
-  return apiFetch(
-    baseUrl,
-    `/api/v1/budgets/${encodeURIComponent(budgetId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
-    { method: "POST" },
-    token
-  );
-}
-
-export interface ServerBackupMetadata {
-  id: string;
-  organization_id: string;
-  created_by: string | null;
-  schema_version: string;
-  label: string;
-  budget_count: number;
-  sha256_checksum: string;
-  size_bytes: number;
-  created_at: string;
-}
-
-export function listServerBackups(
-  baseUrl: string,
-  token: string
-): Promise<{ items: ServerBackupMetadata[]; total: number }> {
-  return apiFetch(baseUrl, "/api/v1/budgets/backups", {}, token);
-}
-
-export function createServerBackup(
-  baseUrl: string,
-  token: string,
-  input?: { label?: string; includeTrash?: boolean }
-): Promise<ServerBackupMetadata> {
-  return apiFetch<ServerBackupMetadata>(
-    baseUrl,
-    "/api/v1/budgets/backups",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        label: input?.label ?? "",
-        include_trash: input?.includeTrash ?? true,
-      }),
-    },
-    token
-  );
-}
-
-export function downloadServerBackup(
-  baseUrl: string,
-  token: string,
-  backupId: string
-): Promise<Record<string, unknown>> {
-  return apiFetch(baseUrl, `/api/v1/budgets/backups/${encodeURIComponent(backupId)}/download`, {}, token);
-}
-
-export function restoreServerBackup(
-  baseUrl: string,
-  token: string,
-  input: {
-    backupId?: string;
-    envelope?: Record<string, unknown>;
-    mode: "merge" | "replace";
-    confirmOverwrite: boolean;
-  }
-): Promise<{
-  status: string;
-  mode: string;
-  restored: number;
-  updated: number;
-  skipped: number;
-  sha256_verified: boolean;
-}> {
-  return apiFetch(
-    baseUrl,
-    "/api/v1/budgets/backups/restore",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        backup_id: input.backupId ?? null,
-        envelope: input.envelope ?? null,
-        mode: input.mode,
-        confirm_overwrite: input.confirmOverwrite,
-      }),
-    },
-    token
-  );
-}
-
-export function deleteServerBackup(baseUrl: string, token: string, backupId: string): Promise<void> {
-  return apiFetch<void>(baseUrl, `/api/v1/budgets/backups/${encodeURIComponent(backupId)}`, { method: "DELETE" }, token);
-}
-
-export interface AssistantStatusResponse {
-  configured: boolean;
-  model: string;
-  fallback_model: string;
-  rate_limit_per_min: number;
-}
-
-export interface AssistantChatPayload {
-  questions: string[];
-  task_type: "chat" | "search" | "similar" | "explain" | "audit" | "memorial" | "documents";
-  context_snippets: Array<{ source: string; code?: string; title?: string; content: string }>;
-  budget_summary?: string | null;
-}
-
-export interface AssistantChatApiResponse {
-  answer: string;
-  model: string;
-  provider: string;
-  off_topic_refused: boolean;
-  question_count: number;
-}
-
-export function getAssistantStatus(baseUrl: string, token: string): Promise<AssistantStatusResponse> {
-  return apiFetch<AssistantStatusResponse>(baseUrl, "/api/v1/assistant/status", { method: "GET" }, token);
-}
-
-export function sendAssistantChat(
-  baseUrl: string,
-  token: string,
-  payload: AssistantChatPayload
-): Promise<AssistantChatApiResponse> {
-  return apiFetch<AssistantChatApiResponse>(
-    baseUrl,
-    "/api/v1/assistant/chat",
-    { method: "POST", body: JSON.stringify(payload) },
-    token
-  );
-}

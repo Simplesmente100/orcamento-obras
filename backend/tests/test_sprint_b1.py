@@ -296,7 +296,7 @@ def test_b1_real_asaas_checkout_via_httpx(tmp_path: Path):
         r_asaas = client.post(
             "/api/v1/billing/checkout",
             headers=headers,
-            json={"plan_key": "PRO", "billing_cycle": "ANNUAL", "provider": "ASAAS", "payment_method": "PIX"},
+            json={"plan_key": "PRO", "billing_cycle": "ANNUAL", "provider": "ASAAS", "payment_method": "PIX", "cpf_cnpj": "52998224725"},
         )
         assert r_asaas.status_code == 200, r_asaas.text
         data = r_asaas.json()

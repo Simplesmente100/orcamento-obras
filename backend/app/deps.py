@@ -214,7 +214,21 @@ def require_active_subscription(
     plan_key = (organization.plan_key or "PREMIUM").strip().upper()
     sub_status = (organization.subscription_status or "ACTIVE").strip().upper()
 
+    now = datetime.now(UTC)
+    period_end = _as_utc(organization.current_period_end)
+    grace_days = settings.subscription_grace_days if settings is not None else 7
+
     if sub_status == "ACTIVE":
+        if plan_key != "FREE" and period_end is not None:
+            grace_limit = period_end + timedelta(days=max(0, grace_days))
+            if now > grace_limit:
+                raise HTTPException(
+                    status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                    detail=(
+                        "Assinatura expirada após o fim do período contratado e carência. "
+                        "Regularize o pagamento para voltar a criar ou editar dados (leitura preservada)."
+                    ),
+                )
         return
 
     if sub_status in ("TRIALING", "TRIAL_EXPIRED"):
@@ -235,10 +249,6 @@ def require_active_subscription(
 
     if plan_key == "FREE":
         return
-
-    now = datetime.now(UTC)
-    period_end = _as_utc(organization.current_period_end)
-    grace_days = settings.subscription_grace_days if settings is not None else 7
 
     if sub_status == "PAST_DUE":
         if period_end is None:
