@@ -215,20 +215,23 @@ def test_rbac_visualizador_cannot_write_or_delete(client: TestClient):
     assert up.json()["status"] == "ACTIVE"
 
     inv = client.post(
-        "/api/v1/members",
+        "/api/v1/org/invite",
         headers=_auth(owner["access_token"]),
         json={
             "email": "leitor@rbac.com",
             "display_name": "Auditor Externo",
             "role": "VISUALIZADOR",
-            "password": "LeitorPassword1",
         },
     )
     assert inv.status_code == 201
-
+    invite_emails = [
+        m for m in client.app.state.email_service.outbox
+        if m.metadata.get("type") == "org_invite" and m.to == "leitor@rbac.com"
+    ]
+    invite_token = invite_emails[-1].text.split("Token: ")[-1].strip()
     viewer = client.post(
-        "/api/v1/auth/login",
-        json={"email": "leitor@rbac.com", "password": "LeitorPassword1"},
+        "/api/v1/org/accept-invite",
+        json={"token": invite_token, "full_name": "Auditor Externo", "password": "LeitorPassword1"},
     ).json()
     assert viewer["role"] == "VISUALIZADOR"
 

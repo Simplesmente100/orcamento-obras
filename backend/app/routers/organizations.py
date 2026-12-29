@@ -16,7 +16,7 @@ from ..deps import AuthContext, get_client_ip, get_current_context, get_db, get_
 from ..email_service import render_invite_email
 from ..models import Organization, OrganizationMember, OrgInvitation, User, utcnow
 from ..plans import enforce_member_quota, get_plan
-from ..security import VALID_ROLES, hash_password, require_role_permission
+from ..security import VALID_ROLES, decode_jwt, hash_password, require_role_permission, verify_password
 from .auth import issue_session_payload
 
 router = APIRouter(prefix="/api/v1", tags=["organizations"])
@@ -31,7 +31,6 @@ class InviteMemberInput(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
     display_name: str = Field(..., min_length=2, max_length=200)
     role: str = Field(default="ORCAMENTISTA")
-    password: str | None = Field(default=None, min_length=6, max_length=128)
 
 
 class EmailInviteInput(BaseModel):
@@ -58,6 +57,42 @@ def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _count_active_owners(db: Session, org_id: str) -> int:
+    return int(
+        db.execute(
+            select(func.count(OrganizationMember.id)).where(
+                OrganizationMember.organization_id == org_id,
+                OrganizationMember.role == "OWNER",
+                OrganizationMember.status == "ACTIVE",
+            )
+        ).scalar_one()
+    )
+
+
+def _authenticate_existing_user_for_invite(
+    request: Request,
+    settings: Settings,
+    user: User,
+    password: str | None,
+) -> bool:
+    """S1: exige que o dono de uma conta já existente esteja logado nela ou informe a senha correta."""
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        raw_jwt = auth_header[7:].strip()
+        if raw_jwt:
+            try:
+                claims = decode_jwt(raw_jwt, settings.jwt_secret, expected_type="access")
+                if claims.get("sub") == user.id:
+                    return True
+            except HTTPException:
+                pass
+
+    if password and verify_password(password, user.password_hash):
+        return True
+
+    return False
 
 
 @router.get("/organizations/current")
@@ -140,13 +175,21 @@ def list_members(
 @router.post("/members", status_code=status.HTTP_201_CREATED)
 def invite_member(
     body: InviteMemberInput,
+    request: Request,
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
+    """S4: cria apenas convite pendente (status=INVITED). Nunca cria conta com senha nem vincula usuário sem aceite."""
     require_role_permission(ctx.membership.role, "team:manage")
     role = body.role.upper()
     if role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail=f"Papel inválido: '{role}'.")
+    if role == "OWNER" and ctx.membership.role != "OWNER":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas um OWNER pode convidar outro membro como OWNER.",
+        )
 
     current_count = db.execute(
         select(func.count(OrganizationMember.id)).where(
@@ -165,25 +208,27 @@ def invite_member(
     if dup is not None:
         raise HTTPException(status_code=409, detail="Membro já pertence à organização.")
 
-    existing_user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
-    if existing_user is None and body.password:
-        existing_user = User(
-            email=email,
-            full_name=body.display_name.strip(),
-            password_hash=hash_password(body.password),
-        )
-        db.add(existing_user)
-        db.flush()
-
     member = OrganizationMember(
         organization_id=ctx.organization.id,
-        user_id=existing_user.id if existing_user else None,
+        user_id=None,
         invited_email=email,
         display_name=body.display_name.strip(),
         role=role,
-        status="ACTIVE" if existing_user else "INVITED",
+        status="INVITED",
     )
     db.add(member)
+
+    raw_token = secrets.token_urlsafe(32)
+    invitation = OrgInvitation(
+        org_id=ctx.organization.id,
+        email=email,
+        display_name=body.display_name.strip(),
+        role=role,
+        token_hash=_hash_token(raw_token),
+        invited_by=ctx.user.id,
+        expires_at=utcnow() + timedelta(days=7),
+    )
+    db.add(invitation)
     db.flush()
 
     record_audit(
@@ -194,10 +239,31 @@ def invite_member(
         action="MEMBER_INVITE",
         resource_type="member",
         resource_id=member.id,
-        details={"email": email, "role": role, "status": member.status},
+        details={"email": email, "role": role, "status": member.status, "invitation_id": invitation.id},
         ip_address=ctx.ip_address,
     )
     db.commit()
+
+    subject, html, text = render_invite_email(
+        org_name=ctx.organization.name,
+        inviter_name=ctx.user.full_name,
+        role=role,
+        token=raw_token,
+        app_base_url=settings.app_base_url,
+    )
+    request.app.state.email_service.send(
+        to=email,
+        subject=subject,
+        html=html,
+        text=text,
+        metadata={
+            "type": "org_invite",
+            "invitation_id": invitation.id,
+            "org_id": ctx.organization.id,
+            "expires_in_minutes": 10080,
+        },
+    )
+
     return {
         "id": member.id,
         "user_id": member.user_id,
@@ -226,6 +292,11 @@ def send_org_invite(
     role = body.role.upper()
     if role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail=f"Papel inválido: '{role}'.")
+    if role == "OWNER" and ctx.membership.role != "OWNER":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas um OWNER pode convidar outro membro como OWNER.",
+        )
 
     current_count = db.execute(
         select(func.count(OrganizationMember.id)).where(
@@ -244,6 +315,8 @@ def send_org_invite(
     ).scalar_one_or_none()
     if existing_member is not None:
         raise HTTPException(status_code=409, detail="Este e-mail já é membro ativo da organização.")
+
+    existing_user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
 
     raw_token = secrets.token_urlsafe(32)
     invitation = OrgInvitation(
@@ -293,7 +366,9 @@ def send_org_invite(
 
     provider = str(getattr(request.app.state.email_service, "provider", "") or "").strip().lower()
     email_sent = provider not in ("", "dev", "console", "mock")
-    invite_url = f"{settings.app_base_url.rstrip('/')}/?invite={raw_token}"
+    # S1 & B1: NUNCA devolver o link/token de convite para uma conta já existente, nem em produção!
+    can_expose_dev_url = (not email_sent) and (not settings.is_production) and (existing_user is None)
+    invite_url = f"{settings.app_base_url.rstrip('/')}/?invite={raw_token}" if can_expose_dev_url else None
 
     return {
         "id": invitation.id,
@@ -303,7 +378,7 @@ def send_org_invite(
         "role": invitation.role,
         "status": "PENDING",
         "email_sent": email_sent,
-        "invite_url": None if email_sent else invite_url,
+        "invite_url": invite_url,
         "expires_at": invitation.expires_at.isoformat(),
         "created_at": invitation.created_at.isoformat(),
     }
@@ -348,8 +423,18 @@ def accept_org_invite(
         )
         db.add(user)
         db.flush()
-    elif user.email_verified_at is None:
-        user.email_verified_at = utcnow()
+    else:
+        # S1: conta existente exige autenticação (Bearer da própria conta OU senha correta)
+        if not _authenticate_existing_user_for_invite(request, settings, user, body.password):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=(
+                    "Esta conta já existe. Faça login nessa conta ou informe sua senha atual "
+                    "para aceitar o convite."
+                ),
+            )
+        if user.email_verified_at is None:
+            user.email_verified_at = utcnow()
 
     membership = db.execute(
         select(OrganizationMember).where(
@@ -419,6 +504,21 @@ def update_member_role(
     if member is None:
         raise HTTPException(status_code=404, detail="Membro não encontrado.")
 
+    # S2: somente OWNER pode alterar outro OWNER ou promover alguém a OWNER
+    if (member.role == "OWNER" or role == "OWNER") and ctx.membership.role != "OWNER":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas um OWNER pode promover alguém a OWNER ou alterar o papel de outro OWNER.",
+        )
+
+    # S2: manter sempre ao menos um OWNER ativo na organização
+    if member.role == "OWNER" and role != "OWNER" and member.status == "ACTIVE":
+        if _count_active_owners(db, ctx.organization.id) <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A organização deve manter pelo menos um OWNER ativo.",
+            )
+
     old_role = member.role
     member.role = role
     record_audit(
@@ -453,6 +553,19 @@ def remove_member(
         raise HTTPException(status_code=404, detail="Membro não encontrado.")
     if member.id == ctx.membership.id:
         raise HTTPException(status_code=400, detail="Você não pode remover sua própria associação.")
+
+    # S2: somente OWNER pode remover outro OWNER e a organização deve manter pelo menos um
+    if member.role == "OWNER":
+        if ctx.membership.role != "OWNER":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Apenas um OWNER pode remover outro OWNER.",
+            )
+        if member.status == "ACTIVE" and _count_active_owners(db, ctx.organization.id) <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A organização deve manter pelo menos um OWNER ativo.",
+            )
 
     record_audit(
         db,

@@ -1350,6 +1350,8 @@ def sync_budgets(
     """Sincronização bidirecional Local <-> Nuvem com conflitos, tombstones e idempotência."""
     require_role_permission(ctx.membership.role, "budget:read")
     can_write = ctx.membership.role in ("OWNER", "ADMIN", "ORCAMENTISTA", "ENGENHEIRO")
+    if body.deleted_ids:
+        require_role_permission(ctx.membership.role, "budget:delete")
     if (body.budgets or body.deleted_ids) and can_write:
         require_active_subscription(ctx.organization, settings)
 
@@ -1368,11 +1370,25 @@ def sync_budgets(
     conflicts: list[dict[str, Any]] = []
     active_count = sum(1 for r in all_rows if r.deleted_at is None)
 
-    # 1. Propagar exclusões (tombstones) enviadas pelo cliente
-    if can_write and body.deleted_ids:
+    # 1. Propagar exclusões (tombstones) enviadas pelo cliente (S3: exige budget:delete e respeita base_revision)
+    if body.deleted_ids:
         for del_item in body.deleted_ids:
             existing = by_id.get(del_item.id)
             if existing is not None and existing.deleted_at is None:
+                if del_item.base_revision is not None and del_item.base_revision != existing.version:
+                    conflicts.append(
+                        {
+                            "budget_id": existing.id,
+                            "name": existing.name,
+                            "code": "VERSION_CONFLICT",
+                            "client_version": del_item.base_revision,
+                            "server_version": existing.version,
+                            "server_updated_at": existing.updated_at.isoformat(),
+                            "server_updated_by": existing.updated_by_email or existing.updated_by_user_id,
+                            "server_budget": _serialize_budget(existing, include_payload=True),
+                        }
+                    )
+                    continue
                 existing.deleted_at = utcnow()
                 existing.version += 1
                 existing.updated_at = utcnow()

@@ -145,19 +145,23 @@ def test_b2_media_magic_bytes_rbac_budget_isolation_and_presign(tmp_path: Path):
     )
     assert up.status_code == 200, up.text
     inv = client.post(
-        "/api/v1/members",
+        "/api/v1/org/invite",
         headers=h_a,
         json={
             "email": "viewer@media.com",
             "display_name": "Auditor Media",
             "role": "VISUALIZADOR",
-            "password": "ViewerPassword#1",
         },
     )
     assert inv.status_code == 201, inv.text
+    invite_emails = [
+        m for m in client.app.state.email_service.outbox
+        if m.metadata.get("type") == "org_invite" and m.to == "viewer@media.com"
+    ]
+    invite_token = invite_emails[-1].text.split("Token: ")[-1].strip()
     viewer_login = client.post(
-        "/api/v1/auth/login",
-        json={"email": "viewer@media.com", "password": "ViewerPassword#1"},
+        "/api/v1/org/accept-invite",
+        json={"token": invite_token, "full_name": "Auditor Media", "password": "ViewerPassword#1"},
     )
     assert viewer_login.status_code == 200, viewer_login.text
     h_viewer = _auth(viewer_login.json()["access_token"])
