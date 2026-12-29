@@ -9,7 +9,8 @@ Regras implementadas:
   estiver configurado; modo local_strict com Luhn + BIN/IIN real + bloqueio de cartões de teste/geradores
   + validade/CVV + fingerprint HMAC-SHA256 sem NUNCA persistir ou logar o número puro do cartão ou CVV).
 - Detecção de cartões diferentes do mesmo proprietário (CPF, telefone, e-mail canônico,
-  card_fingerprint, nome normalizado do titular e device_fingerprint) com bloqueio de 12 meses (365 dias).
+  card_fingerprint e device_fingerprint) com bloqueio de 12 meses (365 dias). O nome normalizado do titular
+  reforça o bloqueio somente junto com um desses sinais do mesmo registro; sozinho não bloqueia homônimos.
 """
 from __future__ import annotations
 
@@ -704,7 +705,7 @@ def check_and_build_trial_fingerprint(
     organization_id: str | None = None,
     user_id: str | None = None,
 ) -> TrialFingerprint:
-    """Verifica trava de 12 meses contra reutilização de e-mail, CPF, telefone, cartão, titular ou dispositivo."""
+    """Verifica trava de 12 meses contra reutilização de e-mail, CPF, telefone, cartão ou dispositivo."""
     now = utcnow()
     pepper = settings.jwt_secret
 
@@ -723,10 +724,12 @@ def check_and_build_trial_fingerprint(
         TrialFingerprint.cpf_hash == cpf_hash,
         TrialFingerprint.phone_hash == phone_hash,
         TrialFingerprint.card_fingerprint == card.fingerprint,
-        TrialFingerprint.cardholder_name_hash == holder_hash,
     ]
     if device_hash is not None:
         conditions.append(TrialFingerprint.device_fingerprint_hash == device_hash)
+
+    # O nome do titular, sozinho, não bloqueia (evita barrar homônimos). Ele só é considerado
+    # junto com um dos sinais acima, do mesmo registro. Cada um desses sinais já bloqueia por si só.
 
     existing = db.execute(
         select(TrialFingerprint).where(
@@ -745,10 +748,10 @@ def check_and_build_trial_fingerprint(
             reasons.append("telefone")
         if existing.card_fingerprint == card.fingerprint:
             reasons.append("cartão de crédito")
-        elif existing.cardholder_name_hash == holder_hash:
-            reasons.append("mesmo titular do cartão")
         if device_hash is not None and existing.device_fingerprint_hash == device_hash:
             reasons.append("mesmo dispositivo")
+        if reasons and existing.card_fingerprint != card.fingerprint and existing.cardholder_name_hash == holder_hash:
+            reasons.append("mesmo titular do cartão")
         reason_text = ", ".join(reasons) if reasons else "dados já utilizados"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

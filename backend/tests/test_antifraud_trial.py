@@ -4,9 +4,17 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.antifraud import (
+    check_and_build_trial_fingerprint,
+    validate_and_canonicalize_email,
+    validate_and_fingerprint_card,
+    validate_brazil_phone,
+)
 from app.config import Settings
 from app.main import create_app
 from app.models import AuditLog, Organization, TrialFingerprint, utcnow
@@ -163,10 +171,11 @@ def test_cpf_phone_card_holder_and_device_12_month_lock(tmp_path: Path):
     assert r_dup_card.status_code == 409
     assert "cartão" in r_dup_card.json()["detail"].lower()
 
-    # 4. Cartão DIFERENTE mas MESMO proprietário (variação de acento/maiúsculas no titular) -> 409
+    # 4. Cartão DIFERENTE mas MESMO proprietário (variação de acento/maiúsculas no titular + mesmo CPF) -> 409
     p_same_owner = make_register_payload(
         email="outro4@outlook.com",
         org_name="Org 4",
+        cpf=cpf_orig,
         card_holder_name="LÚCAS  moreira   NASCIMENTO",
         card_number=make_valid_card_number(399, brand="mastercard"),
         seed=314,
@@ -338,3 +347,113 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
     )
     assert r_boleto.status_code == 200, r_boleto.text
     assert r_boleto.json()["provider"] == "ASAAS"
+
+def _register(client: TestClient, seed: int, **overrides):
+    payload = make_register_payload(
+        email=overrides.pop("email", f"pessoa{seed}b8@gmail.com"),
+        org_name=f"Org B8 {seed}",
+        seed=seed,
+        **overrides,
+    )
+    return payload, client.post("/api/v1/auth/register", json=payload)
+
+
+def test_same_cardholder_name_with_different_identifiers_allows_trial(tmp_path: Path):
+    client = _make_client(tmp_path)
+    first, r1 = _register(client, 701, card_holder_name="Joao da Silva", device_fingerprint="device-b8-first")
+    assert r1.status_code == 201, r1.text
+
+    second, r2 = _register(
+        client, 702,
+        email="outro.homonimo@outlook.com",
+        card_holder_name="JOÃO  DA   SILVA",
+        device_fingerprint="device-b8-second",
+    )
+    assert r2.status_code == 201, r2.text
+    for field in ("email", "cpf", "phone", "card_number", "device_fingerprint"):
+        assert first[field] != second[field]
+
+    # A ausência de dispositivo também não transforma o nome em motivo de bloqueio.
+    _, r3 = _register(client, 703, email="terceiro.homonimo@hotmail.com", card_holder_name="Joao da Silva")
+    assert r3.status_code == 201, r3.text
+
+    # Cada homônimo continua protegido pelos próprios identificadores.
+    _, r4 = _register(client, 704, card_holder_name="Joao da Silva", cpf=second["cpf"])
+    assert r4.status_code == 409, r4.text
+    with client.app.state.session_factory() as db:
+        assert len(db.execute(select(TrialFingerprint)).scalars().all()) == 3
+
+
+@pytest.mark.parametrize(
+    ("field", "expected_reason"),
+    [
+        ("cpf", "CPF"),
+        ("phone", "telefone"),
+        ("card_number", "cartão de crédito"),
+        ("device_fingerprint", "dispositivo"),
+    ],
+)
+@pytest.mark.parametrize("same_name", [True, False])
+def test_repeated_identifier_blocks_trial_with_same_or_different_cardholder(
+    tmp_path: Path, field: str, expected_reason: str, same_name: bool
+):
+    client = _make_client(tmp_path)
+    first, r1 = _register(client, 711, card_holder_name="Joao da Silva", device_fingerprint="device-b8-original")
+    assert r1.status_code == 201, r1.text
+
+    overrides = {
+        "email": "segunda.tentativa@outlook.com",
+        "card_holder_name": "JOÃO DA SILVA" if same_name else "Pedro Henrique Albuquerque",
+        "device_fingerprint": "device-b8-new",
+        field: first[field],
+    }
+    _, r2 = _register(client, 712, **overrides)
+    assert r2.status_code == 409, r2.text
+    assert expected_reason.lower() in r2.json()["detail"].lower()
+    with client.app.state.session_factory() as db:
+        assert len(db.execute(select(TrialFingerprint)).scalars().all()) == 1
+
+
+@pytest.mark.parametrize("holder", ["João da Silva", "Pedro Henrique Albuquerque"])
+def test_antifraud_blocks_normalized_email_until_12_months_expire(tmp_path: Path, holder: str):
+    client = _make_client(tmp_path)
+    first, r1 = _register(client, 721, email="joao.emailb8@gmail.com", card_holder_name="Joao da Silva")
+    assert r1.status_code == 201, r1.text
+
+    # Mantém o histórico antifraude e verifica diretamente, sem depender da existência da conta.
+    settings = client.app.state.settings
+    with client.app.state.session_factory() as db:
+        card = validate_and_fingerprint_card(
+            settings=settings,
+            card_holder_name=holder,
+            card_number=make_valid_card_number(722, brand="visa"),
+            card_exp_month=11,
+            card_exp_year=2030,
+            card_cvv="357",
+        )
+        other = make_register_payload(email="semuso@outlook.com", org_name="Org", seed=722)
+        with pytest.raises(HTTPException) as exc:
+            check_and_build_trial_fingerprint(
+                db,
+                settings=settings,
+                email_canonical=validate_and_canonicalize_email("joaoemailb8+novo@googlemail.com").canonical_email,
+                cpf_digits=other["cpf"],
+                phone_e164=validate_brazil_phone(other["phone"]),
+                card=card,
+            )
+        assert exc.value.status_code == 409
+        assert "e-mail" in exc.value.detail
+
+        # Após os 12 meses, a trava antifraude expira.
+        fp = db.execute(select(TrialFingerprint)).scalars().one()
+        fp.blocked_until = utcnow() - timedelta(days=1)
+        db.commit()
+        allowed = check_and_build_trial_fingerprint(
+            db,
+            settings=settings,
+            email_canonical=first["email"],
+            cpf_digits=other["cpf"],
+            phone_e164=validate_brazil_phone(other["phone"]),
+            card=card,
+        )
+        assert allowed.cardholder_name_hash

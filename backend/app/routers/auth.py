@@ -339,7 +339,7 @@ def register(
             ),
         )
 
-    # 6. Checagem da trava antifraude de 12 meses (e-mail canônico, CPF, telefone, cartão, titular, dispositivo)
+    # 6. Checagem da trava antifraude de 12 meses (e-mail canônico, CPF, telefone, cartão, dispositivo; titular somente em combinação)
     fp_row = check_and_build_trial_fingerprint(
         db,
         settings=settings,
