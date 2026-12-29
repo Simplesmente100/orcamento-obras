@@ -2,7 +2,8 @@ import React, { useState } from "react";
 import { AlertTriangle, Check, CreditCard, FileText, QrCode, ShieldCheck, Sparkles } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import type { BillingCycle, PaymentMethod, PlanKey } from "../types";
-import { COMMERCIAL_PLANS, SAAS_PLANS } from "../lib/saasEngine";
+import { COMMERCIAL_PLANS, PAYMENT_METHOD_LABELS, SAAS_PLANS, formatBrlPrice } from "../lib/saasEngine";
+import { usePlanPrices } from "../lib/planPricing";
 import { createCloudCheckout } from "../lib/saasApi";
 import { getGatewayRoutingLabel, selectPaymentProvider } from "../lib/antifraud";
 
@@ -23,6 +24,7 @@ export const PlanosView: React.FC = () => {
   const [method, setMethod] = useState<PaymentMethod>("PIX");
   const [busyPlan, setBusyPlan] = useState<PlanKey | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const pricesByMethod = usePlanPrices(apiConfig.baseUrl);
 
   const cloudSession = saas.cloudSession;
   const currentPlanKey: PlanKey = cloudSession?.planKey ?? saas.planKey;
@@ -37,7 +39,7 @@ export const PlanosView: React.FC = () => {
     setBusyPlan(planKey);
     setFeedback(null);
     const plan = SAAS_PLANS[planKey];
-    const amount = cycle === "ANNUAL" ? plan.priceAnnualBrl : plan.priceMonthlyBrl;
+    const amount = pricesByMethod[cycle][method];
     const routedProvider = selectPaymentProvider(method, amount);
 
     try {
@@ -105,7 +107,7 @@ export const PlanosView: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Planos &amp; Assinatura Premium</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Teste grátis de 7 dias com acesso completo; após o período, assinatura Premium com roteamento automático de gateway.
+            Teste grátis de 7 dias com acesso completo; após o período, assinatura do Plano Premium.
           </p>
         </div>
 
@@ -130,7 +132,7 @@ export const PlanosView: React.FC = () => {
                 : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
             }`}
           >
-            Anual (2 meses grátis)
+            Anual
           </button>
         </div>
       </div>
@@ -185,11 +187,9 @@ export const PlanosView: React.FC = () => {
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              Forma de Pagamento &amp; Roteamento Automático
-            </h2>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Forma de Pagamento</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              O gateway é selecionado automaticamente pelo método e valor para oferecer as menores taxas:
+              Pagamentos processados pelo Asaas. Escolha Pix, cartão de crédito (à vista) ou boleto.
             </p>
           </div>
           <div className="inline-flex flex-wrap gap-2">
@@ -244,9 +244,9 @@ export const PlanosView: React.FC = () => {
       )}
 
       {/* Cards dos planos comerciais (sem plano gratuito perpétuo) */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="mx-auto grid max-w-2xl grid-cols-1 gap-6">
         {COMMERCIAL_PLANS.map((plan) => {
-          const price = cycle === "ANNUAL" ? plan.priceAnnualBrl : plan.priceMonthlyBrl;
+          const price = pricesByMethod[cycle][method];
           const routingLabel = getGatewayRoutingLabel(method, price);
           const isCurrentActive =
             currentPlanKey === plan.key && cloudSession?.subscriptionStatus === "ACTIVE";
@@ -273,9 +273,23 @@ export const PlanosView: React.FC = () => {
 
                 <div className="mt-4 flex items-baseline gap-1">
                   <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
-                    R$ {price.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                    {formatBrlPrice(price)}
                   </span>
                   <span className="text-xs text-slate-500">/{cycle === "ANNUAL" ? "ano" : "mês"}</span>
+                </div>
+
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  {PAYMENT_METHOD_LABELS[method]} • {cycle === "ANNUAL" ? "cobrança anual" : "cobrança mensal"}
+                </p>
+                <div
+                  className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400"
+                  data-testid="plan-prices-by-method"
+                >
+                  {(["PIX", "CREDIT_CARD", "BOLETO"] as const).map((m) => (
+                    <span key={m} className={m === method ? "font-bold text-slate-900 dark:text-white" : undefined}>
+                      {PAYMENT_METHOD_LABELS[m]} {formatBrlPrice(pricesByMethod[cycle][m])}
+                    </span>
+                  ))}
                 </div>
 
                 <div className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">

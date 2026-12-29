@@ -69,3 +69,9 @@ Para ativar o envio real de e-mails (recuperação de senha, verificação e con
   ```bash
   PLAYWRIGHT_CROSS_BROWSER=1 npx playwright test
   ```
+
+## Plano e assinatura
+
+- Plano pago único **Premium**, com teste grátis de 7 dias. O plano Empresa foi descontinuado.
+- Preço-base: R$ 60,00/mês ou R$ 600,00/ano. O valor cobrado em cada forma de pagamento (Pix, cartão de crédito à vista ou boleto) é calculado pelo backend em `backend/app/pricing.py` e publicado em `GET /api/v1/billing/plans` (`prices_by_method`). Todos os pagamentos passam pelo Asaas.
+- Variáveis opcionais para ajustar a tabela: `PLAN_BASE_PRICE_MONTHLY`, `PLAN_BASE_PRICE_ANNUAL`, `ASAAS_COST_PIX_FIXED`, `ASAAS_COST_PIX_PERCENT`, `ASAAS_COST_BOLETO_FIXED`, `ASAAS_COST_BOLETO_PERCENT`, `ASAAS_COST_CARD_FIXED`, `ASAAS_COST_CARD_PERCENT`.

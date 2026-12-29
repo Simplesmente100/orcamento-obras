@@ -98,8 +98,10 @@ def test_b2_bases_require_auth_and_enforce_plan_rate_limit(tmp_path: Path):
 
     # Cotas por plano configuradas corretamente
     assert get_plan("FREE").bases_rate_limit_per_min == 60
-    assert get_plan("PRO").bases_rate_limit_per_min == 300
+    # Plano único: chaves legadas usam o limite mais amplo já oferecido
+    assert get_plan("PRO").bases_rate_limit_per_min == 1200
     assert get_plan("EMPRESA").bases_rate_limit_per_min == 1200
+    assert get_plan("PREMIUM").bases_rate_limit_per_min == 1200
 
     sess = _register(client, "eng-rl@obra.com.br", "Construtora RateLimit")
     headers = _auth(sess["access_token"])

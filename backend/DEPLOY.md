@@ -100,3 +100,7 @@ BASE_URL=http://127.0.0.1:8000 k6 run backend/loadtests/k6_smoke.js
 ```bash
 locust -f backend/loadtests/locustfile.py --host=http://127.0.0.1:8000
 ```
+
+## Plano único e tabela de preços
+
+O produto tem um plano pago único (Premium): preço-base de R$ 60,00/mês ou R$ 600,00/ano, com teste grátis de 7 dias. O backend calcula o valor de cada forma de pagamento em `app/pricing.py`. Para ajustar sem alterar código, defina na Vercel (opcional): `PLAN_BASE_PRICE_MONTHLY`, `PLAN_BASE_PRICE_ANNUAL`, `ASAAS_COST_PIX_FIXED`, `ASAAS_COST_PIX_PERCENT`, `ASAAS_COST_BOLETO_FIXED`, `ASAAS_COST_BOLETO_PERCENT`, `ASAAS_COST_CARD_FIXED`, `ASAAS_COST_CARD_PERCENT`.

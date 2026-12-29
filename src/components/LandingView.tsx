@@ -1,4 +1,7 @@
 import React, { useState } from "react";
+import type { BillingCycle, PaymentMethod } from "../types";
+import { PAYMENT_METHOD_LABELS, formatBrlPrice } from "../lib/saasEngine";
+import { usePlanPrices } from "../lib/planPricing";
 import {
   Activity,
   ArrowRight,
@@ -111,8 +114,6 @@ interface PricingTier {
   id: string;
   name: string;
   tagline: string;
-  monthlyPrice: number;
-  annualPrice: number;
   highlighted?: boolean;
   badge?: string;
   cta: string;
@@ -124,34 +125,18 @@ const PRICING_TIERS: PricingTier[] = [
     id: "premium",
     name: "Premium (7 dias grátis)",
     tagline: "Teste grátis de 7 dias com acesso completo; depois assinatura Premium.",
-    monthlyPrice: 149,
-    annualPrice: 124,
     highlighted: true,
     badge: "7 dias grátis",
     cta: "Começar teste grátis de 7 dias",
     features: [
-      "Até 50 obras na nuvem e até 25 revisões por obra",
+      "Até 500 obras na nuvem e até 25 revisões por obra",
+      "Até 100 membros da equipe com papéis de acesso (RBAC)",
       "Base SINAPI oficial carregada + importação de SEINFRA, ORSE e Excel",
       "Visualizador BIM/IFC 3D + quantitativo automático",
       "Cronograma Gantt CPM, Valor Agregado e Concorrência",
       "Exportação Excel CAIXA/TCU com fórmulas nativas",
       "Portal do Cliente compartilhável",
-    ],
-  },
-  {
-    id: "enterprise",
-    name: "Empresa",
-    tagline: "Para construtoras com equipes multi-obra.",
-    monthlyPrice: 389,
-    annualPrice: 311,
-    cta: "Começar com Empresa",
-    features: [
-      "Tudo do plano Premium",
-      "Multi-tenant em nuvem com papéis (RBAC)",
-      "RDO com storage S3/R2 de fotos em obra",
-      "Trilha de auditoria e convites por e-mail",
-      "Acesso API & integração com extrator multi-bases",
-      "Suporte prioritário para licitações",
+      "API REST e trilha de auditoria",
     ],
   },
 ];
@@ -194,8 +179,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
   const ThemeIcon = themeMode === "dark" ? Moon : themeMode === "system" ? Monitor : Sun;
 
-  const formatBrl = (value: number) =>
-    value === 0 ? "R$ 0" : `R$ ${value.toLocaleString("pt-BR")}`;
+  const pricesByMethod = usePlanPrices();
+  const cycle: BillingCycle = annualBilling ? "ANNUAL" : "MONTHLY";
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-white text-slate-900 antialiased selection:bg-brand-600 selection:text-white dark:bg-slate-950 dark:text-slate-100">
@@ -608,10 +593,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
             Planos
           </span>
           <h2 className="mt-2.5 text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white sm:text-4xl">
-            Preços transparentes para cada porte de obra
+            Um plano único, com todos os recursos
           </h2>
           <p className="mt-3 text-base text-slate-600 dark:text-slate-400">
-            Comece gratuitamente e evolua conforme o volume de licitações e obras da sua equipe.
+            Comece com 7 dias de teste grátis e continue com a assinatura Premium, mensal ou anual.
           </p>
 
           {/* Mensal / Anual Toggle */}
@@ -637,16 +622,13 @@ export const LandingView: React.FC<LandingViewProps> = ({
               }`}
             >
               <span>Anual</span>
-              <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-                Até -20%
-              </span>
             </button>
           </div>
         </div>
 
-        <div className="mt-12 grid gap-6 lg:grid-cols-3">
+        <div className="mx-auto mt-12 grid max-w-md gap-6">
           {PRICING_TIERS.map((tier) => {
-            const price = annualBilling ? tier.annualPrice : tier.monthlyPrice;
+            const price = pricesByMethod[cycle].PIX;
             return (
               <div
                 key={tier.id}
@@ -668,19 +650,23 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
                   <div className="mt-6 flex items-baseline gap-1.5">
                     <span className="text-4xl font-extrabold tracking-tight tabular-nums text-slate-950 dark:text-white">
-                      {formatBrl(price)}
+                      {formatBrlPrice(price)}
                     </span>
-                    <span className="text-sm text-slate-500 dark:text-slate-400">/mês</span>
+                    <span className="text-sm text-slate-500 dark:text-slate-400">
+                      {annualBilling ? "/ano no Pix" : "/mês no Pix"}
+                    </span>
                   </div>
-                  {annualBilling && tier.monthlyPrice > tier.annualPrice && (
-                    <p className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                      Desconto real de{" "}
-                      {(((tier.monthlyPrice - tier.annualPrice) / tier.monthlyPrice) * 100)
-                        .toFixed(1)
-                        .replace(".", ",")}
-                      % no plano anual
-                    </p>
-                  )}
+                  <p
+                    className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400"
+                    data-testid="landing-prices-by-method"
+                  >
+                    {(["PIX", "CREDIT_CARD", "BOLETO"] as PaymentMethod[]).map((m, i) => (
+                      <span key={m}>
+                        {i > 0 && <span aria-hidden="true" className="mr-2">·</span>}
+                        {PAYMENT_METHOD_LABELS[m]} {formatBrlPrice(pricesByMethod[cycle][m])}
+                      </span>
+                    ))}
+                  </p>
                 </div>
 
                 <ul className="mt-6 flex-1 space-y-3 text-sm text-slate-600 dark:text-slate-300">

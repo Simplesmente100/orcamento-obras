@@ -20,6 +20,7 @@ from ..config import Settings
 from ..deps import AuthContext, compute_trial_state, get_current_context, get_db, get_settings
 from ..models import AuditLog, CloudBudget, Organization, OrganizationMember, WebhookEvent, utcnow
 from ..plans import PLANS, get_plan, list_plans_dict, normalize_plan_key
+from ..pricing import price_for
 from ..security import require_role_permission
 
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
@@ -242,7 +243,7 @@ def create_checkout(
     require_role_permission(ctx.membership.role, "billing:manage")
     resolved_plan_key = normalize_plan_key(body.plan_key)
     plan = PLANS[resolved_plan_key]
-    amount = plan.price_annual_brl if body.billing_cycle == "ANNUAL" else plan.price_monthly_brl
+    amount = f"{price_for(body.billing_cycle, body.payment_method):.2f}"
     resolved_provider = select_payment_provider(body.payment_method, amount)
 
     has_live_key = bool(settings.asaas_api_key)

@@ -332,7 +332,7 @@ def test_billing_plans_quotas_and_webhooks(client: TestClient):
     plans_resp = client.get("/api/v1/billing/plans")
     assert plans_resp.status_code == 200
     plan_keys = [p["key"] for p in plans_resp.json()["plans"]]
-    assert plan_keys == ["PREMIUM", "EMPRESA"]
+    assert plan_keys == ["PREMIUM"]
 
     owner = _register(client, "billing@obra.com", "Billing Obras")
     headers = _auth(owner["access_token"])

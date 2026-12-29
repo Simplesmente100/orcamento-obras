@@ -58,15 +58,15 @@ describe("Antifraude de Cadastro & Roteamento de Gateway", () => {
   });
 
   it("roteia Cartão, Pix de qualquer valor e Boleto -> Asaas", () => {
-    expect(selectPaymentProvider("CREDIT_CARD", 149)).toBe("ASAAS");
-    expect(selectPaymentProvider("CREDIT_CARD", 1490)).toBe("ASAAS");
+    expect(selectPaymentProvider("CREDIT_CARD", 60)).toBe("ASAAS");
+    expect(selectPaymentProvider("CREDIT_CARD", 600)).toBe("ASAAS");
     expect(selectPaymentProvider("PIX", 159.9)).toBe("ASAAS");
     expect(selectPaymentProvider("PIX", 160)).toBe("ASAAS");
     expect(selectPaymentProvider("PIX", 160.01)).toBe("ASAAS");
-    expect(selectPaymentProvider("PIX", 399)).toBe("ASAAS");
-    expect(selectPaymentProvider("BOLETO", 149)).toBe("ASAAS");
-    expect(getGatewayRoutingLabel("PIX", 149)).toContain("Asaas");
-    expect(getGatewayRoutingLabel("PIX", 1490)).toContain("Asaas");
-    expect(getGatewayRoutingLabel("CREDIT_CARD", 149)).toContain("Asaas");
+    expect(selectPaymentProvider("PIX", 616.95)).toBe("ASAAS");
+    expect(selectPaymentProvider("BOLETO", 60)).toBe("ASAAS");
+    expect(getGatewayRoutingLabel("PIX", 60)).toContain("Asaas");
+    expect(getGatewayRoutingLabel("PIX", 600)).toContain("Asaas");
+    expect(getGatewayRoutingLabel("CREDIT_CARD", 60)).toContain("Asaas");
   });
 });

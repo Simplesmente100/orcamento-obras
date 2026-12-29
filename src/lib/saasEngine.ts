@@ -1,5 +1,7 @@
 import type {
   AuditLogEntry,
+  BillingCycle,
+  PaymentMethod,
   Budget,
   CloudSyncConflict,
   PlanDefinition,
@@ -80,33 +82,60 @@ export function canPerform(role: UserRole, permission: SaasPermission): boolean 
   return ROLE_PERMISSIONS[role]?.includes(permission) ?? false;
 }
 
+/**
+ * Preços de referência por ciclo e forma de pagamento, usados quando a API não responde.
+ * A API (/api/v1/billing/plans) é a fonte da verdade do valor cobrado.
+ */
+export type PricesByMethod = Record<BillingCycle, Record<PaymentMethod, number>>;
+
+export const DEFAULT_PRICES_BY_METHOD: PricesByMethod = {
+  MONTHLY: { PIX: 60, CREDIT_CARD: 60.31, BOLETO: 60 },
+  ANNUAL: { PIX: 600, CREDIT_CARD: 616.95, BOLETO: 600 },
+};
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  PIX: "Pix",
+  CREDIT_CARD: "Cartão",
+  BOLETO: "Boleto",
+};
+
+export function formatBrlPrice(value: number): string {
+  return `R$ ${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+const PREMIUM_PLAN: PlanDefinition = {
+  key: "PREMIUM",
+  name: "Premium",
+  tagline: "7 dias grátis com acesso total; depois assinatura Premium.",
+  priceMonthlyBrl: 60,
+  priceAnnualBrl: 600,
+  maxBudgets: 500,
+  maxMembers: 100,
+  maxCustomBases: 100,
+  auditRetentionDays: 1825,
+  monthlyAutoBases: true,
+  apiAccess: true,
+  highlighted: true,
+  features: [
+    "7 dias de teste grátis com acesso completo",
+    "Até 500 obras ativas sincronizadas na nuvem",
+    "Até 100 membros com papéis RBAC",
+    "Base oficial SINAPI 27 UFs e SEINFRA atualizadas",
+    "Importação BIM/IFC, Gantt CPM, RDO, Compras e Financeiro",
+    "API REST e webhooks de integração",
+    "Trilha de auditoria de 5 anos e pacote licitação CAIXA/TCU",
+  ],
+};
+
 export const SAAS_PLANS: Record<PlanKey, PlanDefinition> = {
-  PREMIUM: {
-    key: "PREMIUM",
-    name: "Premium",
-    tagline: "7 dias grátis com acesso total; depois assinatura Premium.",
-    priceMonthlyBrl: 149,
-    priceAnnualBrl: 1490,
-    maxBudgets: 50,
-    maxMembers: 10,
-    maxCustomBases: 20,
-    auditRetentionDays: 365,
-    monthlyAutoBases: true,
-    apiAccess: true,
-    highlighted: true,
-    features: [
-      "7 dias de teste grátis com acesso completo",
-      "Até 50 obras ativas sincronizadas na nuvem",
-      "Até 10 membros com papéis RBAC",
-      "Base oficial SINAPI 27 UFs e SEINFRA atualizadas",
-      "Importação BIM/IFC, Gantt CPM, RDO, Compras e Financeiro",
-      "Trilha de auditoria de 1 ano e pacote licitação CAIXA/TCU",
-    ],
-  },
+  PREMIUM: PREMIUM_PLAN,
+  // Chaves legadas apontam para o plano único.
+  PRO: { ...PREMIUM_PLAN, key: "PRO" },
+  EMPRESA: { ...PREMIUM_PLAN, key: "EMPRESA" },
   FREE: {
     key: "FREE",
-    name: "Gratuito",
-    tagline: "Para avaliação e escritório individual.",
+    name: "Legado",
+    tagline: "Plano legado descontinuado.",
     priceMonthlyBrl: 0,
     priceAnnualBrl: 0,
     maxBudgets: 3,
@@ -115,54 +144,7 @@ export const SAAS_PLANS: Record<PlanKey, PlanDefinition> = {
     auditRetentionDays: 30,
     monthlyAutoBases: false,
     apiAccess: false,
-    features: [
-      "Até 3 obras ativas",
-      "1 usuário (Proprietário)",
-      "Planilha EAP, BDI TCU, Curva ABC, BIM/IFC e Relatórios",
-      "Importação manual de bancos SQLite do extrator",
-      "Retenção de trilha de auditoria por 30 dias",
-    ],
-  },
-  PRO: {
-    key: "PRO",
-    name: "Profissional",
-    tagline: "Para orçamentistas, construtoras e escritórios técnicos.",
-    priceMonthlyBrl: 149,
-    priceAnnualBrl: 1490,
-    maxBudgets: 50,
-    maxMembers: 10,
-    maxCustomBases: 20,
-    auditRetentionDays: 365,
-    monthlyAutoBases: true,
-    apiAccess: true,
-    highlighted: true,
-    features: [
-      "Até 50 obras ativas sincronizadas na nuvem",
-      "Até 10 membros com controle RBAC (5 perfis)",
-      "Atualização mensal automatizada SINAPI, SEINFRA, SICRO e ORSE",
-      "Gantt CPM, RDO com fotos, Compras, Aditivos 14.133 e Financeiro",
-      "Auditoria de 1 ano e pacote completo de licitação CAIXA/TCU",
-    ],
-  },
-  EMPRESA: {
-    key: "EMPRESA",
-    name: "Empresa",
-    tagline: "Para construtoras multi-obras, licitações e órgãos públicos.",
-    priceMonthlyBrl: 399,
-    priceAnnualBrl: 3990,
-    maxBudgets: 500,
-    maxMembers: 100,
-    maxCustomBases: 100,
-    auditRetentionDays: 1825,
-    monthlyAutoBases: true,
-    apiAccess: true,
-    features: [
-      "Até 500 obras ativas e 100 usuários com RBAC completo",
-      "PostgreSQL multi-schema (um schema por source_key oficial)",
-      "API REST dedicada, webhooks e integração ERP",
-      "Trilha de auditoria de 5 anos para compliance TCU",
-      "Implantação em domínio próprio com HTTPS e suporte prioritário",
-    ],
+    features: [],
   },
 };
 
@@ -389,7 +371,7 @@ export function computeCloudSyncPlan(
   };
 }
 
-export const COMMERCIAL_PLANS: PlanDefinition[] = [SAAS_PLANS.PREMIUM, SAAS_PLANS.EMPRESA];
+export const COMMERCIAL_PLANS: PlanDefinition[] = [SAAS_PLANS.PREMIUM];
 
 export function createDefaultSaasState(): SaasState {
   const now = new Date().toISOString();

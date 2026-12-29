@@ -278,22 +278,22 @@ def test_payment_gateway_routing_rules():
     from app.routers.billing import select_payment_provider
 
     # 1. Cartão de crédito -> ASAAS (qualquer valor)
-    assert select_payment_provider("CREDIT_CARD", "149.00") == "ASAAS"
-    assert select_payment_provider("CREDIT_CARD", "1490.00") == "ASAAS"
+    assert select_payment_provider("CREDIT_CARD", "60.00") == "ASAAS"
+    assert select_payment_provider("CREDIT_CARD", "600.00") == "ASAAS"
 
     # 2. PIX de qualquer valor -> ASAAS
     assert select_payment_provider("PIX", Decimal("159.90")) == "ASAAS"
     assert select_payment_provider("PIX", Decimal("160.00")) == "ASAAS"
-    assert select_payment_provider("PIX", "149.00") == "ASAAS"
+    assert select_payment_provider("PIX", "60.00") == "ASAAS"
 
     # 3. PIX de valores maiores -> ASAAS
     assert select_payment_provider("PIX", Decimal("160.01")) == "ASAAS"
-    assert select_payment_provider("PIX", "399.00") == "ASAAS"
-    assert select_payment_provider("PIX", "1490.00") == "ASAAS"
+    assert select_payment_provider("PIX", "616.95") == "ASAAS"
+    assert select_payment_provider("PIX", "600.00") == "ASAAS"
 
     # 4. Boleto -> ASAAS
-    assert select_payment_provider("BOLETO", "149.00") == "ASAAS"
-    assert select_payment_provider("BOLETO", "1490.00") == "ASAAS"
+    assert select_payment_provider("BOLETO", "60.00") == "ASAAS"
+    assert select_payment_provider("BOLETO", "600.00") == "ASAAS"
 
 
 def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
@@ -303,7 +303,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
     assert r.status_code == 201, r.text
     headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
 
-    # PIX R$ 149,00 (Premium mensal) -> ASAAS
+    # PIX mensal -> ASAAS
     r_pix_low = client.post(
         "/api/v1/billing/checkout",
         headers=headers,
@@ -312,7 +312,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
     assert r_pix_low.status_code == 200, r_pix_low.text
     assert r_pix_low.json()["provider"] == "ASAAS"
 
-    # PIX R$ 1.490,00 (Premium anual > R$ 160) -> ASAAS
+    # PIX anual -> ASAAS
     r_pix_high = client.post(
         "/api/v1/billing/checkout",
         headers=headers,
@@ -321,7 +321,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
     assert r_pix_high.status_code == 200, r_pix_high.text
     assert r_pix_high.json()["provider"] == "ASAAS"
 
-    # Cartão de crédito (Premium mensal) -> ASAAS
+    # Cartão de crédito mensal -> ASAAS
     r_card = client.post(
         "/api/v1/billing/checkout",
         headers=headers,
@@ -330,7 +330,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
     assert r_card.status_code == 200, r_card.text
     assert r_card.json()["provider"] == "ASAAS"
 
-    # Boleto (Premium mensal) -> ASAAS
+    # Boleto mensal -> ASAAS
     r_boleto = client.post(
         "/api/v1/billing/checkout",
         headers=headers,

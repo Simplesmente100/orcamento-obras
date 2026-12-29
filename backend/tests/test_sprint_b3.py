@@ -396,7 +396,7 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
             )
         )
 
-        # PRO retém 365 dias: log de 45 dias deve FICAR, log de 400 dias deve SUMIR
+        # Plano único (chave legada PRO) retém 1825 dias: log de 400 dias deve FICAR, log de 1900 dias deve SUMIR
         db.add(
             AuditLog(
                 organization_id=pro_org_id,
@@ -412,7 +412,7 @@ def test_b3_audit_log_retention_purge_respects_plan_tiers(tmp_path: Path):
                 user_email="pro_ret@construtora-b3.com.br",
                 action="OLD_PRO_EVENT",
                 resource_type="budget",
-                created_at=now - timedelta(days=400),
+                created_at=now - timedelta(days=1900),
             )
         )
         db.commit()

@@ -1,7 +1,7 @@
 """Catálogo de planos comerciais SaaS (Teste Grátis 7 dias -> Plano Premium) e verificação de cotas."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -31,32 +31,9 @@ PLANS: dict[str, PlanSpec] = {
         key="PREMIUM",
         name="Premium",
         description="Teste grátis por 7 dias com acesso completo; após o período, assinatura Premium.",
-        price_monthly_brl="149.00",
-        price_annual_brl="1490.00",
-        max_budgets=50,
-        max_members=10,
-        max_custom_bases=20,
-        cloud_sync=True,
-        monthly_auto_bases=True,
-        audit_retention_days=365,
-        api_access=True,
-        bases_rate_limit_per_min=300,
-        trial_days=7,
-        features=[
-            "7 dias de teste grátis com acesso total",
-            "Até 50 obras ativas sincronizadas na nuvem",
-            "Até 10 membros com papéis RBAC",
-            "Base oficial SINAPI 27 UFs e SEINFRA atualizadas",
-            "Importação BIM/IFC, Gantt CPM, RDO, Compras e Financeiro",
-            "Trilha de auditoria de 1 ano e pacote licitação CAIXA/TCU",
-        ],
-    ),
-    "EMPRESA": PlanSpec(
-        key="EMPRESA",
-        name="Empresa",
-        description="Para construtoras multi-obras, órgãos públicos e licitações em escala.",
-        price_monthly_brl="399.00",
-        price_annual_brl="3990.00",
+        price_monthly_brl="60.00",
+        price_annual_brl="600.00",
+        # Limites do plano único: os mais amplos já oferecidos pelo produto.
         max_budgets=500,
         max_members=100,
         max_custom_bases=100,
@@ -67,11 +44,13 @@ PLANS: dict[str, PlanSpec] = {
         bases_rate_limit_per_min=1200,
         trial_days=7,
         features=[
-            "Até 500 obras ativas e 100 usuários com RBAC completo",
-            "Todas as bases oficiais em PostgreSQL multi-schema",
-            "API REST dedicada e webhooks de integração",
-            "Trilha de auditoria de 5 anos para compliance TCU",
-            "Suporte prioritário e implantação com domínio próprio",
+            "7 dias de teste grátis com acesso total",
+            "Até 500 obras ativas sincronizadas na nuvem",
+            "Até 100 membros com papéis RBAC",
+            "Base oficial SINAPI 27 UFs e SEINFRA atualizadas",
+            "Importação BIM/IFC, Gantt CPM, RDO, Compras e Financeiro",
+            "API REST e webhooks de integração",
+            "Trilha de auditoria de 5 anos e pacote licitação CAIXA/TCU",
         ],
     ),
 }
@@ -79,6 +58,7 @@ PLANS: dict[str, PlanSpec] = {
 # Compatibilidade interna para organizações legadas ou testes de retenção/cota antigos
 LEGACY_PLANS: dict[str, PlanSpec] = {
     "PRO": PLANS["PREMIUM"],
+    "EMPRESA": PLANS["PREMIUM"],
     "FREE": PlanSpec(
         key="FREE",
         name="Legado",
@@ -101,7 +81,7 @@ LEGACY_PLANS: dict[str, PlanSpec] = {
 
 def normalize_plan_key(plan_key: str) -> str:
     key = (plan_key or "PREMIUM").strip().upper()
-    if key == "PRO":
+    if key in ("PRO", "EMPRESA"):
         return "PREMIUM"
     return key
 
@@ -116,7 +96,21 @@ def get_plan(plan_key: str) -> PlanSpec:
 
 
 def list_plans_dict() -> list[dict[str, Any]]:
-    return [asdict(p) for p in PLANS.values()]
+    from .pricing import base_price, prices_by_method
+
+    table = prices_by_method()
+    out: list[dict[str, Any]] = []
+    for p in PLANS.values():
+        item = asdict(
+            replace(
+                p,
+                price_monthly_brl=f"{base_price('MONTHLY'):.2f}",
+                price_annual_brl=f"{base_price('ANNUAL'):.2f}",
+            )
+        )
+        item["prices_by_method"] = table
+        out.append(item)
+    return out
 
 
 def enforce_budget_quota(plan_key: str, active_budget_count: int) -> None:
