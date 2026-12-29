@@ -103,28 +103,6 @@ export function loadBudgets(): Budget[] | null {
   }
 }
 
-export function saveBudgets(budgets: Budget[]): void {
-  // Primary persistence: IndexedDB (handles large budgets with revisions & memory lines)
-  void idbSet(KEYS.BUDGETS, budgets);
-  // Best-effort mirror to localStorage for fast synchronous bootstrap
-  try {
-    localStorage.setItem(KEYS.BUDGETS, JSON.stringify(budgets));
-  } catch {
-    // Quota exceeded on large budgets — IndexedDB holds the full copy
-  }
-}
-
-export async function loadBudgetsFromIdb(): Promise<Budget[] | null> {
-  const fromIdb = await idbGet<Budget[]>(KEYS.BUDGETS);
-  if (Array.isArray(fromIdb) && fromIdb.length > 0) return fromIdb;
-  const fromLs = loadBudgets();
-  if (fromLs && fromLs.length > 0) {
-    await idbSet(KEYS.BUDGETS, fromLs);
-    return fromLs;
-  }
-  return null;
-}
-
 export function loadActiveBudgetId(): string | null {
   return localStorage.getItem(KEYS.ACTIVE_BUDGET_ID);
 }

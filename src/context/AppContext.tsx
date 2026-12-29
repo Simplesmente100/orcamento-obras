@@ -19,6 +19,7 @@ import type {
 } from "../types";
 import { DEMO_BASES, createDefaultCustomBase } from "../data/demoBases";
 import { createDemoBudget } from "../data/demoBudget";
+import { subscribeTabBudgetSaved } from "../lib/tabSync";
 import {
   loadActiveBudgetId,
   loadApiConfig,
@@ -289,8 +290,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!cancelled && idbSaas) setSaas(idbSaas);
     });
 
+    const unsubscribeTabSync = subscribeTabBudgetSaved(async () => {
+      if (cancelled) return;
+      const [latestActive, latestTrash, latestOps] = await Promise.all([
+        listActiveBudgetRecords(),
+        listTrashBudgetRecords(),
+        listOutboxOps(),
+      ]);
+      if (cancelled) return;
+      setBudgets(latestActive.map((r) => r.budget));
+      setBudgetRecords(latestActive);
+      setTrashRecords(latestTrash);
+      setOutboxOps(latestOps);
+    });
+
     return () => {
       cancelled = true;
+      unsubscribeTabSync();
     };
   }, []);
 

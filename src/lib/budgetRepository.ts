@@ -9,6 +9,7 @@
  * - Histórico local de revisões (com limite por orçamento) e snapshot de recuperação após falha.
  */
 import type { Budget } from "../types";
+import { notifyTabBudgetSaved } from "./tabSync";
 import { evaluateBudgetEngine } from "./budgetEngine";
 
 export const REPO_DB_NAME = "orcaobras_repo_v2";
@@ -438,6 +439,7 @@ export async function saveBudgetRecord(
     meta: nextMeta,
   };
   await storePut("budgets", record);
+  notifyTabBudgetSaved(record.id, record.budget.updatedAt || new Date().toISOString(), record.meta.localVersion);
   return record;
 }
 

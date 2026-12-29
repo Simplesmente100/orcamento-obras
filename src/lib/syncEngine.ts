@@ -10,6 +10,7 @@ import {
   listAllBudgetRecords,
   listOutboxOps,
   removeOutboxOp,
+  enqueueOutboxOp,
   saveBudgetRecord,
   saveLocalRevision,
   setBudgetConflict,
@@ -433,6 +434,11 @@ export async function resolveBudgetConflict(
     lastSyncedAt: null,
     deletedAt: null,
     clearConflict: true,
+  });
+  await enqueueOutboxOp({
+    budgetId: copyBudget.id,
+    kind: "upsert",
+    baseRevision: 0,
   });
 
   await saveBudgetRecord(conflict.serverBudget, {
