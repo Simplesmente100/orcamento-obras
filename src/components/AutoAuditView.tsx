@@ -22,6 +22,7 @@ import {
   type ProposalComparisonReport,
 } from "../lib/autoAudit";
 import { exportAutoAuditToExcel, exportAutoAuditToPdf } from "../lib/exportAuditReport";
+import { useHydratedBases } from "../lib/cloudBaseHydrator";
 
 const CATEGORY_LABELS: Record<AuditCategory, string> = {
   PRECO_ACIMA: "Preço Acima",
@@ -34,7 +35,13 @@ const CATEGORY_LABELS: Record<AuditCategory, string> = {
 };
 
 export const AutoAuditView: React.FC = () => {
-  const { activeBudget, allBases } = useApp();
+  const { activeBudget, allBases, apiConfig, saas } = useApp();
+  const { hydratedBases, isHydrating, usingCloudOfficial } = useHydratedBases(
+    activeBudget,
+    allBases,
+    apiConfig.baseUrl,
+    saas.cloudSession?.accessToken
+  );
   const [subTab, setSubTab] = useState<"divergencias" | "proposta">("divergencias");
   const [threshold, setThreshold] = useState<number>(10);
   const [sevFilter, setSevFilter] = useState<AuditSeverity | "ALL">("ALL");
@@ -44,8 +51,8 @@ export const AutoAuditView: React.FC = () => {
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const report = useMemo(
-    () => runAutoAudit(activeBudget, allBases, { thresholdPercent: threshold }),
-    [activeBudget, allBases, threshold]
+    () => runAutoAudit(activeBudget, hydratedBases, { thresholdPercent: threshold }),
+    [activeBudget, hydratedBases, threshold]
   );
 
   const filteredFindings = useMemo(() => {
@@ -87,7 +94,14 @@ export const AutoAuditView: React.FC = () => {
             Auditoria Automática de Orçamentos
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Conferência de preços contra referências, CPUs incompletas, preços zerados, unidades e comparativo Estimado × Proposto.
+            Conferência de preços contra referências, composições incompletas, preços zerados, unidades e comparativo Estimado × Proposto.
+          </p>
+          <p className="mt-1 text-xs font-medium text-blue-700 dark:text-blue-300">
+            {isHydrating
+              ? "Consultando base SINAPI oficial na nuvem..."
+              : usingCloudOfficial
+                ? "Comparando contra a base SINAPI oficial da nuvem"
+                : "Comparando contra o recorte local (entre na nuvem para validar contra a SINAPI completa)"}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

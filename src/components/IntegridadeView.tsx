@@ -20,6 +20,7 @@ import {
   type IntegritySeverity,
 } from "../lib/budgetIntegrity";
 import { formatBRL } from "../lib/decimal";
+import { useHydratedBases } from "../lib/cloudBaseHydrator";
 
 export const IntegridadeView: React.FC = () => {
   const {
@@ -29,7 +30,15 @@ export const IntegridadeView: React.FC = () => {
     setActiveTab,
     currentUserEmail,
     logAudit,
+    apiConfig,
+    saas,
   } = useApp();
+  const { hydratedBases, isHydrating, usingCloudOfficial } = useHydratedBases(
+    activeBudget,
+    allBases,
+    apiConfig.baseUrl,
+    saas.cloudSession?.accessToken
+  );
 
   const [severityFilter, setSeverityFilter] = useState<"ALL" | IntegritySeverity>("ALL");
   const [categoryFilter, setCategoryFilter] = useState<"ALL" | IntegrityCheckCode>("ALL");
@@ -37,8 +46,8 @@ export const IntegridadeView: React.FC = () => {
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const engine = useMemo(
-    () => evaluateBudgetEngine(activeBudget, allBases),
-    [activeBudget, allBases]
+    () => evaluateBudgetEngine(activeBudget, hydratedBases),
+    [activeBudget, hydratedBases]
   );
 
   const report = engine.integrityReport;
@@ -221,6 +230,15 @@ export const IntegridadeView: React.FC = () => {
             </span>
           )}
         </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-700">
+        <strong>Referência de validação:</strong>{" "}
+        {isHydrating
+          ? "Consultando base SINAPI oficial na nuvem..."
+          : usingCloudOfficial
+            ? "Base SINAPI oficial da nuvem"
+            : "Recorte local (conecte-se na nuvem para validar contra a SINAPI completa)"}
       </div>
 
       {feedback && (

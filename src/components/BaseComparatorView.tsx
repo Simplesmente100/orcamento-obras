@@ -96,7 +96,7 @@ export const BaseComparatorView: React.FC = () => {
         <div className="flex items-center gap-2">
           <Info className="h-4 w-4 shrink-0 text-blue-600" />
           <span>
-            Hoje o sistema já traz a base SINAPI real carregada. Para comparar com <strong>SEINFRA-CE, SICRO, ORSE</strong> ou outro mês, importe a planilha na aba Bases de Dados.
+            O comparador usa as bases locais/importadas neste dispositivo (o recorte padrão contém amostra reduzida). Para comparar bases completas (<strong>SINAPI, SEINFRA-CE, SICRO, ORSE</strong> ou outro mês), importe o arquivo na aba Bases de Dados.
           </span>
         </div>
         <button type="button" onClick={() => setActiveTab("bases")} className="font-semibold underline">Importar Base</button>
@@ -136,12 +136,26 @@ export const BaseComparatorView: React.FC = () => {
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-xs text-slate-500">Variação Média</div>
-              <div className="text-lg font-bold text-blue-600">{report.stats.meanDiffPercent !== null ? report.stats.meanDiffPercent.toFixed(2) + "%" : "-"}</div>
+              <div className="text-lg font-bold text-blue-600">
+                {report.stats.meanDiffPercent !== null
+                  ? report.stats.meanDiffPercent.toFixed(2).replace(".", ",") + "%"
+                  : "-"}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                sobre {report.stats.exactMatches + report.stats.suggestedMatches} itens pareados
+              </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-              <div className="text-xs text-slate-500">Mediana (Min / Máx)</div>
-              <div className="text-sm font-bold">{report.stats.medianDiffPercent !== null ? report.stats.medianDiffPercent.toFixed(1) + "%" : "-"}</div>
-              <div className="text-[11px] text-slate-400">{report.stats.minDiffPercent ?? "-"}% a {report.stats.maxDiffPercent ?? "-"}%</div>
+              <div className="text-xs text-slate-500">Mediana (Mín / Máx)</div>
+              <div className="text-sm font-bold">
+                {report.stats.medianDiffPercent !== null
+                  ? report.stats.medianDiffPercent.toFixed(1).replace(".", ",") + "%"
+                  : "-"}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {report.stats.minDiffPercent !== null ? String(report.stats.minDiffPercent).replace(".", ",") : "-"}% a{" "}
+                {report.stats.maxDiffPercent !== null ? String(report.stats.maxDiffPercent).replace(".", ",") : "-"}%
+              </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-xs text-slate-500">CPUs c/ Dif. Coeficiente</div>

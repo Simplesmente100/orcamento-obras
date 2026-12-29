@@ -15,22 +15,30 @@ import type { AbcClass } from "../lib/curvaAbc";
 import { evaluateBudgetEngine } from "../lib/budgetEngine";
 import { formatBRL, formatNumber } from "../lib/decimal";
 import { exportAbcOnlyToExcel } from "../lib/exportExcel";
+import { useHydratedBases } from "../lib/cloudBaseHydrator";
 
 export const CurvaAbcView: React.FC = () => {
-  const { activeBudget, bases } = useApp();
+  const { activeBudget, allBases, apiConfig, saas } = useApp();
+  const { hydratedBases, isHydrating, usingCloudOfficial } = useHydratedBases(
+    activeBudget,
+    allBases,
+    apiConfig.baseUrl,
+    saas.cloudSession?.accessToken
+  );
   const [mode, setMode] = useState<"INSUMOS" | "SERVICOS">("INSUMOS");
   const [classFilter, setClassFilter] = useState<"ALL" | AbcClass>("ALL");
   const [catFilter, setCatFilter] = useState<string>("ALL");
 
   const engine = useMemo(
     () =>
-      evaluateBudgetEngine(activeBudget, bases, {
+      evaluateBudgetEngine(activeBudget, hydratedBases, {
         includeAbc: true,
         includeIntegrity: false,
         includeCompositions: false,
       }),
-    [activeBudget, bases]
+    [activeBudget, hydratedBases]
   );
+  const directCostDiff = engine.summary.totalWithoutBdi.minus(engine.abcInputs.totalCost);
   const abcInputs = engine.abcInputs;
   const abcServices = engine.abcServices;
 
@@ -81,6 +89,23 @@ export const CurvaAbcView: React.FC = () => {
           <Download className="h-4 w-4" />
           Exportar Curva ABC (.xlsx)
         </button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
+        <span>
+          <strong>Base analítica:</strong>{" "}
+          {isHydrating
+            ? "Carregando composições oficiais da SINAPI na nuvem..."
+            : usingCloudOfficial
+              ? "SINAPI oficial da nuvem (decomposição analítica completa)"
+              : "Recorte local (conecte-se na nuvem para decompor todas as composições SINAPI)"}
+        </span>
+        {mode === "INSUMOS" && directCostDiff.abs().gt("0.01") && (
+          <span className="text-amber-800">
+            Diferença analítica vs custo direto ({formatBRL(engine.summary.totalWithoutBdi)}):{" "}
+            <strong>{formatBRL(directCostDiff)}</strong> (arredondamento de coeficientes/itens auxiliares).
+          </span>
+        )}
       </div>
 
       {/* Mode & Filters */}
