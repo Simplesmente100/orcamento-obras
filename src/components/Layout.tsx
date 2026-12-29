@@ -66,7 +66,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "planilha", label: "Planilha EAP / WBS", icon: FileSpreadsheet, group: "Engenharia" },
   { id: "integridade", label: "Painel de Integridade", icon: ShieldCheck, group: "Engenharia" },
   { id: "parametrico-cub", label: "Paramétrico CUB", icon: Ruler, group: "Engenharia" },
-  { id: "bim", label: "BIM / IFC (QTO)", icon: Boxes, group: "Engenharia" },
+  { id: "bim", label: "Quantitativos BIM/CAD", icon: Boxes, group: "Engenharia" },
   { id: "composicoes", label: "Composições (CPU)", icon: Layers, group: "Engenharia" },
   { id: "bdi", label: "BDI (TCU 2622/2013)", icon: Calculator, group: "Engenharia" },
   { id: "encargos", label: "Encargos Sociais", icon: Percent, group: "Engenharia" },

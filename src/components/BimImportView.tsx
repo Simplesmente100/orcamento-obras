@@ -31,6 +31,7 @@ import {
 import { parseIfcFileAsync } from "../lib/bimWorkerRunner";
 import { exportBimQtoToExcel } from "../lib/exportBimQto";
 import type { BimMappingRule, BudgetLineItem } from "../types";
+import { CadDxfPanel } from "./CadDxfPanel";
 
 interface SelectedComp {
   sourceKey: string;
@@ -45,6 +46,7 @@ export const BimImportView: React.FC = () => {
   const { activeBudget, updateBudget, allBases, currentRole, setActiveTab } = useApp();
   const canEdit = canPerform(currentRole, "budget:write");
 
+  const [subTab, setSubTab] = useState<"bim" | "cad">("bim");
   const [parsed, setParsed] = useState<WebIfcParseResult | null>(null);
   const [progress, setProgress] = useState<BimParseProgress | null>(null);
   const [isParsing, setIsParsing] = useState(false);
@@ -200,7 +202,7 @@ export const BimImportView: React.FC = () => {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold text-slate-900 dark:text-white">
             <Boxes className="h-6 w-6 text-blue-600" />
-            Quantitativos BIM / IFC (web-ifc WASM)
+            Quantitativos BIM / CAD
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Leitura 100% no navegador com Web Worker, extração de IfcElementQuantity (Qto_*), rastreabilidade por GUID e regras reutilizáveis.
@@ -234,6 +236,23 @@ export const BimImportView: React.FC = () => {
         </div>
       </div>
 
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => setSubTab("bim")}
+          className={"rounded-lg px-3.5 py-1.5 text-sm font-semibold " + (subTab === "bim" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300")}
+        >
+          BIM / IFC (web-ifc WASM)
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab("cad")}
+          className={"rounded-lg px-3.5 py-1.5 text-sm font-semibold " + (subTab === "cad" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300")}
+        >
+          CAD / DXF (Camadas & Blocos)
+        </button>
+      </div>
+      {subTab === "cad" ? <CadDxfPanel /> : (<>
       {!canEdit && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
           Modo somente leitura: seu perfil pode inspecionar e exportar quantitativos, mas não alterar o orçamento.
@@ -519,6 +538,7 @@ export const BimImportView: React.FC = () => {
           </div>
         </div>
       )}
+      </>)}
     </div>
   );
 };
