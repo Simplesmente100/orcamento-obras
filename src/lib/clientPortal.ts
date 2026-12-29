@@ -1,6 +1,7 @@
 import type { Budget, CompanySettings } from "../types";
 import { calculateBudget } from "./budgetCalc";
-import { calculateBulletin } from "./measurements";
+import { calculateBulletin, getMeasurementStatus } from "./measurements";
+import { directStageTotalWithBdi, directStageTotalWithoutBdi, resolveEffectiveSchedule } from "./schedule";
 import { d, Decimal, formatBRL, formatNumber } from "./decimal";
 
 export interface PortalCurvePoint {
@@ -90,7 +91,7 @@ export function buildClientPortalSnapshot(
 
   // Measurements
   const measuredByStage = new Map<string, Decimal>();
-  const sortedBulletins = [...(budget.measurements ?? [])].sort((a, b) => a.number - b.number);
+  const sortedBulletins = [...(budget.measurements ?? [])].filter((b) => getMeasurementStatus(b) === "APPROVED").sort((a, b) => a.number - b.number);
   let totalMeasured = new Decimal(0);
   const bulletins: PortalBulletinSummary[] = [];
   const measuredPerMonth: Decimal[] = [];
@@ -127,20 +128,15 @@ export function buildClientPortalSnapshot(
     ? contracted.div(area).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
     : 0;
 
-  // S-Curve
-  const months = Math.max(1, budget.scheduleMonths || 6);
+  // S-Curve (fonte única de cronograma B16 e sem contagem dupla B15)
+  const effSchedule = resolveEffectiveSchedule(budget);
+  const months = effSchedule.months;
   let pvCum = new Decimal(0);
   let evCum = new Decimal(0);
   const curve: PortalCurvePoint[] = [];
 
   for (let m = 0; m < months; m++) {
-    let mPv = new Decimal(0);
-    for (const st of leafStages) {
-      const comp = computedById.get(st.id);
-      const stTotal = comp ? comp.subtotalWithBdi : new Decimal(0);
-      const pct = d((budget.schedule[st.id] ?? [])[m] ?? "0");
-      mPv = mPv.plus(stTotal.times(pct.div(100)));
-    }
+    const mPv = effSchedule.monthlyTotals[m] ?? new Decimal(0);
     pvCum = pvCum.plus(mPv);
     const hasMeas = m < sortedBulletins.length;
     if (hasMeas) {
@@ -153,11 +149,11 @@ export function buildClientPortalSnapshot(
     });
   }
 
-  // Stage summaries
+  // Stage summaries (B15: itens diretos da etapa, sem contagem dupla entre mãe e filha)
   const stages: PortalStageSummary[] = leafStages.map((st) => {
     const comp = computedById.get(st.id);
-    const stTotal = comp ? comp.subtotalWithBdi : new Decimal(0);
-    const stDirect = comp ? comp.subtotalWithoutBdi : new Decimal(0);
+    const stTotal = directStageTotalWithBdi(comp);
+    const stDirect = directStageTotalWithoutBdi(comp);
     const stMeas = measuredByStage.get(st.id) ?? new Decimal(0);
     const stPct = stTotal.gt(0)
       ? stMeas.div(stTotal).times(100).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toNumber()

@@ -1,9 +1,9 @@
 import type { Budget } from "../types";
 import { Decimal, d } from "./decimal";
 import { calculateBudget } from "./budgetCalc";
-import { calculateBulletin } from "./measurements";
+import { calculateBulletin, getMeasurementStatus } from "./measurements";
 import { calculatePurchaseOrderTotals } from "./procurement";
-import { calculateSchedule } from "./schedule";
+import { calculateSchedule, directStageTotalWithBdi } from "./schedule";
 import { calculateInccAdjustment } from "./contractAdditives";
 
 export interface StageFinancialRow {
@@ -73,7 +73,7 @@ export function calculateFinancialControl(budget: Budget): FinancialControlSumma
   const measuredByMonth = new Map<string, Decimal>();
   let totalInccAdjustment = new Decimal(0);
 
-  for (const bm of budget.measurements ?? []) {
+  for (const bm of (budget.measurements ?? []).filter((b) => getMeasurementStatus(b) === "APPROVED")) {
     const bmCalc = calculateBulletin(budget, bm.id);
     if (!bmCalc) continue;
     let bmInccFactor = new Decimal(0);
@@ -146,7 +146,7 @@ export function calculateFinancialControl(budget: Budget): FinancialControlSumma
 
   const stageRows: StageFinancialRow[] = leafStages.map((st) => {
     const stCalc = computedStageById.get(st.id);
-    const budgeted = stCalc ? stCalc.subtotalWithBdi : new Decimal(0);
+    const budgeted = directStageTotalWithBdi(stCalc);
     const measured = measuredByStage.get(st.id) ?? new Decimal(0);
     const committed = committedByStage.get(st.id) ?? new Decimal(0);
     const paid = paidByStage.get(st.id) ?? new Decimal(0);

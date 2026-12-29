@@ -159,7 +159,7 @@ export function auditBudgetForEdital(
 
   // 5. Schedule allocation sums to 100% per root stage
   const invalidScheduleStages = schedule.stageRows.filter(
-    (row) => !row.isValid100 && row.totalValue.gt(0)
+    (row) => !row.isValid100 && (row.totalValue.gt(0) || row.sumPercent.gt(0))
   );
   if (invalidScheduleStages.length > 0) {
     findings.push({

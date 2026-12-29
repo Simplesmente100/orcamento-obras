@@ -1,6 +1,7 @@
 import type { Budget, CompanySettings } from "../types";
 import { calculateBudget } from "./budgetCalc";
-import { calculateBulletin } from "./measurements";
+import { calculateBulletin, getMeasurementStatus } from "./measurements";
+import { directStageTotalWithBdi, resolveEffectiveSchedule } from "./schedule";
 import { d, Decimal, formatBRL, formatNumber } from "./decimal";
 
 export type EvmAcMode = "PAID_ONLY" | "PAID_PLUS_COMMITTED" | "MEASURED_FALLBACK";
@@ -85,13 +86,34 @@ export function calculateEvm(
   }
 ): EvmResult {
   const calc = calculateBudget(budget);
-  const totalPeriods = Math.max(1, budget.scheduleMonths || 6);
+  const effSchedule = resolveEffectiveSchedule(budget);
+  const totalPeriods = effSchedule.months;
   const acMode: EvmAcMode = options?.acMode ?? "PAID_ONLY";
   const eacFormula: EvmEacFormula = options?.eacFormula ?? "TYPICAL";
 
-  // Determine default reference period: number of bulletins or 1
-  const bulletinCount = (budget.measurements ?? []).length;
-  const defaultPeriod = Math.min(totalPeriods, Math.max(1, bulletinCount));
+  // B14: somente medições aprovadas compõem o EV
+  const approvedBulletins = [...(budget.measurements ?? [])]
+    .filter((b) => getMeasurementStatus(b) === "APPROVED")
+    .sort((a, b) => a.number - b.number);
+
+  const dateToMonthSlot = (isoDate: string | null | undefined, fallbackSlot: number): number => {
+    if (isoDate && /^\d{4}-\d{2}/.test(isoDate)) {
+      const y = parseInt(isoDate.slice(0, 4), 10);
+      const m = parseInt(isoDate.slice(5, 7), 10);
+      if (Number.isFinite(y) && Number.isFinite(m) && m >= 1 && m <= 12) {
+        const diff = (y - effSchedule.startYear) * 12 + (m - effSchedule.startMonth);
+        return Math.min(totalPeriods - 1, Math.max(0, diff));
+      }
+    }
+    return Math.min(totalPeriods - 1, Math.max(0, fallbackSlot));
+  };
+
+  // Determine default reference period: latest approved bulletin month or 1
+  const latestBulletinPeriod = approvedBulletins.reduce(
+    (maxP, bm, idx) => Math.max(maxP, dateToMonthSlot(bm.date, idx) + 1),
+    0
+  );
+  const defaultPeriod = Math.min(totalPeriods, Math.max(1, latestBulletinPeriod || approvedBulletins.length));
   const periodIndex = Math.min(totalPeriods, Math.max(1, options?.periodIndex ?? defaultPeriod));
 
   const bac = calc.totalWithBdi;
@@ -107,36 +129,29 @@ export function calculateEvm(
     }
   }
 
-  // 1. Monthly PV per stage and overall
-  const pvMonthlyTotal: Decimal[] = Array.from({ length: totalPeriods }, () => new Decimal(0));
+  // 1. Monthly PV per stage and overall — fonte única (B16) e sem contagem dupla (B15)
+  const pvMonthlyTotal: Decimal[] = Array.from({ length: totalPeriods }, (_, m) =>
+    effSchedule.monthlyTotals[m] ?? new Decimal(0)
+  );
   const pvStageUpToPeriod = new Map<string, Decimal>();
 
   for (const st of leafStages) {
-    const comp = computedStageById.get(st.id);
-    const stBac = comp ? comp.subtotalWithBdi : new Decimal(0);
-    const alloc = budget.schedule[st.id] ?? [];
+    const vals = effSchedule.directMonthlyValuesByStage.get(st.id) ?? [];
     let stagePvCum = new Decimal(0);
-
-    for (let m = 0; m < totalPeriods; m++) {
-      const pct = d(alloc[m] ?? "0");
-      const monthVal = stBac.times(pct.div(100)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-      pvMonthlyTotal[m] = pvMonthlyTotal[m].plus(monthVal);
-      if (m < periodIndex) {
-        stagePvCum = stagePvCum.plus(monthVal);
-      }
+    for (let m = 0; m < Math.min(periodIndex, totalPeriods); m++) {
+      stagePvCum = stagePvCum.plus(vals[m] ?? new Decimal(0));
     }
     pvStageUpToPeriod.set(st.id, stagePvCum);
   }
 
-  // 2. EV from measurements (each bulletin maps sequentially to period 1..N)
+  // 2. EV from approved measurements allocated by calendar date (B14 + B17)
   const evMonthlyTotal: Decimal[] = Array.from({ length: totalPeriods }, () => new Decimal(0));
   const evStageUpToPeriod = new Map<string, Decimal>();
 
-  const sortedBulletins = [...(budget.measurements ?? [])].sort((a, b) => a.number - b.number);
-  sortedBulletins.forEach((bm, idx) => {
+  approvedBulletins.forEach((bm, idx) => {
     const bmCalc = calculateBulletin(budget, bm.id);
     if (!bmCalc) return;
-    const pIdx = Math.min(totalPeriods - 1, idx);
+    const pIdx = dateToMonthSlot(bm.date, idx);
     evMonthlyTotal[pIdx] = evMonthlyTotal[pIdx].plus(bmCalc.totalCurrent);
 
     if (pIdx < periodIndex) {
@@ -148,25 +163,18 @@ export function calculateEvm(
     }
   });
 
-  // 3. AC from expenses (status === PAGO) + optionally committed POs
+  // 3. AC from expenses (status === PAGO) allocated by actual calendar month (B17)
   const paidExpenses = (budget.expenses ?? []).filter((e) => e.status === "PAGO");
   const paidSorted = [...paidExpenses].sort((a, b) =>
     (a.paidDate || a.dueDate || "").localeCompare(b.paidDate || b.dueDate || "")
   );
-
-  // Collect unique paid months to map onto period slots 0..periodIndex-1
-  const uniquePaidMonths = Array.from(
-    new Set(paidSorted.map((e) => (e.paidDate || e.dueDate || "").slice(0, 7)).filter(Boolean))
-  ).sort();
 
   const acMonthlyTotal: Decimal[] = Array.from({ length: totalPeriods }, () => new Decimal(0));
   const acStageUpToPeriod = new Map<string, Decimal>();
 
   for (const exp of paidSorted) {
     const amt = d(exp.amount);
-    const ym = (exp.paidDate || exp.dueDate || "").slice(0, 7);
-    const mSlot = ym && uniquePaidMonths.length > 0 ? uniquePaidMonths.indexOf(ym) : 0;
-    const clampedSlot = Math.min(totalPeriods - 1, Math.max(0, mSlot));
+    const clampedSlot = dateToMonthSlot(exp.paidDate || exp.dueDate, 0);
     acMonthlyTotal[clampedSlot] = acMonthlyTotal[clampedSlot].plus(amt);
     if (clampedSlot < periodIndex) {
       acStageUpToPeriod.set(exp.stageId, (acStageUpToPeriod.get(exp.stageId) ?? new Decimal(0)).plus(amt));
@@ -306,7 +314,7 @@ export function calculateEvm(
   // Per-stage breakdown
   const stageRows: EvmStageRow[] = leafStages.map((st) => {
     const comp = computedStageById.get(st.id);
-    const stBac = comp ? comp.subtotalWithBdi : new Decimal(0);
+    const stBac = directStageTotalWithBdi(comp);
     const stPv = pvStageUpToPeriod.get(st.id) ?? new Decimal(0);
     const stEv = evStageUpToPeriod.get(st.id) ?? new Decimal(0);
     const stAc = acStageUpToPeriod.get(st.id) ?? new Decimal(0);
