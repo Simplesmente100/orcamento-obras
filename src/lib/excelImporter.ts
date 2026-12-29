@@ -103,8 +103,16 @@ export function parseDecimalValue(raw: unknown): string | null {
       s = s.replace(/,/g, "");
     }
   } else if (lastComma >= 0) {
-    // 1234,56 -> 1234.56 (or 1,234 if exactly 3 digits after comma and looks like thousands? In PT-BR spreadsheets comma is decimal)
+    // 1234,56 -> 1234.56 (in PT-BR spreadsheets comma is decimal)
     s = s.replace(",", ".");
+  } else if (lastDot >= 0) {
+    // Only dots present: distinguish PT-BR thousands separators ("1.500", "12.345.678") from decimals ("0.500", "12.34")
+    const dotCount = (s.match(/\./g) || []).length;
+    if (dotCount > 1 && /^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+      s = s.replace(/\./g, "");
+    } else if (dotCount === 1 && /^-?[1-9]\d{0,2}\.\d{3}$/.test(s)) {
+      s = s.replace(".", "");
+    }
   }
 
   const parsed = tryDecimal(s);

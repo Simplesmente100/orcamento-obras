@@ -280,6 +280,143 @@ export function extractPortalTokenFromHash(hash: string): string | null {
   return match ? match[1] : null;
 }
 
+export function extractCloudPortalTokenFromHash(hash: string): string | null {
+  if (!hash) return null;
+  const match = hash.match(/#portal-token=([A-Za-z0-9_-]+)/);
+  return match ? match[1] : null;
+}
+
+export interface ApiPortalResponse {
+  portal: {
+    title: string;
+    hide_internal_costs: boolean;
+    views_count?: number;
+    expires_at?: string | null;
+  };
+  budget: {
+    id: string;
+    name: string;
+    uf?: string;
+    version?: number;
+    updated_at?: string;
+  };
+  summary: {
+    total_price: string;
+    stages_count?: number;
+    items_count?: number;
+    total_direct?: string;
+    bdi_percent?: string;
+  };
+  stages: Array<{
+    stage_code: string;
+    name: string;
+    total_price: string;
+    total_direct?: string;
+    total_with_bdi?: string;
+  }>;
+  items?: Array<{
+    stage_code: string;
+    item_code: string;
+    description: string;
+    unit: string;
+    quantity: string;
+    client_total: string;
+  }>;
+}
+
+export function mapApiPortalToSnapshot(data: ApiPortalResponse): ClientPortalSnapshot {
+  const contracted = Number(data.summary?.total_price || 0) || 0;
+  const stages: PortalStageSummary[] = (data.stages || []).map((st) => ({
+    code: st.stage_code,
+    name: st.name,
+    contracted: Number(st.total_price || 0) || 0,
+    measured: 0,
+    progressPct: 0,
+  }));
+  return {
+    v: 1,
+    generatedAt: data.budget?.updated_at || new Date().toISOString(),
+    hideInternalCosts: Boolean(data.portal?.hide_internal_costs),
+    companyName: data.portal?.title || "Portal do Cliente",
+    companyCity: data.budget?.uf || "",
+    project: {
+      name: data.budget?.name || data.portal?.title || "Orçamento",
+      client: "",
+      cityUf: data.budget?.uf || "",
+      areaM2: "0",
+      responsavelTecnico: "",
+      creaCau: "",
+      dataBase: data.budget?.updated_at ? data.budget.updated_at.slice(0, 10) : "",
+      ...(data.portal?.hide_internal_costs ? {} : { bdiPadrao: data.summary?.bdi_percent || "0" }),
+    },
+    kpis: {
+      contracted,
+      measured: 0,
+      remaining: contracted,
+      progressPct: 0,
+      costPerM2: 0,
+    },
+    curve: [],
+    stages,
+    bulletins: [],
+    rdos: [],
+  };
+}
+
+export type CloudPortalFetchResult =
+  | { status: "ok"; snapshot: ClientPortalSnapshot }
+  | { status: "password_required"; detail: string }
+  | { status: "error"; detail: string };
+
+export async function fetchCloudPortalSnapshot(
+  token: string,
+  password?: string,
+  apiBaseUrl?: string
+): Promise<CloudPortalFetchResult> {
+  const base = (
+    apiBaseUrl ||
+    (typeof import.meta !== "undefined" && (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
+    "https://orcaobras-api.vercel.app"
+  ).replace(/\/+$/, "");
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (password) {
+    headers["X-Portal-Password"] = password;
+  }
+  try {
+    const res = await fetch(`${base}/api/v1/portal/${encodeURIComponent(token)}`, {
+      method: "GET",
+      headers,
+    });
+    if (res.status === 401) {
+      let detail = "Este portal é protegido por senha.";
+      try {
+        const j = await res.json();
+        if (j?.detail) detail = String(j.detail);
+      } catch {
+        // ignore
+      }
+      return { status: "password_required", detail };
+    }
+    if (!res.ok) {
+      let detail = `Erro ao carregar portal (HTTP ${res.status}).`;
+      try {
+        const j = await res.json();
+        if (j?.detail) detail = String(j.detail);
+      } catch {
+        // ignore
+      }
+      return { status: "error", detail };
+    }
+    const payload = (await res.json()) as ApiPortalResponse;
+    return { status: "ok", snapshot: mapApiPortalToSnapshot(payload) };
+  } catch (err) {
+    return {
+      status: "error",
+      detail: err instanceof Error ? err.message : "Falha de conexão ao carregar o Portal do Cliente.",
+    };
+  }
+}
+
 function escapeHtml(str: string): string {
   return str
     .replace(/&/g, "&amp;")
