@@ -303,6 +303,10 @@ export interface BudgetLineItem {
   discountPercent?: string;
   /** Trilha cronológica de alterações de preços manuais (Seção 2.2) */
   priceHistory?: PriceChangeRecord[];
+  /** GUIDs de origem BIM/IFC (Seção 7.1) */
+  bimSourceGuids?: string[];
+  /** Referência de origem CAD/DXF (camada/bloco) (Seção 7.2) */
+  cadSourceRef?: string;
 }
 
 export type BudgetItem = BudgetLineItem;
@@ -439,6 +443,9 @@ export interface Budget {
   completionStatus?: BudgetCompletionStatus;
   finalizedAt?: string | null;
   finalizedBy?: string | null;
+  // Seção 7 — Regras de mapeamento BIM/IFC e CAD/DXF
+  bimMappingRules?: BimMappingRule[];
+  cadMappingRules?: CadMappingRule[];
   // Fase 4 — Sincronização em Nuvem
   cloudVersion?: number;
   cloudSyncedAt?: string | null;
@@ -491,7 +498,10 @@ export type ActiveTab =
   | "evm"
   | "propostas"
   | "portal-cliente"
-  | "auditoria";
+  | "auditoria"
+  | "auditoria-auto"
+  | "comparador-bases"
+  | "assistente";
 
 
 // ======================== FASE 3 TYPES ========================
@@ -525,6 +535,7 @@ export interface RdoWorkforceEntry {
   role: string;
   ownCount: number;
   outsourcedCount: number;
+  hours?: number;
 }
 
 export interface RdoEquipmentEntry {
@@ -551,6 +562,9 @@ export interface RdoPhotoEntry {
   reductionPercent?: number;
   cloudAssetId?: string;
   cloudUrl?: string;
+  /** Miniatura leve (<=8KB) para sync na nuvem enquanto a foto completa fica no IndexedDB */
+  thumbnailDataUrl?: string;
+  storedInIdb?: boolean;
 }
 
 export interface RdoEntry {
@@ -566,6 +580,12 @@ export interface RdoEntry {
   occurrences: string;
   inspectionNotes: string;
   photos: RdoPhotoEntry[];
+  workCondition?: "NORMAL" | "PARCIAL" | "PARALISADA";
+  location?: RdoLocation;
+  structuredOccurrences?: RdoOccurrenceEntry[];
+  approvedBy?: string;
+  approvedAt?: string;
+  signatureNote?: string;
   status: "RASCUNHO" | "ASSINADO";
   createdAt: string;
 }
@@ -884,4 +904,61 @@ export interface MsProjectSchedule {
   tasks: MsProjectTask[];
   baseline?: MsProjectBaseline | null;
   updatedAt: string;
+}
+
+
+// ======================== SECTION 7 — BIM, CAD, RDO TYPES ========================
+
+export interface BimMappingRule {
+  id: string;
+  ifcClass: string;
+  materialPattern?: string;
+  objectTypePattern?: string;
+  metric: "area" | "volume" | "length" | "count";
+  sourceKey: string;
+  compositionCode: string;
+  description: string;
+  unit: string;
+  unitPrice: string | null;
+  category?: string;
+  updatedAt: string;
+}
+
+export interface CadMappingRule {
+  id: string;
+  matchKind: "LAYER" | "BLOCK";
+  pattern: string;
+  metric: "length" | "area" | "count";
+  sourceKey: string;
+  compositionCode: string;
+  description: string;
+  unit: string;
+  unitPrice: string | null;
+  category?: string;
+  updatedAt: string;
+}
+
+export interface RdoLocation {
+  lat: number;
+  lng: number;
+  accuracy?: number;
+  address?: string;
+  source?: "GPS" | "MAPA" | "MANUAL";
+}
+
+export type RdoOccurrenceType =
+  | "SEGURANCA"
+  | "CLIMA"
+  | "MATERIAL"
+  | "EQUIPAMENTO"
+  | "QUALIDADE"
+  | "OUTRO";
+
+export type RdoOccurrenceSeverity = "BAIXA" | "MEDIA" | "ALTA";
+
+export interface RdoOccurrenceEntry {
+  id: string;
+  type: RdoOccurrenceType;
+  severity: RdoOccurrenceSeverity;
+  description: string;
 }

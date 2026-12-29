@@ -8,7 +8,7 @@ export default defineConfig({
     format: "es",
   },
   optimizeDeps: {
-    exclude: ["sql.js"],
+    exclude: ["sql.js", "web-ifc"],
   },
   build: {
     chunkSizeWarningLimit: 1200,
@@ -33,6 +33,18 @@ export default defineConfig({
           }
           if (id.includes("sql.js")) {
             return "sql-vendor";
+          }
+          if (id.includes("web-ifc")) {
+            return "webifc-vendor";
+          }
+          if (id.includes("dxf-parser")) {
+            return "dxf-vendor";
+          }
+          if (id.includes("leaflet")) {
+            return "leaflet-vendor";
+          }
+          if (id.includes("pdfjs-dist")) {
+            return "pdfjs-vendor";
           }
           if (id.includes("lucide-react")) {
             return "icons-vendor";

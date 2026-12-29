@@ -12,18 +12,23 @@
   },
   "dependencies": {
     "decimal.js": "^10.4.3",
+    "dxf-parser": "^1.1.2",
     "exceljs": "^4.4.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
+    "leaflet": "^1.9.4",
     "lucide-react": "^0.468.0",
+    "pdfjs-dist": "^6.5.438",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "recharts": "^2.15.0",
     "sql.js": "^1.12.0",
+    "web-ifc": "^0.0.81",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
+    "@types/leaflet": "^1.9.23",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
