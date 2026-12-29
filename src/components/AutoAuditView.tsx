@@ -66,7 +66,7 @@ export const AutoAuditView: React.FC = () => {
       const lower = file.name.toLowerCase();
       const items = lower.endsWith(".json")
         ? parseProposedBudgetFromJson(await file.text())
-        : parseProposedBudgetFromSpreadsheet(await file.arrayBuffer());
+        : await parseProposedBudgetFromSpreadsheet(await file.arrayBuffer(), file.name);
       if (items.length === 0) {
         setUploadError("Nenhum item com código foi encontrado no arquivo importado. Use JSON do OrçaObras ou planilha com colunas Código, Qtd e Preço.");
       } else {

@@ -115,22 +115,12 @@ export async function parseSpreadsheetBuffer(
   data: ArrayBuffer | Uint8Array,
   fileName: string
 ): Promise<ParsedWorkbookData> {
-  const XLSX = await import("xlsx");
-  const wb = XLSX.read(data, { type: "array", raw: true });
-  const sheets: Record<string, (string | number | null)[][]> = {};
-  for (const name of wb.SheetNames) {
-    const ws = wb.Sheets[name];
-    const aoa = XLSX.utils.sheet_to_json<(string | number | null)[]>(ws, {
-      header: 1,
-      defval: null,
-      raw: true,
-    });
-    sheets[name] = aoa;
-  }
+  const { readSafeWorkbook } = await import("./safeSpreadsheet");
+  const wb = await readSafeWorkbook(data, { fileName });
   return {
     fileName,
-    sheetNames: wb.SheetNames,
-    sheets,
+    sheetNames: wb.sheetNames,
+    sheets: wb.sheetsAoa,
   };
 }
 

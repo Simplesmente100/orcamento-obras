@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import * as XLSX from "xlsx";
+import { aoaToObjects, readSafeWorkbook } from "./safeSpreadsheet";
 import type { Budget, PriceBaseDataset } from "../types";
 import { evaluateBudgetEngine } from "./budgetEngine";
 
@@ -393,11 +393,11 @@ export function parseProposedBudgetFromJson(jsonText: string): ProposedBudgetIte
   return items;
 }
 
-export function parseProposedBudgetFromSpreadsheet(data: ArrayBuffer): ProposedBudgetItem[] {
-  const wb = XLSX.read(data, { type: "array" });
-  const sheet = wb.Sheets[wb.SheetNames[0]];
-  if (!sheet) return [];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
+export async function parseProposedBudgetFromSpreadsheet(data: ArrayBuffer, fileName?: string): Promise<ProposedBudgetItem[]> {
+  const wb = await readSafeWorkbook(data, { fileName });
+  const firstSheet = wb.sheetNames[0];
+  if (!firstSheet) return [];
+  const rows = aoaToObjects(wb.sheetsAoa[firstSheet] ?? []);
   const pick = (row: Record<string, unknown>, keys: string[]): string => {
     for (const [k, v] of Object.entries(row)) {
       const nk = k.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 import initSqlJs from "sql.js";
 import type { BaseImportProgress, PriceBaseDataset } from "../../types";
 import {
@@ -16,48 +16,19 @@ import { compareReferences, listReferenceSnapshots } from "../referenceHistory";
 
 describe("Seção 3.1 — Importador Universal (5 formatos: XLSX, CSV, XML, JSON, SQLite)", () => {
   it("importa arquivo XLSX real com abas de Insumos, Composições e Analítico", async () => {
-    const wb = XLSX.utils.book_new();
-    const insumosSheet = XLSX.utils.json_to_sheet([
-      {
-        Codigo: "1379",
-        Descricao: "CIMENTO PORTLAND CP II-32",
-        Unidade: "KG",
-        Categoria: "MATERIAL",
-        Preco: "0,87",
-      },
-      {
-        Codigo: "370",
-        Descricao: "AREIA MEDIA",
-        Unidade: "M3",
-        Categoria: "MATERIAL",
-        Preco: "115,50",
-      },
-    ]);
-    const compsSheet = XLSX.utils.json_to_sheet([
-      {
-        Codigo: "88309",
-        Descricao: "PEDREIRO COM ENCARGOS COMPLEMENTARES",
-        Unidade: "H",
-        Categoria: "SERVICO",
-        Preco: "29,45",
-      },
-    ]);
-    const analiticoSheet = XLSX.utils.json_to_sheet([
-      {
-        composition_code: "88309",
-        sequence_no: 1,
-        item_type: "INSUMO",
-        item_code: "1379",
-        description: "CIMENTO PORTLAND CP II-32",
-        unit: "KG",
-        coefficient: "2.5",
-      },
-    ]);
-    XLSX.utils.book_append_sheet(wb, insumosSheet, "Insumos");
-    XLSX.utils.book_append_sheet(wb, compsSheet, "Composicoes");
-    XLSX.utils.book_append_sheet(wb, analiticoSheet, "Analitico");
+    const wb = new ExcelJS.Workbook();
+    const wsIns = wb.addWorksheet("Insumos");
+    wsIns.addRow(["Codigo", "Descricao", "Unidade", "Categoria", "Preco"]);
+    wsIns.addRow(["1379", "CIMENTO PORTLAND CP II-32", "KG", "MATERIAL", "0,87"]);
+    wsIns.addRow(["370", "AREIA MEDIA", "M3", "MATERIAL", "115,50"]);
+    const wsComp = wb.addWorksheet("Composicoes");
+    wsComp.addRow(["Codigo", "Descricao", "Unidade", "Categoria", "Preco"]);
+    wsComp.addRow(["88309", "PEDREIRO COM ENCARGOS COMPLEMENTARES", "H", "SERVICO", "29,45"]);
+    const wsAna = wb.addWorksheet("Analitico");
+    wsAna.addRow(["composition_code", "sequence_no", "item_type", "item_code", "description", "unit", "coefficient"]);
+    wsAna.addRow(["88309", 1, "INSUMO", "1379", "CIMENTO PORTLAND CP II-32", "KG", "2.5"]);
 
-    const rawArray = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+    const rawArray = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
     const bytes = new Uint8Array(rawArray);
 
     const res = await importBaseUniversal({

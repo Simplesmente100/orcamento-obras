@@ -51,8 +51,8 @@ describe("Fase B — A-CALC-002 (Excel ROUNDDOWN/ROUNDUP) e A-CALC-006 (Proteç�
     const wsHist = wb.getWorksheet("Historico_Trilha")!;
 
     expect(ws).toBeTruthy();
-    expect(ws.model.sheetProtection).toBeTruthy();
-    expect(wsHist.model.sheetProtection).toBeTruthy();
+    expect((ws.model as unknown as { sheetProtection?: unknown }).sheetProtection).toBeTruthy();
+    expect((wsHist.model as unknown as { sheetProtection?: unknown }).sheetProtection).toBeTruthy();
 
     let foundRoundDown = false;
     ws.eachRow((row) => {

@@ -1,4 +1,4 @@
-import * as XLSX from "xlsx";
+import { aoaToObjects, readSafeWorkbook } from "./safeSpreadsheet";
 import type { Database } from "sql.js";
 import type {
   BaseComposition,
@@ -511,14 +511,14 @@ function parseCsvBytes(bytes: Uint8Array): ParsedFilePayload {
 // 3.1.2 — XLSX Parser (SheetJS)
 // ============================================================================
 
-function parseXlsxBytes(bytes: Uint8Array): ParsedFilePayload {
-  const wb = XLSX.read(bytes, { type: "array" });
+async function parseXlsxBytes(bytes: Uint8Array, fileName?: string): Promise<ParsedFilePayload> {
+  const wb = await readSafeWorkbook(bytes, { fileName });
   const records: RawParsedRecord[] = [];
 
-  for (const sheetName of wb.SheetNames) {
-    const sheet = wb.Sheets[sheetName];
-    if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
+  for (const sheetName of wb.sheetNames) {
+    const aoa = wb.sheetsAoa[sheetName];
+    if (!aoa || aoa.length === 0) continue;
+    const rows = aoaToObjects(aoa);
     if (rows.length === 0) continue;
 
     const normSheet = normalizeHeader(sheetName);
@@ -1218,7 +1218,7 @@ export async function importBaseUniversal(
         parsed = parseCsvBytes(bytes);
         break;
       case "XLSX":
-        parsed = parseXlsxBytes(bytes);
+        parsed = await parseXlsxBytes(bytes, fileName);
         break;
       case "XML":
         parsed = parseXmlBytes(bytes);

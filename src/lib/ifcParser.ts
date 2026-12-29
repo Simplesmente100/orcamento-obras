@@ -448,13 +448,10 @@ export async function parseQtoSpreadsheet(
   data: ArrayBuffer | Uint8Array,
   fileName: string
 ): Promise<IfcParseResult> {
-  const XLSX = await import("xlsx");
-  const wb = XLSX.read(data, { type: "array", raw: true });
-  const sheet = wb.Sheets[wb.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json<(string | number | null)[]>(sheet, {
-    header: 1,
-    defval: null,
-  });
+  const { readSafeWorkbook } = await import("./safeSpreadsheet");
+  const wb = await readSafeWorkbook(data, { fileName });
+  const firstSheet = wb.sheetNames[0];
+  const rows = firstSheet ? (wb.sheetsAoa[firstSheet] ?? []) : [];
 
   if (rows.length < 2) {
     return {
