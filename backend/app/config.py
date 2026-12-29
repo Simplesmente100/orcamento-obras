@@ -56,6 +56,7 @@ class Settings:
     db_pool_recycle: int = 1800
     db_pool_timeout: int = 30
     sentry_dsn: str | None = None
+    metrics_token: str | None = None
     auto_create_tables: bool = False
     # Sprint B2 (#8) — Acesso autenticado às bases por padrão
     public_bases: bool = False

@@ -132,6 +132,22 @@ def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
     )
 
 
+def _mask_phone_e164(phone: str | None) -> str | None:
+    """Mascara telefone para LGPD preservando DDI/DDD e últimos 4 dígitos (idempotente)."""
+    if not phone:
+        return None
+    if "*" in phone:
+        return phone
+    digits = "".join(ch for ch in phone if ch.isdigit())
+    if len(digits) < 6:
+        return "****"
+    last4 = digits[-4:]
+    if digits.startswith("55") and len(digits) >= 12:
+        ddd = digits[2:4]
+        return f"+55 ({ddd}) *****-{last4}"
+    return f"+{digits[:2]}*****{last4}"
+
+
 def _validate_cookie_csrf(request: Request, settings: Settings) -> None:
     """Valida Origin/Referer quando o refresh token é enviado via cookie HttpOnly."""
     origin = (request.headers.get("origin") or "").strip()
@@ -216,7 +232,7 @@ def issue_session_payload(
             "full_name": user.full_name,
             "email_verified": user.email_verified_at is not None,
             "cpf_masked": user.cpf_masked,
-            "phone_e164": user.phone_e164,
+            "phone_e164": _mask_phone_e164(user.phone_e164),
         },
         "organization": {
             "id": org.id,
@@ -347,7 +363,7 @@ def register(
         password_hash=hash_password(body.password),
         cpf_hash=cpf_hash,
         cpf_masked=cpf_masked,
-        phone_e164=phone_e164,
+        phone_e164=_mask_phone_e164(phone_e164),
         email_verified_at=None,
     )
     org = Organization(
@@ -656,6 +672,8 @@ def logout(
 ):
     body = body or LogoutInput()
     cookie_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
+    if not body.refresh_token and cookie_refresh:
+        _validate_cookie_csrf(request, settings)
     effective_refresh = body.refresh_token or cookie_refresh
     ip = get_client_ip(request) or "unknown"
     request.app.state.rate_limiter.check(f"logout:ip:{ip}")
@@ -791,7 +809,7 @@ def me(ctx: AuthContext = Depends(get_current_context)):
             "full_name": ctx.user.full_name,
             "email_verified": ctx.user.email_verified_at is not None,
             "cpf_masked": ctx.user.cpf_masked,
-            "phone_e164": ctx.user.phone_e164,
+            "phone_e164": _mask_phone_e164(ctx.user.phone_e164),
         },
         "organization": {
             "id": ctx.organization.id,

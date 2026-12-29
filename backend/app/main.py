@@ -1,6 +1,7 @@
 """Aplicação FastAPI SaaS Comercial — OrçaObras Pro (Sprint B1)."""
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -221,7 +222,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(status_code=200 if ready else 503, content=body)
 
     @app.get("/metrics", tags=["system"], response_class=PlainTextResponse)
-    def prometheus_metrics():
+    def prometheus_metrics(request: Request):
+        if cfg.metrics_token:
+            auth_hdr = (request.headers.get("authorization") or "").strip()
+            expected = f"Bearer {cfg.metrics_token}"
+            if not hmac.compare_digest(auth_hdr, expected):
+                return JSONResponse(status_code=401, content={"detail": "Token inválido para /metrics."})
+        elif cfg.is_production:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Endpoint /metrics desativado em produção sem METRICS_TOKEN."},
+            )
         return PlainTextResponse(
             content=app.state.metrics.render_prometheus(),
             media_type="text/plain; version=0.0.4; charset=utf-8",
