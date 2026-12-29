@@ -366,6 +366,41 @@ export function createDemoSession(
  * - Legacy flags like orcaobras_entered_app_v1 NEVER bypass the auth gate.
  * - Authenticated users land on "app" unless explicitly requesting ?landing=1 / #landing.
  */
+export type AuthLinkAction = "accept-invite" | "reset-password" | "verify-email";
+
+export interface ExtractedAuthLink {
+  action: AuthLinkAction;
+  token: string;
+}
+
+/**
+ * B1: Extrai ações de e-mail / convite a partir da URL:
+ * - #accept-invite=<token> ou ?invite=<token>
+ * - #reset-password=<token>
+ * - #verify-email=<token>
+ */
+export function extractAuthActionFromUrl(search: string, hash: string): ExtractedAuthLink | null {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const queryInvite = (params.get("invite") || "").trim();
+  if (queryInvite) {
+    return { action: "accept-invite", token: queryInvite };
+  }
+
+  const rawHash = (hash || "").trim();
+  const patterns: Array<{ prefix: string; action: AuthLinkAction }> = [
+    { prefix: "#accept-invite=", action: "accept-invite" },
+    { prefix: "#reset-password=", action: "reset-password" },
+    { prefix: "#verify-email=", action: "verify-email" },
+  ];
+  for (const { prefix, action } of patterns) {
+    if (rawHash.toLowerCase().startsWith(prefix)) {
+      const token = decodeURIComponent(rawHash.slice(prefix.length).split("&")[0]).trim();
+      if (token) return { action, token };
+    }
+  }
+  return null;
+}
+
 export function resolveAuthSurface(
   search: string,
   hash: string,
@@ -373,6 +408,11 @@ export function resolveAuthSurface(
 ): { surface: AuthSurface; authMode: AuthMode } {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const cleanHash = hash.toLowerCase().trim();
+
+  // B1: Links de convite, verificação de e-mail e redefinição de senha sempre abrem a tela de autenticação
+  if (extractAuthActionFromUrl(search, hash)) {
+    return { surface: "auth", authMode: "login" };
+  }
 
   if (params.get("landing") === "1" || cleanHash === "#landing" || cleanHash === "#/landing") {
     return { surface: "landing", authMode: "login" };

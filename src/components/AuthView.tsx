@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import {
+  extractAuthActionFromUrl,
+  getInMemoryAccessToken,
   LOCAL_OFFLINE_AUTH_NOTICE,
   loginLocalAccount,
   resetLocalPassword,
@@ -43,7 +45,7 @@ import {
   parseCardExpiry,
   validateReliableEmail,
 } from "../lib/antifraud";
-import { forgotPassword } from "../lib/cloudApi";
+import { acceptOrgInvite, forgotPassword, resetPassword, verifyEmailToken } from "../lib/cloudApi";
 import { loginCloudAccount, registerCloudAccount } from "../lib/saasApi";
 import type { ThemeMode } from "../lib/theme";
 import { getThemeLabel } from "../lib/theme";
@@ -57,7 +59,7 @@ interface AuthViewProps {
   onAuthenticated: (session: AuthSession) => void;
 }
 
-type InternalTab = "login" | "register" | "forgot";
+type InternalTab = "login" | "register" | "forgot" | "reset" | "verify" | "invite";
 
 const BRAND_LABELS: Record<string, string> = {
   visa: "VISA",
@@ -77,7 +79,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
   onAuthenticated,
 }) => {
   const { apiConfig, setCloudSession } = useApp();
-  const [tab, setTab] = useState<InternalTab>(initialMode);
+  const initialUrlAction = useMemo(
+    () => (typeof window !== "undefined" ? extractAuthActionFromUrl(window.location.search, window.location.hash) : null),
+    []
+  );
+  const [tab, setTab] = useState<InternalTab>(() => {
+    if (initialUrlAction?.action === "accept-invite") return "invite";
+    if (initialUrlAction?.action === "reset-password") return "reset";
+    if (initialUrlAction?.action === "verify-email") return "verify";
+    return initialMode;
+  });
+  const [actionToken, setActionToken] = useState<string>(() => initialUrlAction?.token ?? "");
 
   // Common + Register form fields
   const [name, setName] = useState("");
@@ -102,6 +114,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [info, setInfo] = useState<string | null>(null);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const linkAction = extractAuthActionFromUrl(window.location.search, window.location.hash);
+      if (linkAction) {
+        setActionToken(linkAction.token);
+        setTab(
+          linkAction.action === "accept-invite"
+            ? "invite"
+            : linkAction.action === "reset-password"
+            ? "reset"
+            : "verify"
+        );
+        setError(null);
+        setInfo(null);
+        return;
+      }
+    }
     setTab(initialMode);
     setError(null);
     setInfo(null);
@@ -324,6 +352,116 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setPassword("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao processar recuperação de senha.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const clearAuthUrlParams = () => {
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    if (!hasCloudApi) {
+      setError("Conecte à API em nuvem para redefinir a senha com token.");
+      return;
+    }
+    if (!actionToken.trim() || newPassword.length < 6) {
+      setError("Informe o token de recuperação e a nova senha (mínimo 6 caracteres).");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await resetPassword(cloudUrl, actionToken.trim(), newPassword);
+      setInfo(res.message || "Senha redefinida com sucesso! Agora faça login com a nova senha.");
+      setActionToken("");
+      setNewPassword("");
+      clearAuthUrlParams();
+      setTab("login");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível redefinir a senha.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    if (!hasCloudApi) {
+      setError("Conecte à API em nuvem para verificar seu e-mail.");
+      return;
+    }
+    if (!actionToken.trim()) {
+      setError("Informe o token de verificação enviado por e-mail.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await verifyEmailToken(cloudUrl, actionToken.trim());
+      setInfo(res.message || "E-mail verificado com sucesso! Você já pode entrar na sua conta.");
+      setActionToken("");
+      clearAuthUrlParams();
+      setTab("login");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível verificar o e-mail.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAcceptInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    if (!hasCloudApi) {
+      setError("Conecte à API em nuvem para aceitar o convite da equipe.");
+      return;
+    }
+    if (!actionToken.trim()) {
+      setError("Informe o código do convite recebido.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const currentToken = getInMemoryAccessToken();
+      const res = await acceptOrgInvite(cloudUrl, {
+        token: actionToken.trim(),
+        fullName: name.trim() || undefined,
+        password: password || undefined,
+        accessToken: currentToken,
+      });
+      setCloudSession({
+        accessToken: res.access_token,
+        userId: res.user.id,
+        email: res.user.email,
+        fullName: res.user.full_name,
+        organizationId: res.organization.id,
+        organizationName: res.organization.name,
+        role: res.role,
+        planKey: (res.organization.plan_key as "PREMIUM") || "PREMIUM",
+        subscriptionStatus: res.organization.subscription_status,
+      });
+      const session: AuthSession = {
+        id: res.user.id,
+        name: res.user.full_name || res.user.email,
+        email: res.user.email,
+        company: res.organization.name,
+        mode: "cloud",
+        accessToken: res.access_token,
+        createdAt: new Date().toISOString(),
+      };
+      saveAuthSession(session);
+      clearAuthUrlParams();
+      onAuthenticated(session);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível aceitar o convite.");
     } finally {
       setLoading(false);
     }
@@ -848,6 +986,156 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </button>
               </form>
             )}
+
+            {/* RESET PASSWORD FORM (B1: #reset-password=<token>) */}
+            {tab === "reset" && (
+              <form onSubmit={handleResetPasswordSubmit} noValidate className="mt-5 space-y-4">
+                <div>
+                  <label htmlFor="auth-reset-token" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Token de recuperação
+                  </label>
+                  <input
+                    id="auth-reset-token"
+                    type="text"
+                    required
+                    value={actionToken}
+                    onChange={(e) => setActionToken(e.target.value)}
+                    placeholder="Cole o token recebido por e-mail"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-reset-newpass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Nova senha
+                  </label>
+                  <input
+                    id="auth-reset-newpass"
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Mínimo 6 caracteres"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 disabled:opacity-60"
+                >
+                  <span>{loading ? "Salvando..." : "Redefinir senha"}</span>
+                </button>
+              </form>
+            )}
+
+            {/* VERIFY EMAIL FORM (B1: #verify-email=<token>) */}
+            {tab === "verify" && (
+              <form onSubmit={handleVerifyEmailSubmit} noValidate className="mt-5 space-y-4">
+                <div>
+                  <label htmlFor="auth-verify-token" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Token de verificação de e-mail
+                  </label>
+                  <input
+                    id="auth-verify-token"
+                    type="text"
+                    required
+                    value={actionToken}
+                    onChange={(e) => setActionToken(e.target.value)}
+                    placeholder="Cole o token de verificação"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 disabled:opacity-60"
+                >
+                  <span>{loading ? "Verificando..." : "Confirmar e-mail"}</span>
+                </button>
+              </form>
+            )}
+
+            {/* ACCEPT INVITE FORM (B1 & S1: #accept-invite=<token> ou ?invite=<token>) */}
+            {tab === "invite" && (
+              <form onSubmit={handleAcceptInviteSubmit} noValidate className="mt-5 space-y-4">
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Para contas novas, informe seu nome e crie uma senha. Se você já possui conta cadastrada, informe sua senha atual para confirmar o vínculo à equipe.
+                </p>
+                <div>
+                  <label htmlFor="auth-invite-token" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Token do convite
+                  </label>
+                  <input
+                    id="auth-invite-token"
+                    type="text"
+                    required
+                    value={actionToken}
+                    onChange={(e) => setActionToken(e.target.value)}
+                    placeholder="Cole o código do convite"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-invite-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Nome completo (opcional se já possui conta)
+                  </label>
+                  <input
+                    id="auth-invite-name"
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Seu nome completo"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-invite-pass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Senha (nova conta ou senha atual da sua conta)
+                  </label>
+                  <input
+                    id="auth-invite-pass"
+                    type={showPassword ? "text" : "password"}
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Mínimo 6 caracteres"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 disabled:opacity-60"
+                >
+                  <span>{loading ? "Aceitando convite..." : "Aceitar convite e entrar"}</span>
+                </button>
+              </form>
+            )}
+
+            {/* Links rápidos acessíveis a partir do login (B1) */}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] font-medium text-brand-600 dark:text-brand-400">
+              {tab !== "reset" && (
+                <button type="button" onClick={() => switchTab("reset")} className="hover:underline">
+                  Tenho código de nova senha
+                </button>
+              )}
+              {tab !== "invite" && (
+                <button type="button" onClick={() => switchTab("invite")} className="hover:underline">
+                  Aceitar convite
+                </button>
+              )}
+              {tab !== "verify" && (
+                <button type="button" onClick={() => switchTab("verify")} className="hover:underline">
+                  Verificar e-mail
+                </button>
+              )}
+              {(tab === "reset" || tab === "invite" || tab === "verify") && (
+                <button type="button" onClick={() => switchTab("login")} className="hover:underline">
+                  Voltar ao login
+                </button>
+              )}
+            </div>
 
             <p className="mt-5 text-center text-[11px] text-slate-600 dark:text-slate-300">
               {hasCloudApi

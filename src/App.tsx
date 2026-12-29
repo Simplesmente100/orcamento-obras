@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { LandingView } from "./components/LandingView";
 import { decodePortalSnapshot, extractPortalTokenFromHash, type ClientPortalSnapshot } from "./lib/clientPortal";
 import {
+  extractAuthActionFromUrl,
   loadAuthSession,
   resolveAuthSurface,
   type AuthMode,
@@ -31,6 +32,9 @@ export default function App() {
     const onHashChange = () => {
       const token = extractPortalTokenFromHash(window.location.hash);
       setPortalSnapshot(token ? decodePortalSnapshot(token) : null);
+      if (extractAuthActionFromUrl(window.location.search, window.location.hash)) {
+        setSurface("auth");
+      }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);

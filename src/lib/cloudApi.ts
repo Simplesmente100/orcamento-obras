@@ -126,6 +126,46 @@ export function resetPassword(
   });
 }
 
+export function verifyEmailToken(
+  baseUrl: string,
+  token: string
+): Promise<{ ok?: boolean; email_verified: boolean; activated_memberships?: number; message?: string }> {
+  return requestJson(baseUrl, "/api/v1/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ token: token.trim() }),
+  });
+}
+
+export interface AcceptOrgInviteResponse {
+  access_token: string;
+  role: UserRole;
+  user: { id: string; email: string; full_name: string };
+  organization: {
+    id: string;
+    name: string;
+    plan_key: string;
+    subscription_status: string;
+  };
+}
+
+export function acceptOrgInvite(
+  baseUrl: string,
+  input: { token: string; fullName?: string; password?: string; accessToken?: string }
+): Promise<AcceptOrgInviteResponse> {
+  const payload: Record<string, unknown> = { token: input.token.trim() };
+  if (input.fullName && input.fullName.trim()) payload.full_name = input.fullName.trim();
+  if (input.password) payload.password = input.password;
+  return requestJson<AcceptOrgInviteResponse>(
+    baseUrl,
+    "/api/v1/org/accept-invite",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    input.accessToken
+  );
+}
+
 export function inviteMember(
   baseUrl: string,
   accessToken: string,
