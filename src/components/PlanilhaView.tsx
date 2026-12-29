@@ -83,7 +83,8 @@ const OVERSCAN = 12;
 const CATALOG_PAGE_SIZE = 50;
 
 export const PlanilhaView: React.FC = () => {
-  const { activeBudget, updateBudget, bases, allBases, setActiveTab, apiConfig, saas, currentUserEmail } = useApp();
+  const { activeBudget, updateBudget, bases, allBases, setActiveTab, apiConfig, saas, currentUserEmail, can } = useApp();
+  const canWriteBudget = can("budget:write");
 
   // Undo/Redo history scoped per activeBudget.id
   const [history, setHistory] = useState<HistoryState<BudgetStage[]>>(() =>
@@ -102,10 +103,11 @@ export const PlanilhaView: React.FC = () => {
 
   const commitStages = useCallback(
     (nextStages: BudgetStage[]) => {
+      if (!canWriteBudget) return;
       setHistory((prev) => pushHistory(prev, nextStages));
       updateBudget({ ...activeBudget, stages: nextStages });
     },
-    [activeBudget, updateBudget]
+    [activeBudget, canWriteBudget, updateBudget]
   );
 
   const handleUndo = useCallback(() => {
@@ -366,6 +368,7 @@ export const PlanilhaView: React.FC = () => {
   };
 
   const startEdit = (stageId: string, item: BudgetLineItem, field: EditableField) => {
+    if (!canWriteBudget) return;
     let initial = "";
     if (field === "description") initial = item.description;
     else if (field === "unit") initial = item.unit;

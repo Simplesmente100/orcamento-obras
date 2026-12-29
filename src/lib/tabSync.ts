@@ -111,3 +111,95 @@ export function subscribeTabBudgetSaved(
     }
   };
 }
+
+import type { CloudSession } from "../types";
+
+const CLOUD_SESSION_CHANNEL = "orcaobras_cloud_session_sync_v1";
+interface CloudSessionTabMsg {
+  type: "CLOUD_SESSION_UPDATED" | "CLOUD_SESSION_REQUEST";
+  session?: CloudSession | null;
+  senderTabId: string;
+  ts: number;
+}
+
+let cloudCh: BroadcastChannel | null = null;
+function getCloudSessionChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  if (!cloudCh) {
+    try {
+      cloudCh = new BroadcastChannel(CLOUD_SESSION_CHANNEL);
+    } catch {
+      cloudCh = null;
+    }
+  }
+  return cloudCh;
+}
+
+export function broadcastCloudSessionUpdated(session: CloudSession | null): void {
+  const msg: CloudSessionTabMsg = {
+    type: "CLOUD_SESSION_UPDATED",
+    session,
+    senderTabId: getCurrentTabId(),
+    ts: Date.now(),
+  };
+  try {
+    getCloudSessionChannel()?.postMessage(msg);
+  } catch {
+    // ignore
+  }
+}
+
+export function requestCloudSessionFromOtherTabs(timeoutMs = 180): Promise<CloudSession | null> {
+  const ch = getCloudSessionChannel();
+  if (!ch || typeof window === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (session: CloudSession | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      ch.removeEventListener("message", onMsg);
+      resolve(session);
+    };
+    const onMsg = (ev: MessageEvent<CloudSessionTabMsg>) => {
+      const data = ev.data;
+      if (!data || data.senderTabId === getCurrentTabId()) return;
+      if (data.type === "CLOUD_SESSION_UPDATED" && data.session?.accessToken) {
+        finish(data.session);
+      }
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    ch.addEventListener("message", onMsg);
+    try {
+      ch.postMessage({
+        type: "CLOUD_SESSION_REQUEST",
+        senderTabId: getCurrentTabId(),
+        ts: Date.now(),
+      } satisfies CloudSessionTabMsg);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+export function subscribeTabCloudSession(
+  onSessionReceived: (session: CloudSession | null) => void,
+  getCurrentSession: () => CloudSession | null
+): () => void {
+  const ch = getCloudSessionChannel();
+  if (!ch) return () => {};
+  const onMsg = (ev: MessageEvent<CloudSessionTabMsg>) => {
+    const data = ev.data;
+    if (!data || data.senderTabId === getCurrentTabId()) return;
+    if (data.type === "CLOUD_SESSION_REQUEST") {
+      const current = getCurrentSession();
+      if (current?.accessToken) broadcastCloudSessionUpdated(current);
+      return;
+    }
+    if (data.type === "CLOUD_SESSION_UPDATED") {
+      onSessionReceived(data.session ?? null);
+    }
+  };
+  ch.addEventListener("message", onMsg);
+  return () => ch.removeEventListener("message", onMsg);
+}

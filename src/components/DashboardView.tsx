@@ -18,7 +18,7 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onboardingBanner }) => {
-  const { budgets, activeBudget, setActiveBudgetId, setActiveTab, bases, importedBases } = useApp();
+  const { budgets, activeBudget, setActiveBudgetId, setActiveTab, bases, importedBases, can } = useApp();
 
   const summaries = budgets.map((b) => ({
     budget: b,
@@ -48,13 +48,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onboardingBanner }
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => setActiveTab("orcamentos")}
-            className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700"
-          >
-            <FolderPlus className="h-4 w-4" />
-            Nova Obra
-          </button>
+          {can("budget:write") && (
+            <button
+              onClick={() => setActiveTab("orcamentos")}
+              className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700"
+            >
+              <FolderPlus className="h-4 w-4" />
+              Nova Obra
+            </button>
+          )}
           <button
             onClick={() => setActiveTab("planilha")}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"

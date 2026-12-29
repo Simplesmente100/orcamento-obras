@@ -19,8 +19,14 @@ import type {
 } from "../types";
 import { DEMO_BASES, createDefaultCustomBase } from "../data/demoBases";
 import { createDemoBudget } from "../data/demoBudget";
-import { subscribeTabBudgetSaved } from "../lib/tabSync";
 import {
+  broadcastCloudSessionUpdated,
+  requestCloudSessionFromOtherTabs,
+  subscribeTabBudgetSaved,
+  subscribeTabCloudSession,
+} from "../lib/tabSync";
+import {
+  hasPersistedCloudSessionHint,
   loadActiveBudgetId,
   loadApiConfig,
   loadCompanySettings,
@@ -47,6 +53,7 @@ import {
 } from "../lib/saasEngine";
 import {
   fetchCloudMembers,
+  refreshCloudSession,
   restoreCloudRevision,
 } from "../lib/saasApi";
 import { fromCloudBudgetPayload } from "../lib/budgetSyncContract";
@@ -865,6 +872,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const setLocalRole = (role: UserRole) => {
+    // U-003: se o usuário tem sessão em nuvem ou último papel restrito (VISUALIZADOR), não permitir auto-elevação local.
+    if (saas.cloudSession || (saas.localRole === "VISUALIZADOR" && role !== "VISUALIZADOR")) {
+      return;
+    }
     setSaas((prev) => ({
       ...prev,
       localRole: role,
@@ -979,10 +990,124 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
+  const runAutoSyncForSession = useCallback(
+    async (session: CloudSession) => {
+      if (!apiConfig.baseUrl || (typeof navigator !== "undefined" && !navigator.onLine)) return;
+      const readOnly = !canPerform(session.role, "budget:write");
+      setIsSyncing(true);
+      try {
+        const beforeIds = new Set(budgets.map((b) => b.id));
+        const result = await runFullBidirectionalSync({
+          baseUrl: apiConfig.baseUrl,
+          token: session.accessToken,
+          readOnly,
+        });
+        setSyncError(result.error);
+        await refreshRepositoryState();
+        const afterActive = await listActiveBudgetRecords();
+        const pulledCount = afterActive.filter((r) => !beforeIds.has(r.id)).length;
+        const summary: CloudSyncSummary = {
+          syncedAt: result.syncedAt,
+          pushedCount: result.pushedIds.length,
+          pulledCount,
+          conflicts: result.conflicts.map((c) => ({
+            budgetId: c.budgetId,
+            budgetName: c.localBudget.name,
+            localVersion: c.baseRevision,
+            cloudVersion: c.serverRevision,
+            localUpdatedAt: c.localBudget.updatedAt,
+            cloudUpdatedAt: c.serverUpdatedAt,
+          })),
+          mode: "CLOUD",
+        };
+        setSaas((prev) => ({ ...prev, lastSync: summary }));
+      } catch (err) {
+        setSyncError(err instanceof Error ? err.message : "Erro ao sincronizar com a nuvem");
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [apiConfig.baseUrl, budgets, refreshRepositoryState]
+  );
+
+  const cloudSessionRef = useRef<CloudSession | null>(saas.cloudSession);
+  useEffect(() => {
+    cloudSessionRef.current = saas.cloudSession;
+  }, [saas.cloudSession]);
+
+  // U-002 & U-011: restaurar sessão em nuvem entre abas (BroadcastChannel) ou via cookie HttpOnly (/refresh)
+  const sessionRestoreAttemptedRef = useRef(false);
+  useEffect(() => {
+    const unsub = subscribeTabCloudSession(
+      (incoming) => {
+        setSaas((prev) => {
+          if (incoming && prev.cloudSession?.accessToken === incoming.accessToken) return prev;
+          if (!incoming && !prev.cloudSession) return prev;
+          return {
+            ...prev,
+            cloudSession: incoming,
+            localRole: incoming ? incoming.role : prev.localRole,
+            localUserEmail: incoming ? incoming.email : prev.localUserEmail,
+            planKey: incoming ? incoming.planKey : prev.planKey,
+            organizationName: incoming ? incoming.organizationName : prev.organizationName,
+          };
+        });
+      },
+      () => cloudSessionRef.current
+    );
+
+    if (!sessionRestoreAttemptedRef.current && !saas.cloudSession && apiConfig.baseUrl) {
+      sessionRestoreAttemptedRef.current = true;
+      void (async () => {
+        const fromTab = await requestCloudSessionFromOtherTabs(180);
+        if (fromTab) {
+          setSaas((prev) => ({
+            ...prev,
+            cloudSession: fromTab,
+            localRole: fromTab.role,
+            localUserEmail: fromTab.email,
+            planKey: fromTab.planKey,
+            organizationName: fromTab.organizationName,
+          }));
+          return;
+        }
+        if (!hasPersistedCloudSessionHint()) return;
+        const doRefresh = async () => {
+          try {
+            const refreshed = await refreshCloudSession(apiConfig.baseUrl);
+            setSaas((prev) => ({
+              ...prev,
+              cloudSession: refreshed,
+              localRole: refreshed.role,
+              localUserEmail: refreshed.email,
+              planKey: refreshed.planKey,
+              organizationName: refreshed.organizationName,
+            }));
+            broadcastCloudSessionUpdated(refreshed);
+            void runAutoSyncForSession(refreshed);
+          } catch {
+            // Cookie ausente ou expirado — permanece no modo local com o último papel preservado (U-003).
+          }
+        };
+        const navLocks = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: { request: (name: string, cb: () => Promise<void>) => Promise<void> } }).locks : undefined;
+        if (navLocks?.request) {
+          await navLocks.request("orcaobras_cloud_refresh", doRefresh);
+        } else {
+          await doRefresh();
+        }
+      })();
+    }
+
+    return unsub;
+  }, [apiConfig.baseUrl, runAutoSyncForSession, saas.cloudSession]);
+
   const setCloudSession = (session: CloudSession | null) => {
     setSaas((prev) => ({
       ...prev,
       cloudSession: session,
+      // U-003: manter localRole sincronizado com o papel real da nuvem (nunca elevar VISUALIZADOR para OWNER)
+      localRole: session ? session.role : prev.localRole,
+      localUserEmail: session ? session.email : prev.localUserEmail,
       planKey: session ? session.planKey : prev.planKey,
       organizationName: session ? session.organizationName : prev.organizationName,
       auditLogs: [
@@ -999,10 +1124,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev.auditLogs,
       ].slice(0, 500),
     }));
+    broadcastCloudSessionUpdated(session);
     if (session && apiConfig.baseUrl) {
       void fetchCloudMembers(apiConfig.baseUrl, session.accessToken)
         .then((members) => setTeamMembers(members))
         .catch(() => {});
+      // U-004: sincronizar imediatamente após entrar na nuvem para trazer as obras da equipe
+      void runAutoSyncForSession(session);
     }
   };
 
@@ -1037,6 +1165,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const result = await runFullBidirectionalSync({
         baseUrl: apiConfig.baseUrl,
         token: saas.cloudSession.accessToken,
+        readOnly: !can("budget:write"),
       });
       setSyncError(result.error);
       await refreshRepositoryState();

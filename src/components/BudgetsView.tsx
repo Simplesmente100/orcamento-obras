@@ -243,27 +243,35 @@ export const BudgetsView: React.FC = () => {
               </span>
             )}
           </button>
-          <button
-            onClick={() => setImportExcelOpen(true)}
-            className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            Importar Excel / CSV
-          </button>
-          <button
-            onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Upload className="h-4 w-4" />
-            Importar Backup JSON
-          </button>
-          <button
-            onClick={openNewModal}
-            className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700"
-          >
-            <Plus className="h-4 w-4" />
-            Novo Orçamento
-          </button>
+          {can("budget:write") ? (
+            <>
+              <button
+                onClick={() => setImportExcelOpen(true)}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                Importar Excel / CSV
+              </button>
+              <button
+                onClick={() => fileRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Upload className="h-4 w-4" />
+                Importar Backup JSON
+              </button>
+              <button
+                onClick={openNewModal}
+                className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700"
+              >
+                <Plus className="h-4 w-4" />
+                Novo Orçamento
+              </button>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600">
+              Modo somente leitura (Visualizador)
+            </span>
+          )}
         </div>
       </div>
 
@@ -378,22 +386,26 @@ export const BudgetsView: React.FC = () => {
                   Abrir Planilha
                 </button>
                 <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => openEditModal(b)}
-                    title="Editar dados"
-                    aria-label={`Editar orçamento ${b.name}`}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                  >
-                    <Edit3 className="h-4 w-4" />
-                  </button>
-                  <button
-                    onClick={() => duplicateBudget(b.id)}
-                    title="Duplicar orçamento"
-                    aria-label={`Duplicar orçamento ${b.name}`}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                  >
-                    <Copy className="h-4 w-4" />
-                  </button>
+                  {can("budget:write") && (
+                    <>
+                      <button
+                        onClick={() => openEditModal(b)}
+                        title="Editar dados"
+                        aria-label={`Editar orçamento ${b.name}`}
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => duplicateBudget(b.id)}
+                        title="Duplicar orçamento"
+                        aria-label={`Duplicar orçamento ${b.name}`}
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      >
+                        <Copy className="h-4 w-4" />
+                      </button>
+                    </>
+                  )}
                   <button
                     onClick={() => handleExportJson(b)}
                     title="Exportar backup JSON"
@@ -402,7 +414,7 @@ export const BudgetsView: React.FC = () => {
                   >
                     <Download className="h-4 w-4" />
                   </button>
-                  {pendingDeleteId === b.id ? (
+                  {can("budget:delete") && (pendingDeleteId === b.id ? (
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -434,7 +446,7 @@ export const BudgetsView: React.FC = () => {
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
-                  )}
+                  ))}
                 </div>
               </div>
             </div>

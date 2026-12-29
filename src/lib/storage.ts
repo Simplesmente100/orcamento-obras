@@ -191,6 +191,15 @@ function saveEphemeralCloudTokens(tokens: { accessToken: string; refreshToken: s
   }
 }
 
+export function clearEphemeralCloudTokens(): void {
+  inMemoryCloudTokens = null;
+  try {
+    sessionStorage.removeItem(KEYS.SAAS_TOKENS_SESSION);
+  } catch {
+    // ignore
+  }
+}
+
 function loadEphemeralCloudTokens(): { accessToken: string; refreshToken: string } | null {
   if (inMemoryCloudTokens) return inMemoryCloudTokens;
   try {
@@ -240,7 +249,14 @@ function rehydrateCloudTokens(state: SaasState): SaasState {
   }
   const ephem = loadEphemeralCloudTokens();
   if (!ephem) {
-    return { ...state, cloudSession: null };
+    // U-003: nunca elevar o papel para OWNER ao cair no modo local sem token;
+    // preserva o último papel conhecido da sessão em nuvem (menor privilégio).
+    return {
+      ...state,
+      localRole: state.cloudSession.role ?? state.localRole,
+      localUserEmail: state.cloudSession.email || state.localUserEmail,
+      cloudSession: null,
+    };
   }
   return {
     ...state,
@@ -250,6 +266,17 @@ function rehydrateCloudTokens(state: SaasState): SaasState {
       refreshToken: ephem.refreshToken,
     },
   };
+}
+
+export function hasPersistedCloudSessionHint(): boolean {
+  try {
+    const raw = localStorage.getItem(KEYS.SAAS_STATE);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<SaasState>;
+    return Boolean(parsed && parsed.cloudSession && parsed.cloudSession.email);
+  } catch {
+    return false;
+  }
 }
 
 export function loadSaasState(): SaasState {

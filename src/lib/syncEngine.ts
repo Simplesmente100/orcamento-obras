@@ -56,6 +56,8 @@ export const defaultSyncTransport: SyncTransport = {
 export interface SyncContextConfig {
   baseUrl: string;
   token: string;
+  /** Quando true (ex.: VISUALIZADOR), apenas baixa orçamentos da nuvem sem enviar alterações locais (U-004). */
+  readOnly?: boolean;
   isOnline?: () => boolean;
   now?: () => number;
   transport?: SyncTransport;
@@ -281,11 +283,24 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
     };
   }
 
-  const outboxRes = await processOutboxQueue(config);
+  const outboxRes = config.readOnly
+    ? { processed: 0, succeeded: 0, conflicts: [] as BudgetConflictRecord[], failed: 0, remaining: 0, lastError: null }
+    : await processOutboxQueue(config);
   const allRecords = await listAllBudgetRecords();
 
-  const syncableActive = allRecords.filter((r) => r.meta.syncEnabled && !r.meta.deletedAt && !r.meta.conflict);
-  const syncableDeleted = allRecords.filter((r) => r.meta.syncEnabled && Boolean(r.meta.deletedAt));
+  const isUntouchedDemo = (r: (typeof allRecords)[number]) =>
+    r.meta.baseRevision === 0 &&
+    !r.meta.dirty &&
+    (r.budget.id === "budget-demo-residencia-140m2" || r.budget.name.includes("(Demo)"));
+
+  const syncableActive = config.readOnly
+    ? []
+    : allRecords.filter(
+        (r) => r.meta.syncEnabled && !r.meta.deletedAt && !r.meta.conflict && !isUntouchedDemo(r)
+      );
+  const syncableDeleted = config.readOnly
+    ? []
+    : allRecords.filter((r) => r.meta.syncEnabled && Boolean(r.meta.deletedAt));
 
   const res = await transport.syncAll(config.baseUrl, config.token, {
     budgets: syncableActive.map((r) => ({ budget: r.budget, baseRevision: r.meta.baseRevision })),
@@ -307,10 +322,23 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
     }
   }
 
-  // Registra conflitos devolvidos pelo /sync
+  // Registra conflitos devolvidos pelo /sync (ignora demo local não editado: versão da nuvem vence)
   const conflictIds = new Set<string>(conflicts.map((c) => c.budgetId));
   for (const c of res.conflicts ?? []) {
     const localRec = allRecords.find((r) => r.id === c.budget_id);
+    if (localRec && isUntouchedDemo(localRec) && c.server_budget) {
+      const serverMerged = fromCloudBudgetPayload(c.server_budget, c.server_updated_at ?? res.synced_at);
+      await saveBudgetRecord(serverMerged, {
+        markDirty: false,
+        syncEnabled: true,
+        baseRevision: c.server_version,
+        lastSyncedAt: res.synced_at,
+        deletedAt: null,
+        clearConflict: true,
+        lastError: null,
+      });
+      continue;
+    }
     if (localRec && c.server_budget) {
       const conflictRec = buildConflictRecord(localRec.budget, {
         detail: "Conflito de versão detectado durante sincronização.",

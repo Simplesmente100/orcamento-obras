@@ -175,6 +175,22 @@ export async function loginCloudAccount(
   return mapSession(raw);
 }
 
+/**
+ * Restaura a sessão em nuvem usando o cookie HttpOnly orcaobras_refresh_token
+ * (ou refreshToken explícito), preservando o acesso após reabrir o navegador (U-002 / U-011).
+ */
+export async function refreshCloudSession(
+  baseUrl: string,
+  refreshToken?: string
+): Promise<CloudSession> {
+  const raw = await apiFetch<RawAuthResponse>(baseUrl, "/api/v1/auth/refresh", {
+    method: "POST",
+    credentials: "include",
+    body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+  });
+  return mapSession(raw);
+}
+
 export async function fetchCloudMembers(baseUrl: string, token: string): Promise<TeamMember[]> {
   const rows = await apiFetch<
     Array<{
