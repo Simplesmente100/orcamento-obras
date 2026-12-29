@@ -137,6 +137,24 @@ function buildConflictRecord(localBudget: Budget, conflict: CloudConflictPayload
   };
 }
 
+/**
+ * Backoff exponencial da fila outbox para proteger a cota gratuita do Neon (N-001):
+ * 30s -> 60s -> 120s -> 300s -> 600s (teto de 10 min), pausando após 5 falhas seguidas.
+ */
+export const OUTBOX_BACKOFF_STEPS_MS = [30_000, 60_000, 120_000, 300_000, 600_000] as const;
+export const OUTBOX_MAX_AUTO_RETRIES = OUTBOX_BACKOFF_STEPS_MS.length;
+
+export function computeOutboxBackoffDelayMs(consecutiveFailures: number): number | null {
+  if (consecutiveFailures < 0) return OUTBOX_BACKOFF_STEPS_MS[0];
+  if (consecutiveFailures >= OUTBOX_MAX_AUTO_RETRIES) return null;
+  return OUTBOX_BACKOFF_STEPS_MS[consecutiveFailures];
+}
+
+export function isPermanentSyncError(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return /\b(400|401|403|404|409|413|422)\b|Limite de armazenamento|Sem permissão|não encontrado/i.test(message);
+}
+
 export interface ProcessOutboxResult {
   processed: number;
   failed: number;

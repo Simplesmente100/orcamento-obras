@@ -5,6 +5,8 @@ import base64
 import gzip
 import hashlib
 import json
+import time
+from datetime import timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
@@ -581,13 +583,101 @@ def _resolve_idempotency_key(header_key: str | None, body_key: str | None) -> st
     return key[:128]
 
 
+# N-002 & N-003: limites de armazenamento por empresa (Neon Free) e TTL das chaves de idempotência
+MAX_ORG_STORAGE_BYTES = 15 * 1024 * 1024  # 15 MB por organização (orçamentos + revisões + backups)
+MAX_ORG_BACKUP_STORAGE_BYTES = 5 * 1024 * 1024  # 5 MB dedicados a backups por organização
+IDEMPOTENCY_TTL_DAYS = 7
+IDEMPOTENCY_PRUNE_INTERVAL_SEC = 3600
+_last_idempotency_prune_ts = 0.0
+
+
+def compute_org_storage_usage(db: Session, org_id: str) -> dict[str, int]:
+    """Calcula o armazenamento usado pela organização em bytes (orçamentos, revisões e backups)."""
+    budgets_bytes = sum(
+        len((p or "").encode("utf-8"))
+        for (p,) in db.execute(
+            select(CloudBudget.payload_json).where(CloudBudget.organization_id == org_id)
+        ).all()
+    )
+    revisions_bytes = sum(
+        len((p or "").encode("utf-8"))
+        for (p,) in db.execute(
+            select(BudgetRevision.payload_json).where(BudgetRevision.organization_id == org_id)
+        ).all()
+    )
+    backups_bytes = sum(
+        len((p or "").encode("utf-8"))
+        for (p,) in db.execute(
+            select(BudgetBackup.payload_json).where(BudgetBackup.organization_id == org_id)
+        ).all()
+    )
+    return {
+        "budgets_bytes": budgets_bytes,
+        "revisions_bytes": revisions_bytes,
+        "backups_bytes": backups_bytes,
+        "total_bytes": budgets_bytes + revisions_bytes + backups_bytes,
+    }
+
+
+def enforce_org_storage_quota(
+    db: Session,
+    org_id: str,
+    incoming_bytes: int,
+    *,
+    is_backup: bool = False,
+    max_total_bytes: int = MAX_ORG_STORAGE_BYTES,
+    max_backup_bytes: int = MAX_ORG_BACKUP_STORAGE_BYTES,
+) -> dict[str, int]:
+    """Recusa gravação na nuvem se ultrapassar o teto por empresa, preservando a cópia local (N-002)."""
+    usage = compute_org_storage_usage(db, org_id)
+    if is_backup and usage["backups_bytes"] + incoming_bytes > max_backup_bytes:
+        limit_mb = max_backup_bytes / (1024 * 1024)
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"Limite de armazenamento de backups na nuvem atingido ({limit_mb:.1f} MB por empresa). "
+                "Sua cópia local continua preservada neste dispositivo. Exclua backups antigos para liberar espaço."
+            ),
+        )
+    if usage["total_bytes"] + incoming_bytes > max_total_bytes:
+        limit_mb = max_total_bytes / (1024 * 1024)
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"Limite de armazenamento na nuvem atingido para a empresa ({limit_mb:.1f} MB). "
+                "Sua cópia local continua preservada neste dispositivo. Remova backups antigos ou obras da lixeira para liberar espaço."
+            ),
+        )
+    return usage
+
+
+def prune_expired_idempotency_keys(
+    db: Session,
+    *,
+    ttl_days: int = IDEMPOTENCY_TTL_DAYS,
+    force: bool = False,
+) -> int:
+    """Remove chaves de idempotência expiradas com throttle de 1x/hora sem acordar o Neon via cron (N-003)."""
+    global _last_idempotency_prune_ts
+    now_ts = time.time()
+    if not force and (now_ts - _last_idempotency_prune_ts) < IDEMPOTENCY_PRUNE_INTERVAL_SEC:
+        return 0
+    _last_idempotency_prune_ts = now_ts
+    cutoff = utcnow() - timedelta(days=ttl_days)
+    res = db.execute(delete(SyncIdempotencyKey).where(SyncIdempotencyKey.created_at < cutoff))
+    return int(res.rowcount or 0)
+
+
 def _lookup_idempotency(db: Session, org_id: str, key: str | None) -> SyncIdempotencyKey | None:
     if not key:
         return None
+    prune_expired_idempotency_keys(db)
+    cutoff = utcnow() - timedelta(days=IDEMPOTENCY_TTL_DAYS)
     return db.execute(
         select(SyncIdempotencyKey).where(
             SyncIdempotencyKey.organization_id == org_id,
             SyncIdempotencyKey.idempotency_key == key,
+            SyncIdempotencyKey.created_at >= cutoff,
         )
     ).scalar_one_or_none()
 
@@ -926,6 +1016,13 @@ def create_server_backup(
         "data": data_section,
     }
     raw_json = json.dumps(envelope, ensure_ascii=False)
+    compressed_payload = _compress_json_text(raw_json)
+    enforce_org_storage_quota(
+        db,
+        ctx.organization.id,
+        len(compressed_payload.encode("utf-8")),
+        is_backup=True,
+    )
     bk = BudgetBackup(
         organization_id=ctx.organization.id,
         created_by=ctx.user.id,
@@ -933,7 +1030,7 @@ def create_server_backup(
         label=(body.label or "").strip() or f"Backup {utcnow().strftime('%Y-%m-%d %H:%M UTC')}",
         budget_count=len(budgets_data),
         sha256_checksum=checksum,
-        payload_json=_compress_json_text(raw_json),
+        payload_json=compressed_payload,
         size_bytes=len(raw_json.encode("utf-8")),
     )
     db.add(bk)
@@ -1181,6 +1278,8 @@ def create_budget(
         )
     ).scalar_one()
     enforce_budget_quota(ctx.organization.plan_key, active_count)
+    incoming_compressed = len(_compress_json_text(json.dumps(body.payload, ensure_ascii=False)).encode("utf-8"))
+    enforce_org_storage_quota(db, ctx.organization.id, incoming_compressed)
 
     budget_id = body.id or str(uuid4())
     existing = db.execute(
@@ -1290,6 +1389,8 @@ def sync_budgets(
             if not can_write:
                 continue
             enforce_budget_quota(ctx.organization.plan_key, active_count)
+            incoming_sync_bytes = len(_compress_json_text(json.dumps(item.payload, ensure_ascii=False)).encode("utf-8"))
+            enforce_org_storage_quota(db, ctx.organization.id, incoming_sync_bytes)
             new_row = CloudBudget(
                 id=item.id,
                 organization_id=ctx.organization.id,

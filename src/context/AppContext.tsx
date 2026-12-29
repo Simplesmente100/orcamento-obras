@@ -86,6 +86,8 @@ import {
 } from "../lib/budgetRepository";
 import {
   deriveGlobalSyncStatus,
+  computeOutboxBackoffDelayMs,
+  isPermanentSyncError,
   processOutboxQueue,
   resolveBudgetConflict,
   runFullBidirectionalSync,
@@ -472,24 +474,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [apiConfig.baseUrl, flushDirtyBudgets, refreshRepositoryState, saas.cloudSession]);
 
-  // Retry exponencial automático da fila outbox a cada 15s quando online e com pendências
+  // N-001: retry exponencial da outbox (30s -> 60s -> 120s -> 300s -> 600s),
+  // pausado com aba oculta/ociosa e interrompido em erros permanentes/4xx para preservar cota do Neon.
+  const outboxRetryAttemptsRef = useRef(0);
   useEffect(() => {
-    if (!repoReady || !isCloudMode || !isOnline || outboxOps.length === 0 || !saas.cloudSession) return;
-    const timer = window.setInterval(() => {
-      if (isSyncing) return;
+    if (outboxOps.length === 0 || !isOnline) {
+      outboxRetryAttemptsRef.current = 0;
+    }
+  }, [outboxOps.length, isOnline]);
+
+  useEffect(() => {
+    if (
+      !repoReady ||
+      !isCloudMode ||
+      !isOnline ||
+      outboxOps.length === 0 ||
+      !saas.cloudSession ||
+      !canPerform(saas.cloudSession.role, "budget:write") ||
+      isPermanentSyncError(syncError)
+    ) {
+      return;
+    }
+
+    const delayMs = computeOutboxBackoffDelayMs(outboxRetryAttemptsRef.current);
+    if (delayMs === null) return;
+
+    const timer = window.setTimeout(() => {
+      if (isSyncing || (typeof document !== "undefined" && document.hidden)) return;
       setIsSyncing(true);
       void processOutboxQueue({
         baseUrl: apiConfig.baseUrl,
         token: saas.cloudSession!.accessToken,
       })
         .then((res) => {
+          if (res.failed > 0 || res.lastError) {
+            outboxRetryAttemptsRef.current += 1;
+          } else {
+            outboxRetryAttemptsRef.current = 0;
+          }
           setSyncError(res.lastError);
           return refreshRepositoryState();
         })
         .finally(() => setIsSyncing(false));
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [apiConfig.baseUrl, isCloudMode, isOnline, isSyncing, outboxOps.length, refreshRepositoryState, repoReady, saas.cloudSession]);
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    apiConfig.baseUrl,
+    isCloudMode,
+    isOnline,
+    isSyncing,
+    outboxOps.length,
+    refreshRepositoryState,
+    repoReady,
+    saas.cloudSession,
+    syncError,
+  ]);
 
   const setActiveBudgetId = (id: string) => {
     setActiveBudgetIdState(id);

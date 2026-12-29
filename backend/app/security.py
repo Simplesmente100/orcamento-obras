@@ -255,6 +255,15 @@ class AuthRateLimiter:
                         RateLimitEvent.created_at_ts < window_start,
                     )
                 )
+                # N-003: limpeza global oportunista (no máx. 1x/hora) de eventos com > 24h
+                last_prune = getattr(self, "_last_global_prune_ts", 0.0)
+                if now - last_prune >= 3600.0:
+                    self._last_global_prune_ts = now
+                    db.execute(
+                        delete(RateLimitEvent).where(
+                            RateLimitEvent.created_at_ts < (now - 86400.0),
+                        )
+                    )
                 count = db.execute(
                     select(func.count(RateLimitEvent.id)).where(
                         RateLimitEvent.bucket_key == key,
