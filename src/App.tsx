@@ -55,6 +55,7 @@ const PlanosView = lazy(() => import("./components/PlanosView").then((m) => ({ d
 const AuditoriaView = lazy(() => import("./components/AuditoriaView").then((m) => ({ default: m.AuditoriaView })));
 const AutoAuditView = lazy(() => import("./components/AutoAuditView").then((m) => ({ default: m.AutoAuditView })));
 const BaseComparatorView = lazy(() => import("./components/BaseComparatorView").then((m) => ({ default: m.BaseComparatorView })));
+const AssistantView = lazy(() => import("./components/AssistantView").then((m) => ({ default: m.AssistantView })));
 const CubParametricView = lazy(() => import("./components/CubParametricView").then((m) => ({ default: m.CubParametricView })));
 const EvmView = lazy(() => import("./components/EvmView").then((m) => ({ default: m.EvmView })));
 const BidComparisonView = lazy(() => import("./components/BidComparisonView").then((m) => ({ default: m.BidComparisonView })));
@@ -384,6 +385,8 @@ const AppShell: React.FC = () => {
         return <ContaEquipeView />;
       case "planos":
         return <PlanosView />;
+      case "assistente":
+        return <AssistantView />;
       case "comparador-bases":
         return <BaseComparatorView />;
       case "auditoria-auto":

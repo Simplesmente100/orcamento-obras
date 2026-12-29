@@ -14,7 +14,7 @@ from .config import Settings, load_settings, validate_production_settings
 from .database import Base, build_engine, build_session_factory, check_alembic_status, check_db_health
 from .email_service import EmailService
 from .observability import MetricsRegistry, RequestContextMiddleware, init_sentry
-from .routers import audit, auth, bases, billing, budgets, jobs, media, organizations, portal, webhooks
+from .routers import assistant, audit, auth, bases, billing, budgets, jobs, media, organizations, portal, webhooks
 from .security import AuthRateLimiter, RateLimiter
 from .storage import MediaStorage
 
@@ -80,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.rate_limiter = AuthRateLimiter(cfg.auth_rate_limit_per_min, redis_url=cfg.redis_url)
     app.state.bases_rate_limiter = RateLimiter(60, redis_url=cfg.redis_url)
+    app.state.assistant_rate_limiter = RateLimiter(cfg.assistant_rate_limit_per_min, redis_url=cfg.redis_url)
     app.state.media_storage = MediaStorage(cfg)
     app.state.email_service = EmailService(cfg)
     app.state.metrics = metrics
@@ -188,6 +189,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(portal.router)
     app.include_router(webhooks.router)
+    app.include_router(assistant.router)
 
     return app
 

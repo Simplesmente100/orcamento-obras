@@ -688,3 +688,42 @@ export function restoreServerBackup(
 export function deleteServerBackup(baseUrl: string, token: string, backupId: string): Promise<void> {
   return apiFetch<void>(baseUrl, `/api/v1/budgets/backups/${encodeURIComponent(backupId)}`, { method: "DELETE" }, token);
 }
+
+export interface AssistantStatusResponse {
+  configured: boolean;
+  model: string;
+  fallback_model: string;
+  rate_limit_per_min: number;
+}
+
+export interface AssistantChatPayload {
+  questions: string[];
+  task_type: "chat" | "search" | "similar" | "explain" | "audit" | "memorial" | "documents";
+  context_snippets: Array<{ source: string; code?: string; title?: string; content: string }>;
+  budget_summary?: string | null;
+}
+
+export interface AssistantChatApiResponse {
+  answer: string;
+  model: string;
+  provider: string;
+  off_topic_refused: boolean;
+  question_count: number;
+}
+
+export function getAssistantStatus(baseUrl: string, token: string): Promise<AssistantStatusResponse> {
+  return apiFetch<AssistantStatusResponse>(baseUrl, "/api/v1/assistant/status", { method: "GET" }, token);
+}
+
+export function sendAssistantChat(
+  baseUrl: string,
+  token: string,
+  payload: AssistantChatPayload
+): Promise<AssistantChatApiResponse> {
+  return apiFetch<AssistantChatApiResponse>(
+    baseUrl,
+    "/api/v1/assistant/chat",
+    { method: "POST", body: JSON.stringify(payload) },
+    token
+  );
+}

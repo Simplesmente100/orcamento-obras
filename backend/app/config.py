@@ -61,6 +61,13 @@ class Settings:
     public_bases: bool = False
     # Sprint B3 (#22) — Carência de assinatura em atraso (dias)
     subscription_grace_days: int = 7
+    # Seção 7.6 — Assistente via OpenRouter (modelos :free)
+    openrouter_api_key: str | None = None
+    openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
+    openrouter_fallback_model: str = "google/gemma-3-27b-it:free"
+    openrouter_api_url: str = "https://openrouter.ai/api/v1/chat/completions"
+    openrouter_timeout_seconds: float = 30.0
+    assistant_rate_limit_per_min: int = 10
 
     @property
     def is_production(self) -> bool:
@@ -177,4 +184,10 @@ def load_settings() -> Settings:
         auto_create_tables=os.environ.get("ORCAOBRAS_AUTO_CREATE_TABLES", "0").lower() in ("1", "true", "yes"),
         public_bases=os.environ.get("ORCAOBRAS_PUBLIC_BASES", "0").lower() in ("1", "true", "yes"),
         subscription_grace_days=int(os.environ.get("SUBSCRIPTION_GRACE_DAYS", "7")),
+        openrouter_api_key=(os.environ.get("OPENROUTER_API_KEY") or "").strip() or None,
+        openrouter_model=(os.environ.get("OPENROUTER_MODEL") or "meta-llama/llama-3.3-70b-instruct:free").strip(),
+        openrouter_fallback_model=(os.environ.get("OPENROUTER_FALLBACK_MODEL") or "google/gemma-3-27b-it:free").strip(),
+        openrouter_api_url=(os.environ.get("OPENROUTER_API_URL") or "https://openrouter.ai/api/v1/chat/completions").strip(),
+        openrouter_timeout_seconds=float(os.environ.get("OPENROUTER_TIMEOUT_SECONDS", "30")),
+        assistant_rate_limit_per_min=int(os.environ.get("ASSISTANT_RATE_LIMIT_PER_MIN", "10")),
     )
