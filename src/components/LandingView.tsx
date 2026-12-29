@@ -130,10 +130,10 @@ const PRICING_TIERS: PricingTier[] = [
     badge: "7 dias grátis",
     cta: "Começar teste grátis de 7 dias",
     features: [
-      "Obras e revisões ilimitadas",
-      "Importação Multi-Bases (SINAPI, SEINFRA, ORSE)",
-      "Visualizador BIM/IFC 3D + QTO automático",
-      "Gantt CPM, Valor Agregado (EVM) e Concorrência",
+      "Até 50 obras na nuvem e até 25 revisões por obra",
+      "Base SINAPI oficial carregada + importação de SEINFRA, ORSE e Excel",
+      "Visualizador BIM/IFC 3D + quantitativo automático",
+      "Cronograma Gantt CPM, Valor Agregado e Concorrência",
       "Exportação Excel CAIXA/TCU com fórmulas nativas",
       "Portal do Cliente compartilhável",
     ],
@@ -146,7 +146,7 @@ const PRICING_TIERS: PricingTier[] = [
     annualPrice: 311,
     cta: "Começar com Empresa",
     features: [
-      "Tudo do plano Profissional",
+      "Tudo do plano Premium",
       "Multi-tenant em nuvem com papéis (RBAC)",
       "RDO com storage S3/R2 de fotos em obra",
       "Trilha de auditoria e convites por e-mail",
@@ -638,7 +638,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             >
               <span>Anual</span>
               <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-                -20%
+                Até -20%
               </span>
             </button>
           </div>
@@ -672,6 +672,15 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     </span>
                     <span className="text-sm text-slate-500 dark:text-slate-400">/mês</span>
                   </div>
+                  {annualBilling && tier.monthlyPrice > tier.annualPrice && (
+                    <p className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                      Desconto real de{" "}
+                      {(((tier.monthlyPrice - tier.annualPrice) / tier.monthlyPrice) * 100)
+                        .toFixed(1)
+                        .replace(".", ",")}
+                      % no plano anual
+                    </p>
+                  )}
                 </div>
 
                 <ul className="mt-6 flex-1 space-y-3 text-sm text-slate-600 dark:text-slate-300">

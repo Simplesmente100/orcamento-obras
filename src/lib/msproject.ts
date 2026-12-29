@@ -1168,37 +1168,43 @@ export function generateScheduleFromBudget(
   let uid = 1;
   let prevStageAnchorTaskId: string | null = null;
 
+  const stageParentTaskId = (parentStageId: string | null) =>
+    parentStageId ? `msp-stg-${parentStageId}` : null;
+
   summary.flatStages.forEach((stageSummary, stageIdx) => {
     const stageId = stageSummary.stage.id;
     const stageCost = round2(stageSummary.subtotalWithBdi.toNumber());
     const stageTaskId = `msp-stg-${stageId}`;
     const items = stageSummary.items;
+    const hasChildren = stageSummary.children.length > 0;
 
-    if (items.length === 0) {
-      // Stage with no items -> single executable task
-      const share = totalBudgetVal > 0 ? stageCost / totalBudgetVal : 1 / Math.max(1, summary.flatStages.length);
-      const dur = Math.max(5, Math.min(45, Math.round(share * targetTotalDays * 1.4)));
+    // U-034: ignorar etapas completamente vazias (sem itens e sem subetapas)
+    if (items.length === 0 && !hasChildren) {
+      return;
+    }
+
+    // U-035: etapa-pai que agrupa subetapas deve ser tarefa resumo (isSummary: true),
+    // nunca tarefa executável com custo duplicado!
+    if (items.length === 0 && hasChildren) {
       tasks.push({
         id: stageTaskId,
         uid: uid++,
-        wbs: String(stageIdx + 1),
+        wbs: stageSummary.codePath || String(stageIdx + 1),
         name: stageSummary.stage.name,
-        parentId: null,
-        isSummary: false,
+        parentId: stageParentTaskId(stageSummary.stage.parentId),
+        isSummary: true,
         isMilestone: false,
-        durationDays: dur,
-        predecessors: prevStageAnchorTaskId
-          ? [{ taskId: prevStageAnchorTaskId, type: "FS", lagDays: 0 }]
-          : [],
+        durationDays: 0,
+        predecessors: [],
         percentComplete: 0,
-        cost: stageCost,
-        distributionCurve: "s-curve",
+        cost: 0,
+        distributionCurve: "linear",
         resource: "",
         notes: "",
         budgetStageId: stageId,
         budgetItemId: null,
+        collapsed: false,
       });
-      prevStageAnchorTaskId = stageTaskId;
       return;
     }
 
@@ -1206,9 +1212,9 @@ export function generateScheduleFromBudget(
     tasks.push({
       id: stageTaskId,
       uid: uid++,
-      wbs: String(stageIdx + 1),
+      wbs: stageSummary.codePath || String(stageIdx + 1),
       name: stageSummary.stage.name,
-      parentId: null,
+      parentId: stageParentTaskId(stageSummary.stage.parentId),
       isSummary: true,
       isMilestone: false,
       durationDays: 0,

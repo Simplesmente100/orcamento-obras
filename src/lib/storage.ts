@@ -16,16 +16,18 @@ const IDB_NAME = "orcaobras_app_state_v1";
 const IDB_STORE = "kv";
 const IDB_VERSION = 1;
 
+export const LEGACY_FICTIONAL_COMPANY_NAME = "Engenharia & Orçamentos Modelo Ltda.";
+
 export const DEFAULT_COMPANY: CompanySettings = {
-  razaoSocial: "Engenharia & Orçamentos Modelo Ltda.",
-  cnpj: "12.345.678/0001-90",
-  endereco: "Av. Engenheiro Santana Júnior, 2500 - Sala 804",
-  cidadeUf: "Fortaleza - CE",
-  telefone: "(85) 3214-8800",
-  email: "orcamentos@engenhariamodelo.com.br",
-  responsavelTecnico: "Eng. Civil Lucas Moreira",
-  responsavelTitulo: "Engenheiro Civil",
-  creaCau: "CREA-CE 123456-D",
+  razaoSocial: "",
+  cnpj: "",
+  endereco: "",
+  cidadeUf: "",
+  telefone: "",
+  email: "",
+  responsavelTecnico: "",
+  responsavelTitulo: "",
+  creaCau: "",
   artRrt: "",
   logoDataUrl: null,
 };

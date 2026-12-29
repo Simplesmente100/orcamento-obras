@@ -102,6 +102,32 @@ export function resolveItemUnitPrice(item: BudgetLineItem): {
   return { price: null, status, isManual: false };
 }
 
+/**
+ * Mapeia a categoria livre do item (ex.: grupos da SINAPI como "PAREDES E PAINÉIS",
+ * "MATERIAIS", "MAO DE OBRA", ou vazio) para as chaves padrão de desconto por grupo
+ * (MATERIAL, MAO_DE_OBRA, EQUIPAMENTO, SERVICO, OUTROS) — correção U-005.
+ */
+export function resolveDiscountGroupKey(item: BudgetLineItem): string {
+  const raw = String(item.category ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toUpperCase();
+
+  if (raw === "MATERIAL" || raw === "MATERIAIS" || raw.includes("MATERIAL")) return "MATERIAL";
+  if (raw === "MAO_DE_OBRA" || raw === "MAO DE OBRA" || raw.includes("MAO DE OBRA") || raw.includes("MAO_DE_OBRA")) {
+    return "MAO_DE_OBRA";
+  }
+  if (raw === "EQUIPAMENTO" || raw === "EQUIPAMENTOS" || raw.includes("EQUIP")) return "EQUIPAMENTO";
+  if (raw === "SERVICO" || raw === "SERVICOS" || raw.includes("SERVIC")) return "SERVICO";
+  if (raw === "OUTROS" || raw === "OUTRO") return "OUTROS";
+
+  // Composições SINAPI vêm com categoria de disciplina (ex.: ALVENARIA, ESTRUTURA, REVESTIMENTO)
+  if (item.kind === "COMPOSICAO") return "SERVICO";
+  if (item.kind === "INSUMO") return "MATERIAL";
+  return "OUTROS";
+}
+
 export function resolveItemDiscountPercent(
   item: BudgetLineItem,
   groupDiscounts?: Record<string, string>
@@ -110,8 +136,17 @@ export function resolveItemDiscountPercent(
   if (itemDisc !== null && itemDisc.gt(0)) {
     return Decimal.min(itemDisc, new Decimal(100));
   }
-  if (groupDiscounts && item.category) {
-    const grp = tryDecimal(groupDiscounts[String(item.category)]);
+  if (groupDiscounts) {
+    // 1) Correspondência exata pela categoria original do item (compatibilidade legada)
+    if (item.category) {
+      const exact = tryDecimal(groupDiscounts[String(item.category)]);
+      if (exact !== null && exact.gt(0)) {
+        return Decimal.min(exact, new Decimal(100));
+      }
+    }
+    // 2) Correspondência pela chave normalizada do grupo de desconto (U-005)
+    const normalizedKey = resolveDiscountGroupKey(item);
+    const grp = tryDecimal(groupDiscounts[normalizedKey]);
     if (grp !== null && grp.gt(0)) {
       return Decimal.min(grp, new Decimal(100));
     }

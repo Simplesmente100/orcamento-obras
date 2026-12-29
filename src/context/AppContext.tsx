@@ -27,6 +27,7 @@ import {
 } from "../lib/tabSync";
 import {
   hasPersistedCloudSessionHint,
+  LEGACY_FICTIONAL_COMPANY_NAME,
   loadActiveBudgetId,
   loadApiConfig,
   loadCompanySettings,
@@ -1125,6 +1126,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ].slice(0, 500),
     }));
     broadcastCloudSessionUpdated(session);
+    if (session) {
+      // U-001: preencher dados iniciais da empresa com o cadastro da conta, sem dados fictícios
+      setCompanyState((prev) => {
+        const isFictional =
+          !prev.razaoSocial.trim() || prev.razaoSocial === LEGACY_FICTIONAL_COMPANY_NAME;
+        if (!isFictional) return prev;
+        const next: CompanySettings = {
+          ...prev,
+          razaoSocial: session.organizationName || "",
+          email: prev.email && prev.email !== "orcamentos@engenhariamodelo.com.br" ? prev.email : session.email,
+          responsavelTecnico:
+            prev.responsavelTecnico && prev.responsavelTecnico !== "Eng. Civil Lucas Moreira"
+              ? prev.responsavelTecnico
+              : session.fullName || "",
+          cnpj: prev.cnpj === "12.345.678/0001-90" ? "" : prev.cnpj,
+          creaCau: prev.creaCau === "CREA-CE 123456-D" ? "" : prev.creaCau,
+          endereco: prev.endereco === "Av. Engenheiro Santana Júnior, 2500 - Sala 804" ? "" : prev.endereco,
+          telefone: prev.telefone === "(85) 3214-8800" ? "" : prev.telefone,
+        };
+        saveCompanySettings(next);
+        return next;
+      });
+    }
     if (session && apiConfig.baseUrl) {
       void fetchCloudMembers(apiConfig.baseUrl, session.accessToken)
         .then((members) => setTeamMembers(members))

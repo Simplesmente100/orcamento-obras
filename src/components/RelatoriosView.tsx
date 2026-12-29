@@ -44,7 +44,8 @@ const MAIN_TEMPLATES: ExportTemplateKey[] = [
 ];
 
 export const RelatoriosView: React.FC = () => {
-  const { activeBudget, updateActiveBudget, bases, company, updateCompany } = useApp();
+  const { activeBudget, updateActiveBudget, bases, company, updateCompany, setActiveTab } = useApp();
+  const isCompanyIncomplete = !company.razaoSocial.trim() || !company.cnpj.trim();
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   const [activeTemplate, setActiveTemplate] = useState<ExportTemplateKey>("LICITACAO_CAIXA");
@@ -237,6 +238,25 @@ export const RelatoriosView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {isCompanyIncomplete && (
+        <div
+          role="alert"
+          className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+        >
+          <div>
+            <strong className="font-semibold">Dados da empresa incompletos para exportação:</strong>{" "}
+            preencha Razão Social e CNPJ antes de emitir relatórios PDF ou Excel oficiais.
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("empresa")}
+            className="rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800"
+          >
+            Preencher em Configurações
+          </button>
+        </div>
+      )}
 
       <div className="no-print">
         <EditalAuditPanel />

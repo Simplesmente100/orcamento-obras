@@ -32,6 +32,7 @@ import {
 } from "../lib/msproject";
 import { exportMsProjectToExcel } from "../lib/exportMsProjectExcel";
 import { formatBRL, formatNumber } from "../lib/decimal";
+import { calculateBudget } from "../lib/budgetCalc";
 import { MsProjectGanttTab, type GanttZoom } from "./cronograma/MsProjectGanttTab";
 import { getRdoDatesByScheduleTask } from "../lib/rdoScheduleSync";
 import { FisicoFinanceiroTab } from "./cronograma/FisicoFinanceiroTab";
@@ -75,6 +76,11 @@ export const CronogramaView: React.FC = () => {
   );
 
   const computed = useMemo(() => computeMsProjectSchedule(schedule), [schedule]);
+  const budgetTotalWithBdi = useMemo(
+    () => calculateBudget(activeBudget).totalWithBdi.toNumber(),
+    [activeBudget]
+  );
+  const scheduleBudgetDiff = Math.round((computed.kpis.totalCost - budgetTotalWithBdi) * 100) / 100;
 
   const commitSchedule = (next: MsProjectSchedule) => {
     updateBudget({
@@ -266,6 +272,34 @@ export const CronogramaView: React.FC = () => {
       </div>
 
       {/* Toast Feedback */}
+      {Math.abs(scheduleBudgetDiff) > 0.01 && (
+        <div
+          role="alert"
+          className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Divergência de custo com o orçamento:</strong> o cronograma soma{" "}
+              <strong>{formatBRL(computed.kpis.totalCost)}</strong>, enquanto o orçamento totaliza{" "}
+              <strong>{formatBRL(budgetTotalWithBdi)}</strong> (diferença de{" "}
+              {formatBRL(Math.abs(scheduleBudgetDiff))}).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const synced = syncScheduleCostsFromBudget(schedule, activeBudget);
+              commitSchedule(synced.schedule);
+              showToast("Custos do cronograma sincronizados com o orçamento.");
+            }}
+            className="rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800"
+          >
+            Sincronizar custos
+          </button>
+        </div>
+      )}
+
       {toast && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 shadow-xs">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />

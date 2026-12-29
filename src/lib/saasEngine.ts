@@ -407,7 +407,7 @@ export function createDefaultSaasState(): SaasState {
     localRole: "OWNER",
     localUserEmail: "lucas@engenhariamodelo.com.br",
     localUserName: "Eng. Lucas Moreira",
-    organizationName: "Engenharia & Orçamentos Modelo Ltda.",
+    organizationName: "Minha Empresa",
     planKey: "PRO",
     subscriptionStatus: "ACTIVE",
     billingProvider: null,
