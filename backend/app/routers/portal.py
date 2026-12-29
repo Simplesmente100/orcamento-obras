@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..audit import record_audit
 from ..config import Settings
-from ..deps import AuthContext, get_current_context, get_db, get_settings, require_active_subscription
+from ..deps import AuthContext, get_client_ip, get_current_context, get_db, get_settings, require_active_subscription
 from ..email_service import render_portal_share_email
 from ..models import BudgetItem, BudgetStage, CloudBudget, PortalLink, utcnow
 from ..security import hash_password, require_any_permission, require_role_permission, verify_password
@@ -28,7 +28,7 @@ class PortalLinkCreateInput(BaseModel):
     budget_id: str = Field(..., min_length=1, max_length=120)
     title: str = Field(default="", max_length=255)
     hide_internal_costs: bool = True
-    password: str | None = Field(default=None, min_length=4, max_length=128)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
     expires_at: datetime | None = None
     expires_in_days: int | None = Field(default=None, ge=1, le=365)
     recipient_email: str | None = Field(default=None, max_length=255)
@@ -224,7 +224,7 @@ def revoke_portal_link(
 @router.get("/portal/{token}")
 def get_public_portal(
     token: str,
-    password: str | None = Query(default=None),
+    request: Request,
     x_portal_password: str | None = Header(default=None, alias="X-Portal-Password"),
     db: Session = Depends(get_db),
 ):
@@ -247,11 +247,12 @@ def get_public_portal(
         )
 
     if link.password_hash:
-        supplied = x_portal_password if x_portal_password is not None else password
-        if not supplied or not verify_password(supplied, link.password_hash):
+        ip = get_client_ip(request) or "unknown"
+        request.app.state.rate_limiter.check_many([f"portal_pwd:ip:{ip}", f"portal_pwd:token:{token}"])
+        if not x_portal_password or not verify_password(x_portal_password, link.password_hash):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Senha de acesso ao Portal do Cliente obrigatória ou incorreta.",
+                detail="Senha de acesso ao Portal do Cliente obrigatória ou incorreta (envie via cabeçalho X-Portal-Password).",
             )
 
     budget = db.execute(

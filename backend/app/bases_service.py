@@ -200,19 +200,37 @@ def invalidate_bases_cache(redis_url: str | None = None) -> None:
 
 
 def encode_cursor(code: str) -> str:
-    payload = json.dumps({"code": str(code)}, separators=(",", ":")).encode("utf-8")
-    return base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
+    raw = json.dumps({"code": code}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def encode_offset_cursor(offset: int) -> str:
+    raw = json.dumps({"mode": "offset", "offset": max(0, int(offset))}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
 def decode_cursor(cursor: str) -> str:
+    mode, value = decode_cursor_state(cursor)
+    if mode != "code":
+        raise HTTPException(status_code=400, detail="Parâmetro 'cursor' inválido.")
+    return str(value)
+
+
+def decode_cursor_state(cursor: str) -> tuple[str, str | int]:
+    """B12: Suporta cursor por código (ordenação por código) e cursor por offset (ordenação por relevância)."""
     try:
         padding = "=" * (-len(cursor) % 4)
         raw = base64.urlsafe_b64decode(cursor + padding).decode("utf-8")
         obj = json.loads(raw)
-        code = obj.get("code")
+        if isinstance(obj, dict) and obj.get("mode") == "offset":
+            off = int(obj.get("offset"))
+            if off < 0:
+                raise ValueError("offset negativo")
+            return ("offset", off)
+        code = obj.get("code") if isinstance(obj, dict) else None
         if not isinstance(code, str) or not code:
             raise ValueError("cursor sem code")
-        return code
+        return ("code", code)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Parâmetro 'cursor' inválido.") from exc
 

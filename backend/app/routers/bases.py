@@ -11,8 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..bases_service import (
-    decode_cursor,
+    decode_cursor_state,
     encode_cursor,
+    encode_offset_cursor,
     get_bases_cache,
     load_catalog,
     load_file_sync_runs,
@@ -299,10 +300,18 @@ def _paginate_rows(
     offset: int,
     used_cursor: bool,
     total: int | None = None,
+    use_offset_cursor: bool = False,
 ) -> dict[str, Any]:
     has_more = len(rows) > limit
     page = rows[:limit]
-    next_cursor = encode_cursor(str(page[-1]["code"])) if (has_more and page) else None
+    if has_more and page:
+        next_cursor = (
+            encode_offset_cursor(offset + limit)
+            if use_offset_cursor
+            else encode_cursor(str(page[-1]["code"]))
+        )
+    else:
+        next_cursor = None
     out: dict[str, Any] = {
         "items": page,
         "next_cursor": next_cursor,
@@ -331,9 +340,10 @@ def search_items(
     q_clean = q.strip()
     q_norm = norm_text(q_clean)
     tokens = tokenize_search_query(q_clean)
-    cursor_code = decode_cursor(cursor) if cursor else ""
+    cursor_mode, cursor_val = decode_cursor_state(cursor) if cursor else ("none", "")
+    cursor_code = str(cursor_val) if cursor_mode == "code" else ""
     fetch_limit = limit + 1
-    eff_offset = 0 if cursor else offset
+    eff_offset = int(cursor_val) if cursor_mode == "offset" else (0 if cursor_mode == "code" else offset)
 
     sq_where, sq_order, sq_params = _build_search_clauses("i", "p", "unit_price", tokens, q_norm, is_pg=False)
     pg_where, pg_order, _ = _build_search_clauses("i", "p", "unit_price", tokens, q_norm, is_pg=True)
@@ -401,7 +411,14 @@ def search_items(
         )
         if cnt_rows:
             total_count = int(cnt_rows[0].get("cnt") or 0)
-    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor), total=total_count)
+    return _paginate_rows(
+        rows,
+        limit=limit,
+        offset=eff_offset,
+        used_cursor=bool(cursor),
+        total=total_count,
+        use_offset_cursor=bool(tokens) and not bool(cursor_code),
+    )
 
 
 @router.get("/api/bases/{source_key}/compositions")
@@ -420,9 +437,10 @@ def search_compositions(
     q_clean = q.strip()
     q_norm = norm_text(q_clean)
     tokens = tokenize_search_query(q_clean)
-    cursor_code = decode_cursor(cursor) if cursor else ""
+    cursor_mode, cursor_val = decode_cursor_state(cursor) if cursor else ("none", "")
+    cursor_code = str(cursor_val) if cursor_mode == "code" else ""
     fetch_limit = limit + 1
-    eff_offset = 0 if cursor else offset
+    eff_offset = int(cursor_val) if cursor_mode == "offset" else (0 if cursor_mode == "code" else offset)
 
     sq_where, sq_order, sq_params = _build_search_clauses("c", "p", "base_unit_cost", tokens, q_norm, is_pg=False)
     pg_where, pg_order, _ = _build_search_clauses("c", "p", "base_unit_cost", tokens, q_norm, is_pg=True)
@@ -490,7 +508,14 @@ def search_compositions(
         )
         if cnt_rows:
             total_count = int(cnt_rows[0].get("cnt") or 0)
-    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor), total=total_count)
+    return _paginate_rows(
+        rows,
+        limit=limit,
+        offset=eff_offset,
+        used_cursor=bool(cursor),
+        total=total_count,
+        use_offset_cursor=bool(tokens) and not bool(cursor_code),
+    )
 
 
 @router.get("/api/bases/{source_key}/compositions/{code}/items")

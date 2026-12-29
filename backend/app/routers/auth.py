@@ -823,3 +823,92 @@ def me(ctx: AuthContext = Depends(get_current_context)):
         "role": ctx.membership.role,
         "permissions": sorted(ROLE_PERMISSIONS.get(ctx.membership.role, set())),
     }
+
+
+class SwitchOrganizationInput(BaseModel):
+    organization_id: str = Field(..., min_length=1, max_length=120)
+
+
+@router.get("/organizations")
+def list_user_organizations(
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    """B9: Lista todas as organizações ativas às quais o usuário autenticado pertence."""
+    rows = db.execute(
+        select(OrganizationMember, Organization)
+        .join(Organization, Organization.id == OrganizationMember.organization_id)
+        .where(
+            OrganizationMember.user_id == ctx.user.id,
+            OrganizationMember.status == "ACTIVE",
+        )
+        .order_by(OrganizationMember.created_at.asc())
+    ).all()
+    return {
+        "current_organization_id": ctx.organization.id,
+        "organizations": [
+            {
+                "id": org.id,
+                "name": org.name,
+                "slug": org.slug,
+                "role": m.role,
+                "plan_key": org.plan_key,
+                "subscription_status": org.subscription_status,
+                "is_current": org.id == ctx.organization.id,
+            }
+            for m, org in rows
+        ],
+    }
+
+
+@router.post("/switch-organization")
+def switch_organization(
+    body: SwitchOrganizationInput,
+    request: Request,
+    response: Response,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """B9: Troca a organização ativa da sessão emitindo novos tokens JWT para a empresa selecionada."""
+    membership = db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.user_id == ctx.user.id,
+            OrganizationMember.organization_id == body.organization_id,
+            OrganizationMember.status == "ACTIVE",
+        )
+    ).scalar_one_or_none()
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Você não possui associação ativa nessa organização.",
+        )
+
+    target_org = db.get(Organization, body.organization_id)
+    if target_org is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organização não encontrada.")
+
+    ip = get_client_ip(request) or "unknown"
+    payload, _ = issue_session_payload(
+        db,
+        ctx.user,
+        target_org,
+        membership,
+        settings,
+        ip_address=ip,
+        user_agent=request.headers.get("user-agent"),
+    )
+    record_audit(
+        db,
+        organization_id=target_org.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="AUTH_SWITCH_ORG",
+        resource_type="organization",
+        resource_id=target_org.id,
+        details={"from_org_id": ctx.organization.id, "to_org_id": target_org.id, "role": membership.role},
+        ip_address=ip,
+    )
+    db.commit()
+    _set_refresh_cookie(response, payload["refresh_token"], settings)
+    return payload

@@ -75,17 +75,37 @@ def _is_trusted_proxy(client_host: str | None, trusted_proxies: tuple[str, ...])
 
 
 def get_client_ip(request: Request) -> str | None:
-    """Só confia em X-Forwarded-For quando o peer direto está em TRUSTED_PROXIES."""
+    """S6: Resolve IP real do cliente com segurança atrás de proxies confiáveis (Vercel / nginx).
+
+    Percorre X-Forwarded-For da direita para a esquerda e retorna o primeiro IP que não é proxy confiável,
+    impedindo que cabeçalhos forjados pelo cliente à esquerda burlem o rate limit.
+    """
     direct_host = request.client.host if request.client else None
     settings = getattr(request.app.state, "settings", None)
     trusted = getattr(settings, "trusted_proxies", ("127.0.0.1", "::1"))
 
     if _is_trusted_proxy(direct_host, trusted):
-        forwarded = request.headers.get("x-forwarded-for")
+        vercel_fwd = (request.headers.get("x-vercel-forwarded-for") or "").strip()
+        if vercel_fwd:
+            v_parts = [p.strip() for p in vercel_fwd.split(",") if p.strip()]
+            for candidate in reversed(v_parts):
+                if not _is_trusted_proxy(candidate, trusted):
+                    return candidate
+            if v_parts:
+                return v_parts[-1]
+
+        forwarded = (request.headers.get("x-forwarded-for") or "").strip()
         if forwarded:
-            first_ip = forwarded.split(",")[0].strip()
-            if first_ip:
-                return first_ip
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            for candidate in reversed(parts):
+                if not _is_trusted_proxy(candidate, trusted):
+                    return candidate
+            if parts:
+                return parts[-1]
+
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
     return direct_host
 
 
