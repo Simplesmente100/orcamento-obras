@@ -4,7 +4,8 @@ import { AppProvider, useApp } from "./context/AppContext";
 import { Layout } from "./components/Layout";
 import { OnboardingChecklist } from "./components/OnboardingChecklist";
 import { DashboardView } from "./components/DashboardView";
-import { clearAuthSession, type AuthSession } from "./lib/authSession";
+import { clearAuthSession, type AuthMode, type AuthSession, type AuthSurface } from "./lib/authSession";
+import type { ClientPortalSnapshot } from "./lib/clientPortal";
 import type { ThemeMode } from "./lib/theme";
 import {
   computeOnboardingChecklist,
@@ -15,6 +16,7 @@ import {
   type OnboardingState,
 } from "./lib/onboarding";
 
+const AuthView = lazy(() => import("./components/AuthView").then((m) => ({ default: m.AuthView })));
 const OnboardingWizard = lazy(() => import("./components/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard })));
 const HelpShortcutsModal = lazy(() => import("./components/HelpShortcutsModal").then((m) => ({ default: m.HelpShortcutsModal })));
 const BudgetsView = lazy(() => import("./components/BudgetsView").then((m) => ({ default: m.BudgetsView })));
@@ -64,19 +66,29 @@ const ViewSkeleton: React.FC = () => (
 );
 
 interface AuthenticatedWorkspaceProps {
-  authSession: AuthSession;
+  surface: AuthSurface;
+  authMode: AuthMode;
+  authSession: AuthSession | null;
+  portalSnapshot: ClientPortalSnapshot | null;
   themeMode: ThemeMode;
   onCycleTheme: () => void;
   onGoToLanding: () => void;
+  onAuthenticated: (session: AuthSession) => void;
   onLoggedOut: () => void;
+  onExitPortal: () => void;
 }
 
 const WorkspaceShell: React.FC<AuthenticatedWorkspaceProps> = ({
+  surface,
+  authMode,
   authSession,
+  portalSnapshot,
   themeMode,
   onCycleTheme,
   onGoToLanding,
+  onAuthenticated,
   onLoggedOut,
+  onExitPortal,
 }) => {
   const { activeTab, setActiveTab, company, activeBudget, budgets, importedBases, setCloudSession, saas } = useApp();
   const [trialExpiredBlocked, setTrialExpiredBlocked] = useState(false);
@@ -155,6 +167,31 @@ const WorkspaceShell: React.FC<AuthenticatedWorkspaceProps> = ({
       }),
     [company, activeBudget, budgets, importedBases.length, onboarding]
   );
+
+  if (portalSnapshot) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center text-slate-600 text-sm">Carregando Portal do Cliente...</div>}>
+        <ClientPortalView standaloneSnapshot={portalSnapshot} onExitStandalone={onExitPortal} />
+      </Suspense>
+    );
+  }
+
+  if (surface === "auth" || !authSession) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando acesso...</div>}>
+        <AuthView
+          initialMode={authMode}
+          themeMode={themeMode}
+          onCycleTheme={onCycleTheme}
+          onBackToLanding={onGoToLanding}
+          onAuthenticated={(session) => {
+            setActiveTab("dashboard");
+            onAuthenticated(session);
+          }}
+        />
+      </Suspense>
+    );
+  }
 
   const handleLogout = () => {
     clearAuthSession();

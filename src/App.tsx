@@ -16,8 +16,6 @@ import {
   type ThemeMode,
 } from "./lib/theme";
 
-const AuthView = lazy(() => import("./components/AuthView").then((m) => ({ default: m.AuthView })));
-const ClientPortalView = lazy(() => import("./components/ClientPortalView").then((m) => ({ default: m.ClientPortalView })));
 const AuthenticatedWorkspace = lazy(() =>
   import("./AuthenticatedWorkspace").then((m) => ({ default: m.AuthenticatedWorkspace }))
 );
@@ -97,29 +95,8 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  if (portalSnapshot) {
-    return (
-      <Suspense fallback={<div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center text-slate-600 text-sm">Carregando Portal do Cliente...</div>}>
-        <ClientPortalView standaloneSnapshot={portalSnapshot} onExitStandalone={handleExitPortal} />
-      </Suspense>
-    );
-  }
-
-  if (surface === "auth") {
-    return (
-      <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando acesso...</div>}>
-        <AuthView
-          initialMode={authMode}
-          themeMode={themeMode}
-          onCycleTheme={handleCycleTheme}
-          onBackToLanding={handleGoToLanding}
-          onAuthenticated={handleAuthenticated}
-        />
-      </Suspense>
-    );
-  }
-
-  if (surface === "landing" || !authSession) {
+  // Fast public Landing path — zero AppProvider / Dashboard / seed overhead
+  if (!portalSnapshot && (surface === "landing" || (surface !== "auth" && !authSession))) {
     return (
       <LandingView
         onOpenAuth={handleOpenAuth}
@@ -131,13 +108,18 @@ export default function App() {
   }
 
   return (
-    <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando painel de obras...</div>}>
+    <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-sm">Carregando OrçaObras Pro...</div>}>
       <AuthenticatedWorkspace
+        surface={surface}
+        authMode={authMode}
         authSession={authSession}
+        portalSnapshot={portalSnapshot}
         themeMode={themeMode}
         onCycleTheme={handleCycleTheme}
         onGoToLanding={handleGoToLanding}
+        onAuthenticated={handleAuthenticated}
         onLoggedOut={handleLoggedOut}
+        onExitPortal={handleExitPortal}
       />
     </Suspense>
   );
