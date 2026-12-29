@@ -139,7 +139,7 @@ async function signInWithMockBackend(page: Page) {
   await page.locator("#auth-login-pass").fill("engenharia2026");
   await page.getByRole("button", { name: /Entrar na minha conta/i }).click();
 
-  await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Planilha Orçamentária/i })).toBeVisible();
 }
 
 async function clickSidebarNav(page: Page, labelPattern: RegExp) {
@@ -163,7 +163,7 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     await page.goto("./");
 
     await expect(page.getByRole("heading", { name: /Orçamentos de obras com precisão de engenharia/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Planilha Orçamentária/i })).toHaveCount(0);
     await expect(page.locator("table")).toHaveCount(0);
 
     await page.getByRole("button", { name: /^Entrar$/i }).first().click();
@@ -173,12 +173,12 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     await page.locator("#auth-login-pass").fill("engenharia2026");
     await page.getByRole("button", { name: /Entrar na minha conta/i }).click();
 
-    await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Planilha Orçamentária/i })).toBeVisible();
     await expect(page.getByText("Eng. Lucas Moreira")).toBeVisible();
 
     await page.getByRole("button", { name: /^Sair$/i }).click();
     await expect(page.getByRole("heading", { name: /Orçamentos de obras com precisão de engenharia/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Planilha Orçamentária/i })).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 
@@ -187,7 +187,7 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await signInWithMockBackend(page);
-    await clickSidebarNav(page, /Planilha EAP \/ WBS/i);
+    await clickSidebarNav(page, /Planilha Orçamentária/i);
 
     await expect(page.getByText(/Serviços Preliminares|Infraestrutura|Supraestrutura/i).first()).toBeVisible();
     await expect(page.getByText(/R\$/).first()).toBeVisible();
@@ -209,14 +209,14 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     expect(pageErrors).toEqual([]);
   });
 
-  test("4. Valor Agregado (EVM) renderiza KPIs CPI/SPI e Curva S", async ({ page }) => {
+  test("4. Valor Agregado renderiza KPIs CPI/SPI e Curva S", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await signInWithMockBackend(page);
-    await clickSidebarNav(page, /Valor Agregado \(EVM\)/i);
+    await clickSidebarNav(page, /Valor Agregado/i);
 
-    await expect(page.getByText(/Análise de Valor Agregado \(EVM\)/i)).toBeVisible();
+    await expect(page.getByText(/Análise de Valor Agregado/i)).toBeVisible();
     await expect(page.getByText(/IDC \(CPI\)|CPI/i).first()).toBeVisible();
     await expect(page.getByText(/IDP \(SPI\)|SPI/i).first()).toBeVisible();
     await expect(page.getByText(/Curva S|Projeção/i).first()).toBeVisible();
@@ -375,7 +375,7 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     expect(pageErrors).toEqual([]);
   });
 
-  test("14. Composições (CPU) renderiza lista analítica de composições", async ({ page }) => {
+  test("14. Composições renderiza lista analítica de composições", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -397,7 +397,7 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     expect(pageErrors).toEqual([]);
   });
 
-  test("16. Diário de Obra (RDO) renderiza registros e controles de campo", async ({ page }) => {
+  test("16. Diário de Obra renderiza registros e controles de campo", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -442,5 +442,22 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     cspViolations.push(...collected);
     expect(cspViolations).toEqual([]);
     expect(pageErrors).toEqual([]);
+  });
+
+  test("19. Celular (390px): Relatórios e Diário de Obra não estouram largura horizontal (U-021, U-041)", async ({ page }) => {
+    await signInWithMockBackend(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await page.getByRole("button", { name: /Abrir menu/i }).click();
+    await page.getByRole("button", { name: /Relatórios/i }).first().click();
+    await expect(page.getByText(/Identificação da Obra/i).first()).toBeVisible();
+    const relScrollW = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(relScrollW).toBeLessThanOrEqual(392);
+
+    await page.getByRole("button", { name: /Abrir menu/i }).click();
+    await page.getByRole("button", { name: /Diário de Obra/i }).first().click();
+    await expect(page.getByText(/Diário de Obras Digital/i)).toBeVisible();
+    const rdoScrollW = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(rdoScrollW).toBeLessThanOrEqual(392);
   });
 });
