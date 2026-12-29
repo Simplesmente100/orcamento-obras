@@ -5,7 +5,7 @@ import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -110,11 +110,18 @@ def update_current_org(
 
 
 @router.get("/members")
-def list_members(ctx: AuthContext = Depends(get_current_context), db: Session = Depends(get_db)):
+def list_members(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
     rows = db.execute(
         select(OrganizationMember)
         .where(OrganizationMember.organization_id == ctx.organization.id)
         .order_by(OrganizationMember.created_at.asc())
+        .limit(limit)
+        .offset(offset)
     ).scalars().all()
     return [
         {

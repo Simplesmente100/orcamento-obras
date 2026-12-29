@@ -258,6 +258,25 @@ def load_catalog(
             origin = "DEMO" if is_demo else "OFFICIAL"
         entry["origin_type"] = origin
         entry["is_demo"] = origin == "DEMO"
+        db_name = str(entry.get("database") or entry.get("file") or "")
+        sqlite_path = bases_dir / db_name if db_name else None
+        actual_size = sqlite_path.stat().st_size if sqlite_path and sqlite_path.exists() else 0
+        expected_size = entry.get("database_size_bytes")
+        if isinstance(expected_size, int) and expected_size > 0:
+            hydrated = actual_size == expected_size
+        else:
+            hydrated = actual_size > 0
+        entry["hydrated"] = hydrated
+        entry["actual_size_bytes"] = actual_size
+        entry["hydration_status"] = (
+            "hydrated"
+            if hydrated
+            else ("pending_remote_hydration" if entry.get("download_url") else "stub_or_missing")
+        )
+        if not hydrated and origin == "OFFICIAL":
+            entry["hydration_warning"] = (
+                "Base oficial ainda não hidratada completamente em disco; download sob demanda ou stub local."
+            )
 
     if cache is not None:
         cache.set(cache_key, data)

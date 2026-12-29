@@ -4,9 +4,9 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..audit import record_audit
@@ -118,21 +118,32 @@ def create_webhook(
 
 @router.get("")
 def list_webhooks(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
 ):
     _require_owner_or_admin(ctx.membership.role)
+    total = db.execute(
+        select(func.count(OutboundWebhook.id)).where(
+            OutboundWebhook.organization_id == ctx.organization.id
+        )
+    ).scalar_one()
     rows = (
         db.execute(
             select(OutboundWebhook)
             .where(OutboundWebhook.organization_id == ctx.organization.id)
             .order_by(OutboundWebhook.created_at.desc())
+            .limit(limit)
+            .offset(offset)
         )
         .scalars()
         .all()
     )
     return {
-        "total": len(rows),
+        "total": int(total),
+        "limit": limit,
+        "offset": offset,
         "webhooks": [_serialize_webhook(r, include_secret=False) for r in rows],
     }
 

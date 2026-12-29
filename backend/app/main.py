@@ -262,6 +262,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "bases_count": len(catalog.get("bases", [])),
                 "official_bases_count": sum(1 for b in catalog.get("bases", []) if not b.get("is_demo")),
                 "demo_bases_count": sum(1 for b in catalog.get("bases", []) if b.get("is_demo")),
+                "hydrated_bases_count": sum(1 for b in catalog.get("bases", []) if b.get("hydrated")),
+                "pending_hydration": [
+                    b.get("source_key") for b in catalog.get("bases", []) if not b.get("hydrated")
+                ],
                 "updated_at": catalog.get("updated_at"),
                 "storage_mode": "postgres_multi_schema" if cfg.bases_pg_url else "sqlite_per_source",
             },

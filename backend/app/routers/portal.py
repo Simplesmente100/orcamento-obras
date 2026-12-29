@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..audit import record_audit
@@ -154,18 +154,33 @@ def create_portal_link(
 @router.get("/portal-links")
 def list_portal_links(
     budget_id: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
     require_any_permission(ctx.membership.role, ("budget:read", "budgets:read"))
 
-    stmt = select(PortalLink).where(PortalLink.organization_id == ctx.organization.id)
+    filters = [PortalLink.organization_id == ctx.organization.id]
     if budget_id:
-        stmt = stmt.where(PortalLink.budget_id == budget_id)
-    rows = db.execute(stmt.order_by(PortalLink.created_at.desc())).scalars().all()
+        filters.append(PortalLink.budget_id == budget_id)
+    total = db.execute(select(func.count(PortalLink.id)).where(*filters)).scalar_one()
+    rows = (
+        db.execute(
+            select(PortalLink)
+            .where(*filters)
+            .order_by(PortalLink.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        .scalars()
+        .all()
+    )
     return {
-        "total": len(rows),
+        "total": int(total),
+        "limit": limit,
+        "offset": offset,
         "links": [_serialize_portal_link(r, settings.app_base_url) for r in rows],
     }
 
