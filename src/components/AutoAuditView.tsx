@@ -129,8 +129,8 @@ export const AutoAuditView: React.FC = () => {
           <div className="text-2xl font-bold text-red-600">{report.criticalCount}</div>
         </div>
         <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 dark:border-amber-900 dark:bg-amber-950/20">
-          <div className="text-xs text-amber-600">Alertas</div>
-          <div className="text-2xl font-bold text-amber-600">{report.alertCount}</div>
+          <div className="text-xs text-amber-800 dark:text-amber-400">Alertas</div>
+          <div className="text-2xl font-bold text-amber-800 dark:text-amber-400">{report.alertCount}</div>
         </div>
         <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 dark:border-blue-900 dark:bg-blue-950/20">
           <div className="text-xs text-blue-600">Informativos</div>
@@ -158,13 +158,13 @@ export const AutoAuditView: React.FC = () => {
       {subTab === "divergencias" ? (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <select value={sevFilter} onChange={(e) => setSevFilter(e.target.value as AuditSeverity | "ALL")} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+            <select aria-label="Filtrar achados por severidade" value={sevFilter} onChange={(e) => setSevFilter(e.target.value as AuditSeverity | "ALL")} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800">
               <option value="ALL">Todas severidades</option>
               <option value="CRITICO">Crítico</option>
               <option value="ALERTA">Alerta</option>
               <option value="INFO">Info</option>
             </select>
-            <select value={catFilter} onChange={(e) => setCatFilter(e.target.value as AuditCategory | "ALL")} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+            <select aria-label="Filtrar achados por categoria" value={catFilter} onChange={(e) => setCatFilter(e.target.value as AuditCategory | "ALL")} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800">
               <option value="ALL">Todas categorias</option>
               {Object.entries(CATEGORY_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
             </select>
@@ -207,7 +207,7 @@ export const AutoAuditView: React.FC = () => {
                       <td className="px-3 py-2">
                         <div className="font-mono font-semibold text-blue-600">{f.code}</div>
                         <div className="max-w-xs truncate text-slate-600 dark:text-slate-300">{f.description}</div>
-                        <div className="text-[10px] text-slate-400">{f.stageName}</div>
+                        <div className="text-[10px] text-slate-600 dark:text-slate-300">{f.stageName}</div>
                       </td>
                       <td className="px-3 py-2 text-right font-mono">{f.budgetValue ?? "-"}</td>
                       <td className="px-3 py-2 text-right font-mono">{f.referenceValue ?? "-"}</td>
@@ -254,7 +254,7 @@ export const AutoAuditView: React.FC = () => {
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                   <div className="text-xs text-slate-500">Itens Faltantes</div>
-                  <div className="text-lg font-bold text-amber-600">{comparison.missingCount}</div>
+                  <div className="text-lg font-bold text-amber-800 dark:text-amber-400">{comparison.missingCount}</div>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                   <div className="text-xs text-slate-500">Itens Excedentes</div>

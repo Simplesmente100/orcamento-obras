@@ -76,7 +76,7 @@ export const CurvaAbcView: React.FC = () => {
               filteredRows
             )
           }
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+          className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
         >
           <Download className="h-4 w-4" />
           Exportar Curva ABC (.xlsx)
@@ -129,6 +129,7 @@ export const CurvaAbcView: React.FC = () => {
 
           {mode === "INSUMOS" && (
             <select
+              aria-label="Filtrar curva ABC por categoria"
               value={catFilter}
               onChange={(e) => setCatFilter(e.target.value)}
               className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
@@ -208,7 +209,7 @@ export const CurvaAbcView: React.FC = () => {
                 <td className="px-3 py-2 text-slate-500">{r.rank}</td>
                 <td className="px-3 py-2">
                   <div className="font-mono font-semibold text-slate-800">{r.code}</div>
-                  <div className="text-[10px] text-slate-400">{r.source_key.toUpperCase()}</div>
+                  <div className="text-[10px] text-slate-600 dark:text-slate-300">{r.source_key.toUpperCase()}</div>
                 </td>
                 <td className="px-3 py-2 text-slate-800 max-w-md">{r.description}</td>
                 <td className="px-2 py-2 text-slate-600">{r.category}</td>

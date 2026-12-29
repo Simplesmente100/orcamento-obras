@@ -407,7 +407,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 className={`rounded-lg py-2.5 transition-all ${
                   tab === "login"
                     ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
-                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                    : "text-slate-700 hover:text-slate-900 dark:text-slate-300"
                 }`}
               >
                 Entrar
@@ -418,7 +418,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 className={`rounded-lg py-2.5 transition-all ${
                   tab === "register"
                     ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
-                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                    : "text-slate-700 hover:text-slate-900 dark:text-slate-300"
                 }`}
               >
                 Criar conta (7 dias grátis)
@@ -489,7 +489,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-800"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
@@ -647,7 +648,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-800"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
@@ -811,7 +813,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </form>
             )}
 
-            <p className="mt-5 text-center text-[11px] text-slate-400 dark:text-slate-500">
+            <p className="mt-5 text-center text-[11px] text-slate-600 dark:text-slate-300">
               {hasCloudApi
                 ? `Conectado à API em nuvem (${cloudUrl})`
                 : "API em nuvem desconectada — verifique a configuração da API."}
@@ -819,7 +821,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </div>
         </div>
 
-        <div className="text-center text-[11px] text-slate-400">
+        <div className="text-center text-[11px] text-slate-600 dark:text-slate-300">
           OrçaObras Pro • Teste grátis de 7 dias → Plano Premium • PCI-DSS Safe
         </div>
       </main>

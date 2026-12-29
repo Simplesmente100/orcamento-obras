@@ -126,6 +126,7 @@ export const BdiView: React.FC = () => {
               Tipo de Obra / Preset TCU 2622/2013
             </label>
             <select
+              aria-label="Tipologia da obra para preset de BDI"
               value={current.obraType}
               onChange={(e) => handleSelectPreset(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -158,7 +159,8 @@ export const BdiView: React.FC = () => {
                       onChange={(e) =>
                         setCurrent({ ...current, [field.key]: e.target.value })
                       }
-                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 pr-8 text-sm tabular-nums"
+                      aria-label={field.label}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 pr-8 text-sm tabular-nums"
                     />
                     <span className="pointer-events-none absolute right-3 top-1.5 text-xs text-slate-400">%</span>
                   </div>
@@ -186,7 +188,8 @@ export const BdiView: React.FC = () => {
                       onChange={(e) =>
                         setCurrent({ ...current, [field.key]: e.target.value })
                       }
-                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 pr-7 text-sm tabular-nums"
+                      aria-label={field.label}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 pr-7 text-sm tabular-nums"
                     />
                     <span className="pointer-events-none absolute right-2.5 top-1.5 text-xs text-slate-400">%</span>
                   </div>

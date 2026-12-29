@@ -359,7 +359,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                       <div>
                         <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                           <Building2 className="h-3.5 w-3.5 text-brand-600 dark:text-blue-400" />
-                          <span>Painel Executivo da Obra</span>
+                          <span className="text-slate-700 dark:text-slate-200">Painel Executivo da Obra</span>
                         </div>
                         <h2 className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
                           Residencial Vista Mar — Torre A
@@ -419,7 +419,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                           <div className="mt-0.5 text-sm font-bold tabular-nums text-slate-900 dark:text-white">
                             R$ 8,42 mi
                           </div>
-                          <div className="text-[11px] text-slate-400">de R$ 13,15 mi</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300">de R$ 13,15 mi</div>
                         </div>
                       </div>
 
@@ -428,7 +428,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                         <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-950/70">
                           <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
                             <span>Curva S • Valor Agregado</span>
-                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">+2,4% eficiência</span>
+                            <span className="text-emerald-700 dark:text-emerald-400 font-semibold">+2,4% eficiência</span>
                           </div>
                           <svg viewBox="0 0 220 52" className="h-12 w-full" aria-hidden="true">
                             <path
@@ -511,7 +511,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                               <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-blue-950/70 dark:text-blue-400">
                                 <Icon className="h-3.5 w-3.5" />
                               </span>
-                              <span className="font-mono text-[10px] font-bold text-slate-400">{item.step}</span>
+                              <span className="font-mono text-[10px] font-bold text-slate-600 dark:text-slate-300">{item.step}</span>
                             </div>
                             <span className="text-[11px] font-semibold leading-tight text-slate-700 dark:text-slate-200">
                               {item.label}

@@ -472,7 +472,7 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
                             : "hover:bg-slate-50"
                       }
                     >
-                      <td className="border-r border-slate-100 px-1 text-center font-mono text-[11px] text-slate-500">
+                      <td className="border-r border-slate-100 px-1 text-center font-mono text-[11px] text-slate-700">
                         {ct.rowIndex}
                       </td>
                       <td className="border-r border-slate-100 px-1 text-center font-mono text-[11px] text-slate-600">
@@ -521,7 +521,8 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
                             onChange={(e) =>
                               onUpdateTask(ct.task.id, (t) => ({ ...t, name: e.target.value }))
                             }
-                            className={`w-full truncate rounded bg-transparent px-1 py-0.5 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-brand-500 ${
+                            aria-label={`Nome da tarefa ${ct.task.name}`}
+                          className={`w-full truncate rounded bg-transparent px-1 py-0.5 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-brand-500 ${
                               ct.isSummary
                                 ? "font-bold text-slate-900"
                                 : showCriticalPath && ct.isCritical
@@ -550,7 +551,8 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
                                 isMilestone: val === 0,
                               }));
                             }}
-                            className="w-11 rounded border border-transparent bg-transparent px-1 py-0.5 text-center text-xs tabular-nums hover:border-slate-200 focus:border-brand-500 focus:bg-white focus:outline-none"
+                            aria-label={`Duração em dias de ${ct.task.name}`}
+                          className="w-11 rounded border border-transparent bg-transparent px-1 py-0.5 text-center text-xs tabular-nums hover:border-slate-200 focus:border-brand-500 focus:bg-white focus:outline-none"
                           />
                         )}
                       </td>
@@ -608,7 +610,8 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
                               const pct = Math.min(100, Math.max(0, Number(e.target.value) || 0));
                               onUpdateTask(ct.task.id, (t) => ({ ...t, percentComplete: pct }));
                             }}
-                            className="w-10 rounded border border-transparent bg-transparent px-0.5 py-0.5 text-center text-xs tabular-nums hover:border-slate-200 focus:border-brand-500 focus:bg-white focus:outline-none"
+                            aria-label={`Percentual concluído de ${ct.task.name}`}
+                          className="w-10 rounded border border-transparent bg-transparent px-0.5 py-0.5 text-center text-xs tabular-nums hover:border-slate-200 focus:border-brand-500 focus:bg-white focus:outline-none"
                           />
                         )}
                       </td>
@@ -627,7 +630,8 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
                           onChange={(e) =>
                             onUpdateTask(ct.task.id, (t) => ({ ...t, resource: e.target.value }))
                           }
-                          className="w-full truncate rounded bg-transparent px-1 py-0.5 text-[11px] text-slate-600 focus:bg-white focus:outline-none focus:ring-1 focus:ring-brand-500"
+                          aria-label={`Predecessoras de ${ct.task.name}`}
+                          className="w-full truncate rounded bg-transparent px-1 py-0.5 text-[11px] text-slate-700 focus:bg-white focus:outline-none focus:ring-1 focus:ring-brand-500"
                         />
                       </td>
 
@@ -681,7 +685,9 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
           <div
             ref={rightBodyRef}
             onScroll={handleRightScroll}
-            className="max-h-[580px] overflow-auto bg-white"
+            tabIndex={0}
+          aria-label="Gráfico de Gantt do cronograma"
+          className="max-h-[580px] overflow-auto bg-white"
           >
             <div style={{ width: `${chartWidth}px` }} className="relative select-none">
               {/* Sticky Two-Tier Time Header */}

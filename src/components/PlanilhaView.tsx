@@ -946,7 +946,7 @@ export const PlanilhaView: React.FC = () => {
             </div>
           </div>
           <div className="rounded-xl bg-blue-600 px-3.5 py-1.5 text-white">
-            <div className="text-[10px] font-semibold uppercase text-blue-100">Preço Global (c/ BDI)</div>
+            <div className="text-[10px] font-semibold uppercase text-white">Preço Global (c/ BDI)</div>
             <div className="font-mono text-base font-bold">
               {formatBRL(summary.totalWithBdi)}
             </div>
@@ -1208,6 +1208,7 @@ export const PlanilhaView: React.FC = () => {
                 <th className="w-8 px-2 py-2.5 text-center">
                   <input
                     type="checkbox"
+                    aria-label="Selecionar todos os itens da planilha"
                     checked={itemRowsOnly.length > 0 && selectedIds.size === itemRowsOnly.length}
                     onChange={toggleSelectAllVisible}
                     className="rounded border-slate-500"
@@ -1258,7 +1259,8 @@ export const PlanilhaView: React.FC = () => {
                         <td className="px-2 py-2 text-center">
                           <button
                             onClick={() => toggleStageCollapse(st.stage.id)}
-                            className="rounded p-0.5 text-slate-600 hover:bg-slate-200"
+                            aria-label={isCollapsed ? `Expandir etapa ${st.stage.name}` : `Recolher etapa ${st.stage.name}`}
+                              className="rounded p-0.5 text-slate-600 hover:bg-slate-200"
                           >
                             {isCollapsed ? (
                               <ChevronRight className="h-4 w-4" />
@@ -1337,6 +1339,7 @@ export const PlanilhaView: React.FC = () => {
                       <td className={`px-2 ${padY} text-center`}>
                         <input
                           type="checkbox"
+                          aria-label={`Selecionar item ${it.code || it.description}`}
                           checked={isSelected}
                           onChange={() => toggleSelect(it.id)}
                           className="rounded border-slate-300 text-blue-600"
@@ -1349,7 +1352,7 @@ export const PlanilhaView: React.FC = () => {
                         <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-700">
                           {it.source_key}
                         </span>
-                        <div className="text-[10px] text-slate-400">
+                        <div className="text-[10px] text-slate-600 dark:text-slate-300">
                           {it.reference_key.split("|")[0]} • {it.region}
                         </div>
                       </td>

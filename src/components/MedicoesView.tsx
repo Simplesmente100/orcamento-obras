@@ -816,7 +816,8 @@ export const MedicoesView: React.FC = () => {
                     value={bulletinCalc.bulletin.title}
                     disabled={!isEditable}
                     onChange={(e) => handleMetaChange({ title: e.target.value })}
-                    className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 disabled:bg-slate-50 disabled:text-slate-600"
+                    aria-label="Título do boletim de medição"
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 disabled:bg-slate-50 disabled:text-slate-700"
                   />
                 </div>
                 <div>
@@ -828,6 +829,7 @@ export const MedicoesView: React.FC = () => {
                     value={bulletinCalc.bulletin.periodStart}
                     disabled={!isEditable}
                     onChange={(e) => handleMetaChange({ periodStart: e.target.value })}
+                    aria-label="Data de início do período de medição"
                     className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 disabled:bg-slate-50"
                   />
                 </div>
@@ -840,6 +842,7 @@ export const MedicoesView: React.FC = () => {
                     value={bulletinCalc.bulletin.periodEnd}
                     disabled={!isEditable}
                     onChange={(e) => handleMetaChange({ periodEnd: e.target.value })}
+                    aria-label="Data de fim do período de medição"
                     className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 disabled:bg-slate-50"
                   />
                 </div>
@@ -852,6 +855,7 @@ export const MedicoesView: React.FC = () => {
                     value={bulletinCalc.bulletin.date}
                     disabled={!isEditable}
                     onChange={(e) => handleMetaChange({ date: e.target.value })}
+                    aria-label="Data de emissão do boletim de medição"
                     className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 disabled:bg-slate-50"
                   />
                 </div>
@@ -865,6 +869,7 @@ export const MedicoesView: React.FC = () => {
                     disabled={!isEditable}
                     placeholder="Nome do engenheiro/fiscal"
                     onChange={(e) => handleMetaChange({ responsible: e.target.value })}
+                    aria-label="Responsável técnico da medição"
                     className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 disabled:bg-slate-50"
                   />
                 </div>
@@ -878,6 +883,7 @@ export const MedicoesView: React.FC = () => {
                     disabled={!isEditable}
                     placeholder="Ex.: Serviços conferidos em campo conforme RDO e projeto executivo."
                     onChange={(e) => handleMetaChange({ notes: e.target.value })}
+                    aria-label="Observações gerais do boletim de medição"
                     className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 disabled:bg-slate-50"
                   />
                 </div>
@@ -1003,7 +1009,7 @@ export const MedicoesView: React.FC = () => {
                           <td className="px-2.5 py-2 text-right text-blue-800">
                             {formatNumber(st.executedPercent, 1)}%
                           </td>
-                          <td className="px-2.5 py-2 text-right text-slate-500 text-[11px]">
+                          <td className="px-2.5 py-2 text-right text-slate-700 text-[11px]">
                             Subtotal:
                           </td>
                           <td className="px-3 py-2 text-right text-blue-800 whitespace-nowrap">
@@ -1180,7 +1186,7 @@ export const MedicoesView: React.FC = () => {
                         <span className="font-medium text-blue-700">{ev.actor}</span>
                         {ev.note && <span className="text-slate-600">— {ev.note}</span>}
                       </div>
-                      <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                      <span className="text-[11px] text-slate-600 whitespace-nowrap">
                         {formatDateTimeBr(ev.timestamp)}
                       </span>
                     </div>
