@@ -122,3 +122,47 @@ def test_scrub_sensitive_data_redacts_nested_pci_and_pii() -> None:
     for key in ("card_number", "card_cvv", "password", "cpf", "phone", "refresh_token"):
         assert data[key] == "[REDACTED]"
     assert data["safe_field"] == "ok"
+
+def test_register_rejects_raw_card_over_http_in_production(tmp_path):
+    """A-SEC-002: em produção, rejeita PAN/CVV enviados fora de HTTPS e não ecoa o número."""
+    from dataclasses import replace
+
+    from app.config import load_settings
+    from app.main import create_app
+
+    fake_pan = "4111111111111111"
+    fake_cvv = "987"
+    base = load_settings()
+    prod_settings = replace(
+        base,
+        orcaobras_env="production",
+        database_url=f"sqlite:///{tmp_path / 'sec002.db'}",
+        s3_bucket="orcaobras-prod-media",
+        jwt_secret="test-production-jwt-secret-with-more-than-32-bytes-ok",
+        asaas_webhook_token="test-prod-asaas-webhook-token-ok",
+        stripe_webhook_secret="whsec_test_prod_stripe_webhook_secret_ok",
+        cors_origins=["https://simplesmente100.github.io"],
+    )
+    prod_client = TestClient(create_app(prod_settings))
+    resp = prod_client.post(
+        "/api/v1/auth/register",
+        headers={"x-forwarded-proto": "http"},
+        json={
+            "email": "eng.teste@gmail.com",
+            "password": "StrongPassword123!",
+            "full_name": "Eng. Teste Producao",
+            "organization_name": "Construtora Teste",
+            "cpf": "52998224725",
+            "phone": "(85) 99999-8888",
+            "card_holder_name": "ENG TESTE PRODUCAO",
+            "card_number": fake_pan,
+            "card_exp_month": 12,
+            "card_exp_year": 2030,
+            "card_cvv": fake_cvv,
+        },
+    )
+    assert resp.status_code == 400
+    assert "HTTPS" in resp.text
+    assert fake_pan not in resp.text
+    assert fake_cvv not in resp.text
+    assert resp.headers.get("cache-control") == "no-store"

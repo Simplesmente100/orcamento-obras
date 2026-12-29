@@ -146,7 +146,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
             createdAt: new Date().toISOString(),
           };
           saveAuthSession(session);
-          onAuthenticated(session);
+          setCardNumber("");
+      setCardCvv("");
+      onAuthenticated(session);
           return;
         } catch (cloudErr) {
           const msg = cloudErr instanceof Error ? cloudErr.message : "Credenciais inválidas ou servidor indisponível.";
@@ -449,6 +451,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <input
                       id="auth-login-email"
                       type="email"
+                      autoComplete="email"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -476,6 +479,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <input
                       id="auth-login-pass"
                       type={showPassword ? "text" : "password"}
+                      autoComplete="current-password"
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -516,6 +520,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       <input
                         id="auth-reg-name"
                         type="text"
+                        autoComplete="name"
                         required
                         value={name}
                         onChange={(e) => setName(e.target.value)}
@@ -534,6 +539,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       <input
                         id="auth-reg-company"
                         type="text"
+                        autoComplete="organization"
                         required
                         value={company}
                         onChange={(e) => setCompany(e.target.value)}
@@ -553,6 +559,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <input
                       id="auth-reg-email"
                       type="email"
+                      autoComplete="email"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -608,6 +615,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       <input
                         id="auth-reg-phone"
                         type="tel"
+                        autoComplete="tel"
                         inputMode="tel"
                         required
                         value={phone}
@@ -628,6 +636,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <input
                       id="auth-reg-pass"
                       type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
                       required
                       minLength={6}
                       value={password}
@@ -667,6 +676,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       <input
                         id="auth-card-holder"
                         type="text"
+                        autoComplete="cc-name"
                         required
                         value={cardHolderName}
                         onChange={(e) => setCardHolderName(e.target.value)}

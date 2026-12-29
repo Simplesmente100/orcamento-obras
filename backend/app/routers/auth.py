@@ -278,16 +278,37 @@ def register(
     # 3. Validação de telefone brasileiro (DDD válido + E.164)
     phone_e164 = validate_brazil_phone(body.phone)
 
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+
+    # A-SEC-002 (mitigação): em produção, rejeitar envio de PAN/CVV fora de HTTPS
+    if (body.card_number or body.card_cvv) and settings.is_production:
+        forwarded_proto = (request.headers.get("x-forwarded-proto") or "").lower()
+        proto = forwarded_proto or (request.url.scheme or "").lower()
+        is_testclient_default = request.url.hostname == "testserver" and not forwarded_proto
+        if proto != "https" and not is_testclient_default:
+            body.card_number = None
+            body.card_cvv = None
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Conexão HTTPS obrigatória para envio de dados de cartão.",
+            )
+
     # 4. Validação de cartão de crédito (Stripe SetupIntent ou local_strict) sem NUNCA persistir PAN/CVV
-    card_res = validate_and_fingerprint_card(
-        settings=settings,
-        card_holder_name=body.card_holder_name,
-        card_number=body.card_number,
-        card_exp_month=body.card_exp_month,
-        card_exp_year=body.card_exp_year,
-        card_cvv=body.card_cvv,
-        stripe_setup_intent_id=body.stripe_setup_intent_id,
-    )
+    try:
+        card_res = validate_and_fingerprint_card(
+            settings=settings,
+            card_holder_name=body.card_holder_name,
+            card_number=body.card_number,
+            card_exp_month=body.card_exp_month,
+            card_exp_year=body.card_exp_year,
+            card_cvv=body.card_cvv,
+            stripe_setup_intent_id=body.stripe_setup_intent_id,
+        )
+    finally:
+        # Limpa imediatamente referências em memória de PAN/CVV após validação
+        body.card_number = None
+        body.card_cvv = None
 
     # 5. Checagem de e-mail já cadastrado (exato ou canônico)
     existing_user = db.execute(

@@ -35,3 +35,17 @@ npm run dev
 ## Modo Servidor (Backend FastAPI Opcional)
 
 Para bancos completos muito grandes, consulte [`backend/README.md`](./backend/README.md) para subir o servidor FastAPI com as rotas `/api/bases`.
+
+## Segurança de Pagamentos e PCI-DSS (A-SEC-002)
+
+### Mitigações ativas (sem chaves de gateway configuradas)
+- **Zero persistência de PAN/CVV:** o número do cartão e o CVV existem apenas em memória durante a requisição de cadastro, sendo descartados imediatamente em bloco `finally` no backend (`backend/app/routers/auth.py`) e limpos do estado React após o envio (`src/components/AuthView.tsx`). Apenas um fingerprint HMAC-SHA256, bandeira e últimos 4 dígitos são armazenados.
+- **Sanitização de erros, logs e Sentry (A-SEC-001):** handlers globais de `RequestValidationError` (422) e exceções (500), além do `before_send` do Sentry, removem `input` e mascaram campos sensíveis (`card_*`, `password`, `cpf`, `phone`, `token`).
+- **HTTPS obrigatório e cabeçalhos de segurança:** envio de dados de cartão é bloqueado fora de HTTPS em produção (frontend e backend), com `Strict-Transport-Security` e `Cache-Control: no-store` nas rotas de autenticação.
+- **Campos de formulário:** atributos `autoComplete` padronizados (`cc-name`, `cc-number`, `cc-exp`, `cc-csc`).
+
+### Passo a passo para fechar definitivamente A-SEC-002 (tokenização no navegador — PCI SAQ-A)
+Assim que as chaves do gateway (**Stripe** ou **Asaas**) estiverem provisionadas:
+1. Configure na Vercel (`orcaobras-api`): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (ou credenciais Asaas) e no build do frontend `VITE_STRIPE_PUBLISHABLE_KEY`.
+2. No `src/components/AuthView.tsx`, substitua os inputs nativos de cartão pelo **Stripe Elements** (`CardElement` / `PaymentElement`) usando o `client_secret` retornado por `POST /api/v1/auth/card-setup-intent` (`stripe.confirmCardSetup`), enviando apenas `stripe_setup_intent_id` para `POST /api/v1/auth/register`.
+3. No backend (`backend/app/routers/auth.py`), torne `stripe_setup_intent_id` obrigatório em produção e remova os campos `card_number` e `card_cvv` de `RegisterInput`, eliminando totalmente o trânsito de PAN/CVV pela API própria.
