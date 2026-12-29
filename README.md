@@ -49,3 +49,23 @@ Assim que as chaves do gateway (**Stripe** ou **Asaas**) estiverem provisionadas
 1. Configure na Vercel (`orcaobras-api`): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (ou credenciais Asaas) e no build do frontend `VITE_STRIPE_PUBLISHABLE_KEY`.
 2. No `src/components/AuthView.tsx`, substitua os inputs nativos de cartão pelo **Stripe Elements** (`CardElement` / `PaymentElement`) usando o `client_secret` retornado por `POST /api/v1/auth/card-setup-intent` (`stripe.confirmCardSetup`), enviando apenas `stripe_setup_intent_id` para `POST /api/v1/auth/register`.
 3. No backend (`backend/app/routers/auth.py`), torne `stripe_setup_intent_id` obrigatório em produção e remova os campos `card_number` e `card_cvv` de `RegisterInput`, eliminando totalmente o trânsito de PAN/CVV pela API própria.
+
+## E-mail Transacional — Resend / SMTP (A2-INFRA-001)
+
+A API já possui suporte pronto a **Resend** (HTTP API) e **SMTP** em `backend/app/email_service.py`. Sem credenciais configuradas, o servidor opera em modo `dev` (fila/log local) e a tela de recuperação de senha exibe um aviso claro ao usuário.
+
+Para ativar o envio real de e-mails (recuperação de senha, verificação e convites de equipe) na Vercel (`orcaobras-api`):
+1. Crie uma chave em [resend.com](https://resend.com) e valide o domínio remetente.
+2. Configure na Vercel (`Environment Variables` — Production):
+   - `RESEND_API_KEY=re_...`
+   - `EMAIL_FROM="OrçaObras Pro <no-reply@seu-dominio.com.br>"`
+   *(Alternativa SMTP: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`.)*
+3. Faça redeploy e confirme em `GET /api/health` que `"email_provider": "resend"` (ou `"smtp"`).
+
+## Probes de Saúde e Testes Cross-Browser (A2-INFRA-002 / A2-COMPAT-001)
+
+- `/healthz` é mantido propositalmente leve (sem I/O de banco/disco) como *liveness probe*; use `/readyz` para *readiness* (banco, revisão Alembic e storage) e `/api/health` para diagnóstico completo (incluindo hidratação da base SINAPI).
+- Para rodar a suíte E2E também em Firefox e WebKit após instalar os binários (`npx playwright install firefox webkit`), execute:
+  ```bash
+  PLAYWRIGHT_CROSS_BROWSER=1 npx playwright test
+  ```

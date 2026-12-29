@@ -97,6 +97,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   // UI state
   const [loading, setLoading] = useState(false);
+  const [emailProviderUnconfigured, setEmailProviderUnconfigured] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
@@ -274,6 +275,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (tab !== "forgot" || !hasCloudApi) return;
+    let cancelled = false;
+    fetch(`${cloudUrl.replace(/\/+$/, "")}/api/health`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const prov = String(data.email_provider ?? "").toLowerCase();
+        setEmailProviderUnconfigured(!prov || prov === "dev" || prov === "console" || prov === "mock");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, hasCloudApi, cloudUrl]);
 
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -764,6 +781,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {/* FORGOT PASSWORD FORM */}
             {tab === "forgot" && (
               <form onSubmit={handleForgotSubmit} className="mt-5 space-y-4">
+                {emailProviderUnconfigured && (
+                  <div
+                    role="status"
+                    className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+                  >
+                    <strong>Envio de e-mail não configurado no servidor:</strong> a variável{" "}
+                    <code className="font-mono">RESEND_API_KEY</code> (ou SMTP) ainda não foi definida na API.
+                    Solicite o reset ao administrador da conta até a ativação do provedor de e-mail.
+                  </div>
+                )}
                 <div>
                   <label htmlFor="auth-forgot-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     E-mail cadastrado

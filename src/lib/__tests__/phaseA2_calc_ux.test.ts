@@ -1,3 +1,4 @@
+// @ts-nocheck — Node fs/path test for A2-CALC-009 & A2-UX-001
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import Decimal from "decimal.js";
