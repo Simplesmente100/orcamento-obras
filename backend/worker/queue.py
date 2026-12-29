@@ -26,7 +26,7 @@ from app.config import Settings, load_settings  # noqa: E402
 from app.database import build_engine, build_session_factory  # noqa: E402
 from app.models import BackgroundJob, BudgetItem, BudgetStage, CloudBudget, MediaAsset, Organization, utcnow  # noqa: E402
 from app.plans import enforce_budget_quota  # noqa: E402
-from app.routers.budgets import _extract_bdi_multiplier, sync_budget_normalized_tables  # noqa: E402
+from app.routers.budgets import _extract_bdi_multiplier, compute_item_bdi_totals_from_payload, sync_budget_normalized_tables  # noqa: E402
 from app.storage import MediaStorage  # noqa: E402
 from app.webhooks_service import dispatch_outbound_webhook  # noqa: E402
 
@@ -52,6 +52,28 @@ def _to_decimal(val: Any, default: str = "0") -> Decimal:
         return Decimal(default)
 
 
+def _escape_spreadsheet_cell(val: Any) -> Any:
+    """S7: Neutraliza injeção de fórmulas em CSV/XLSX (células iniciadas com =, +, -, @, tab ou CR)."""
+    if not isinstance(val, str) or not val:
+        return val
+    stripped = val.lstrip(" \t\r\n")
+    if stripped and stripped[0] in ("=", "+", "-", "@") or val[0] in ("\t", "\r"):
+        return f"'{val}"
+    return val
+
+
+def _resolve_item_bdi_total(
+    it: BudgetItem,
+    bdi_mult: Decimal,
+    item_bdi_totals: dict[tuple[str, str, str], list[Decimal]] | None,
+) -> Decimal:
+    if item_bdi_totals is not None:
+        bucket = item_bdi_totals.get((it.stage_code, it.item_code, it.description))
+        if bucket:
+            return bucket.pop(0).quantize(Decimal("0.01"))
+    return (it.total_price * bdi_mult).quantize(Decimal("0.01"))
+
+
 def _safe_filename(text: str, ext: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", text or "orcamento").strip("_")[:64] or "orcamento"
     return f"{slug}.{ext}"
@@ -63,6 +85,7 @@ def _build_xlsx_bytes(
     items: list[BudgetItem],
     bdi_mult: Decimal,
     include_bdi: bool,
+    item_bdi_totals: dict[tuple[str, str, str], list[Decimal]] | None = None,
 ) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -100,8 +123,8 @@ def _build_xlsx_bytes(
         ("Gerado em (UTC)", utcnow().isoformat()),
     ]
     for r_idx, (k, v) in enumerate(capa_rows, start=1):
-        c1 = ws_capa.cell(row=r_idx, column=1, value=k)
-        c2 = ws_capa.cell(row=r_idx, column=2, value=v)
+        c1 = ws_capa.cell(row=r_idx, column=1, value=_escape_spreadsheet_cell(k))
+        c2 = ws_capa.cell(row=r_idx, column=2, value=_escape_spreadsheet_cell(v))
         if r_idx == 1:
             c1.fill = header_fill
             c1.font = header_font
@@ -133,16 +156,16 @@ def _build_xlsx_bytes(
         cell.alignment = Alignment(horizontal="center")
 
     for r_idx, it in enumerate(items, start=2):
-        ws_plan.cell(row=r_idx, column=1, value=it.stage_code)
-        ws_plan.cell(row=r_idx, column=2, value=it.item_code)
-        ws_plan.cell(row=r_idx, column=3, value=it.source_key)
-        ws_plan.cell(row=r_idx, column=4, value=it.description)
-        ws_plan.cell(row=r_idx, column=5, value=it.unit)
+        ws_plan.cell(row=r_idx, column=1, value=_escape_spreadsheet_cell(it.stage_code))
+        ws_plan.cell(row=r_idx, column=2, value=_escape_spreadsheet_cell(it.item_code))
+        ws_plan.cell(row=r_idx, column=3, value=_escape_spreadsheet_cell(it.source_key))
+        ws_plan.cell(row=r_idx, column=4, value=_escape_spreadsheet_cell(it.description))
+        ws_plan.cell(row=r_idx, column=5, value=_escape_spreadsheet_cell(it.unit))
         ws_plan.cell(row=r_idx, column=6, value=float(it.quantity))
         ws_plan.cell(row=r_idx, column=7, value=float(it.unit_price))
         ws_plan.cell(row=r_idx, column=8, value=float(it.total_price))
         if include_bdi:
-            ws_plan.cell(row=r_idx, column=9, value=float((it.total_price * bdi_mult).quantize(Decimal("0.01"))))
+            ws_plan.cell(row=r_idx, column=9, value=float(_resolve_item_bdi_total(it, bdi_mult, item_bdi_totals)))
 
     # Aba 3: Resumo de Etapas
     ws_res = wb.create_sheet("Resumo de Etapas")
@@ -155,8 +178,8 @@ def _build_xlsx_bytes(
         cell.font = header_font
 
     for r_idx, st in enumerate(stages, start=2):
-        ws_res.cell(row=r_idx, column=1, value=st.stage_code)
-        ws_res.cell(row=r_idx, column=2, value=st.name)
+        ws_res.cell(row=r_idx, column=1, value=_escape_spreadsheet_cell(st.stage_code))
+        ws_res.cell(row=r_idx, column=2, value=_escape_spreadsheet_cell(st.name))
         ws_res.cell(row=r_idx, column=3, value=float(st.total_direct))
         if include_bdi:
             ws_res.cell(row=r_idx, column=4, value=float(st.total_with_bdi))
@@ -218,9 +241,10 @@ def _run_export_budget(
     except json.JSONDecodeError:
         budget_payload = {}
     bdi_mult = _extract_bdi_multiplier(budget_payload) if include_bdi else Decimal("1")
+    item_bdi_totals = compute_item_bdi_totals_from_payload(budget_payload) if include_bdi else None
 
     if fmt == "xlsx":
-        data = _build_xlsx_bytes(budget, stages, items, bdi_mult, include_bdi)
+        data = _build_xlsx_bytes(budget, stages, items, bdi_mult, include_bdi, item_bdi_totals)
         content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     elif fmt == "csv":
         out = io.StringIO()
@@ -231,17 +255,17 @@ def _run_export_budget(
         writer.writerow(headers)
         for it in items:
             row = [
-                it.stage_code,
-                it.item_code,
-                it.source_key,
-                it.description,
-                it.unit,
+                _escape_spreadsheet_cell(it.stage_code),
+                _escape_spreadsheet_cell(it.item_code),
+                _escape_spreadsheet_cell(it.source_key),
+                _escape_spreadsheet_cell(it.description),
+                _escape_spreadsheet_cell(it.unit),
                 str(it.quantity),
                 str(it.unit_price),
                 str(it.total_price),
             ]
             if include_bdi:
-                row.append(str((it.total_price * bdi_mult).quantize(Decimal("0.01"))))
+                row.append(str(_resolve_item_bdi_total(it, bdi_mult, item_bdi_totals)))
             writer.writerow(row)
         data = out.getvalue().encode("utf-8-sig")
         content_type = "text/csv; charset=utf-8"
@@ -279,7 +303,7 @@ def _run_export_budget(
                     "quantity": str(it.quantity),
                     "unit_price": str(it.unit_price),
                     "total_price": str(it.total_price),
-                    "total_with_bdi": str((it.total_price * bdi_mult).quantize(Decimal("0.01")))
+                    "total_with_bdi": str(_resolve_item_bdi_total(it, bdi_mult, item_bdi_totals))
                     if include_bdi
                     else str(it.total_price),
                 }

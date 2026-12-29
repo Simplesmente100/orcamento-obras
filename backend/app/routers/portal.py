@@ -19,7 +19,7 @@ from ..email_service import render_portal_share_email
 from ..models import BudgetItem, BudgetStage, CloudBudget, PortalLink, utcnow
 from ..security import hash_password, require_any_permission, require_role_permission, verify_password
 from ..webhooks_service import dispatch_outbound_webhook
-from .budgets import _extract_bdi_multiplier
+from .budgets import _extract_bdi_multiplier, compute_item_bdi_totals_from_payload
 
 router = APIRouter(prefix="/api/v1", tags=["portal"])
 
@@ -295,6 +295,7 @@ def get_public_portal(
         raw_payload = {}
 
     bdi_mult = _extract_bdi_multiplier(raw_payload)
+    item_bdi_totals = compute_item_bdi_totals_from_payload(raw_payload)
     total_direct = sum((s.total_direct for s in stages), Decimal("0"))
     total_with_bdi = sum((s.total_with_bdi for s in stages), Decimal("0"))
 
@@ -317,7 +318,11 @@ def get_public_portal(
 
     items_out: list[dict[str, Any]] = []
     for it in items:
-        client_total = (it.total_price * bdi_mult).quantize(Decimal("0.01"))
+        bucket = item_bdi_totals.get((it.stage_code, it.item_code, it.description))
+        if bucket:
+            client_total = bucket.pop(0).quantize(Decimal("0.01"))
+        else:
+            client_total = (it.total_price * bdi_mult).quantize(Decimal("0.01"))
         it_row: dict[str, Any] = {
             "stage_code": it.stage_code,
             "item_code": it.item_code,

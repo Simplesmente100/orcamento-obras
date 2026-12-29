@@ -5,6 +5,7 @@ import base64
 import gzip
 import hashlib
 import json
+import unicodedata
 import time
 from datetime import timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation
@@ -200,8 +201,34 @@ def _extract_rounding_config(payload: dict[str, Any]) -> tuple[str, Decimal, Dec
     return r_mode, unit_q, total_q
 
 
+def _resolve_discount_group_key(raw: dict[str, Any]) -> str:
+    """Mapeia categoria livre do item para a chave padrão de desconto por grupo (idêntico a budgetCalc.ts, B4)."""
+    cat_raw = str(raw.get("category") or "")
+    normalized = "".join(
+        ch for ch in unicodedata.normalize("NFD", cat_raw) if unicodedata.category(ch) != "Mn"
+    ).strip().upper()
+
+    if normalized in ("MATERIAL", "MATERIAIS") or "MATERIAL" in normalized:
+        return "MATERIAL"
+    if normalized in ("MAO_DE_OBRA", "MAO DE OBRA") or "MAO DE OBRA" in normalized or "MAO_DE_OBRA" in normalized:
+        return "MAO_DE_OBRA"
+    if normalized in ("EQUIPAMENTO", "EQUIPAMENTOS") or "EQUIP" in normalized:
+        return "EQUIPAMENTO"
+    if normalized in ("SERVICO", "SERVICOS") or "SERVIC" in normalized:
+        return "SERVICO"
+    if normalized in ("OUTROS", "OUTRO"):
+        return "OUTROS"
+
+    kind = str(raw.get("kind") or "").strip().upper()
+    if kind == "COMPOSICAO":
+        return "SERVICO"
+    if kind == "INSUMO":
+        return "MATERIAL"
+    return "OUTROS"
+
+
 def _resolve_item_discount_percent(raw: dict[str, Any], group_discounts: dict[str, Any] | None) -> Decimal:
-    """Resolve desconto percentual do item ou do grupo/categoria, limitado a 100%."""
+    """Resolve desconto percentual do item ou do grupo/categoria (B4), limitado a 100%."""
     for key in ("discountPercent", "discount_percent"):
         if key in raw and raw[key] is not None and raw[key] != "":
             disc = _to_decimal(raw[key])
@@ -213,7 +240,93 @@ def _resolve_item_discount_percent(raw: dict[str, Any], group_discounts: dict[st
             disc = _to_decimal(group_discounts[str(cat)])
             if disc > 0:
                 return min(disc, Decimal("100"))
+        norm_key = _resolve_discount_group_key(raw)
+        if norm_key in group_discounts:
+            disc = _to_decimal(group_discounts[norm_key])
+            if disc > 0:
+                return min(disc, Decimal("100"))
     return Decimal("0")
+
+
+def compute_item_bdi_totals_from_payload(payload: dict[str, Any]) -> dict[tuple[str, str, str], list[Decimal]]:
+    """B5: Calcula o total com BDI de cada item respeitando BDI diferenciado, isento e arredondamento CAIXA/TCU."""
+    if not isinstance(payload, dict):
+        return {}
+    bdi_padrao_pct, bdi_diff_pct = _extract_bdi_rates(payload)
+    bdi_padrao_mult = Decimal("1") + (bdi_padrao_pct / Decimal("100"))
+    bdi_diff_mult = Decimal("1") + (bdi_diff_pct / Decimal("100"))
+    r_mode, unit_q, total_q = _extract_rounding_config(payload)
+    group_discounts = payload.get("groupDiscounts") or payload.get("group_discounts")
+
+    stage_code_by_id: dict[str, str] = {}
+    raw_stages = payload.get("stages")
+    if isinstance(raw_stages, list):
+        for idx, st in enumerate(raw_stages, start=1):
+            if not isinstance(st, dict):
+                continue
+            code = str(st.get("code") or st.get("stage_code") or st.get("codePath") or f"{idx:02d}")[:64]
+            if st.get("id"):
+                stage_code_by_id[str(st["id"])] = code
+
+    result: dict[tuple[str, str, str], list[Decimal]] = {}
+
+    def _add(raw: dict[str, Any], fallback_stage_code: str) -> None:
+        if not isinstance(raw, dict):
+            return
+        st_code = str(
+            raw.get("stage_code")
+            or raw.get("stageCode")
+            or stage_code_by_id.get(str(raw.get("stageId") or raw.get("stage_id") or ""), "")
+            or fallback_stage_code
+            or "01"
+        )[:64]
+        item_code = str(raw.get("item_code") or raw.get("code") or raw.get("compositionCode") or "")[:64]
+        description = str(raw.get("description") or raw.get("name") or "")
+        qty = _to_decimal(raw.get("quantity") if "quantity" in raw else raw.get("qty"))
+        gross_unit_price = _resolve_item_unit_price(raw)
+        discount_pct = _resolve_item_discount_percent(raw, group_discounts)
+        if discount_pct > 0:
+            unit_price = (gross_unit_price * (Decimal("1") - discount_pct / Decimal("100"))).quantize(unit_q, rounding=r_mode)
+        else:
+            unit_price = gross_unit_price.quantize(unit_q, rounding=r_mode)
+
+        use_diff_bdi = bool(raw.get("useDifferentiatedBdi") or raw.get("use_differentiated_bdi"))
+        bdi_type = str(raw.get("bdiType") or raw.get("bdi_type") or ("DIFERENCIADO" if use_diff_bdi else "PADRAO")).upper()
+        if bdi_type == "ISENTO":
+            item_bdi_mult = Decimal("1")
+        elif bdi_type == "DIFERENCIADO":
+            item_bdi_mult = bdi_diff_mult
+        else:
+            item_bdi_mult = bdi_padrao_mult
+
+        unit_price_with_bdi = (unit_price * item_bdi_mult).quantize(unit_q, rounding=r_mode)
+        if "total_price" in raw and raw["total_price"] is not None:
+            item_total_with_bdi = (_to_decimal(raw["total_price"]).quantize(total_q, rounding=r_mode) * item_bdi_mult).quantize(total_q, rounding=r_mode)
+        elif "totalPrice" in raw and raw["totalPrice"] is not None:
+            item_total_with_bdi = (_to_decimal(raw["totalPrice"]).quantize(total_q, rounding=r_mode) * item_bdi_mult).quantize(total_q, rounding=r_mode)
+        elif "total" in raw and raw["total"] is not None:
+            item_total_with_bdi = (_to_decimal(raw["total"]).quantize(total_q, rounding=r_mode) * item_bdi_mult).quantize(total_q, rounding=r_mode)
+        else:
+            item_total_with_bdi = (unit_price_with_bdi * qty).quantize(total_q, rounding=r_mode)
+
+        key = (st_code, item_code, description)
+        result.setdefault(key, []).append(item_total_with_bdi)
+
+    if isinstance(raw_stages, list):
+        for idx, st in enumerate(raw_stages, start=1):
+            if not isinstance(st, dict):
+                continue
+            code = str(st.get("code") or st.get("stage_code") or st.get("codePath") or f"{idx:02d}")[:64]
+            if isinstance(st.get("items"), list):
+                for raw_it in st["items"]:
+                    _add(raw_it, code)
+
+    raw_items = payload.get("items")
+    if isinstance(raw_items, list):
+        for raw_it in raw_items:
+            _add(raw_it, "01")
+
+    return result
 
 
 def _extract_bdi_rates(payload: dict[str, Any]) -> tuple[Decimal, Decimal]:
