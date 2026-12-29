@@ -315,7 +315,17 @@ export function buildRagContextForQuestions(
     " | Etapas: " + budget.stages.length + " | Itens: " + totalItems +
     " | Bases carregadas: " + bases.map((b) => b.label).join(", ");
 
-  return { snippets: snippets.slice(0, 18), budgetSummary };
+  // U-032: deduplicar fontes repetidas antes de enviar/exibir
+  const uniqueSnippets: AssistantContextSnippet[] = [];
+  const seenSnippetKeys = new Set<string>();
+  for (const sn of snippets) {
+    const k = `${sn.source}::${sn.code ?? ""}::${sn.title ?? ""}`;
+    if (seenSnippetKeys.has(k)) continue;
+    seenSnippetKeys.add(k);
+    uniqueSnippets.push(sn);
+  }
+
+  return { snippets: uniqueSnippets.slice(0, 18), budgetSummary };
 }
 
 /** Collects every real code present in imported bases and the active budget. */

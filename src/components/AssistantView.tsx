@@ -166,6 +166,10 @@ export const AssistantView: React.FC = () => {
     const trimmed = input.trim();
     if (!trimmed) return;
     batcher.enqueue(trimmed);
+    // U-033: quando o serviço de IA não está configurado, responder imediatamente sem esperar 10s na fila
+    if (serverStatus && !serverStatus.configured) {
+      batcher.flushNow();
+    }
     setInput("");
   };
 
@@ -215,7 +219,7 @@ export const AssistantView: React.FC = () => {
             Assistente Inteligente (OpenRouter + RAG Local)
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Focado exclusivamente em orçamento de obras e uso do OrçaObras Pro. Busca BM25 local nas suas bases/documentos, agrupamento de 10s e pós-validação de códigos.
+            Focado exclusivamente em orçamento de obras e uso do OrçaObras Pro. Pesquisa inteligente nas suas bases e documentos com conferência automática de códigos.
           </p>
         </div>
         <div className="text-xs">
@@ -226,7 +230,7 @@ export const AssistantView: React.FC = () => {
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 font-semibold text-amber-800">
-                <AlertTriangle className="h-3.5 w-3.5" /> Assistente não configurado (OPENROUTER_API_KEY pendente)
+                <AlertTriangle className="h-3.5 w-3.5" /> Assistente de IA aguardando configuração no servidor
               </span>
             )
           ) : (

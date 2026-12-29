@@ -229,17 +229,90 @@ def list_references(
     return rows
 
 
-def _paginate_rows(rows: list[dict[str, Any]], limit: int, offset: int, used_cursor: bool) -> dict[str, Any]:
+_PT_STOPWORDS = frozenset(
+    {
+        "de", "da", "do", "das", "dos", "e", "em", "no", "na", "nos", "nas",
+        "para", "com", "por", "a", "o", "as", "os", "um", "uma", "ou",
+    }
+)
+
+
+def tokenize_search_query(q: str) -> list[str]:
+    """Tokeniza consulta multi-palavra sem acentos removendo preposições comuns em pt-BR (U-007)."""
+    norm = norm_text(q)
+    if not norm:
+        return []
+    raw_tokens = [t for t in norm.split() if t]
+    filtered = [t for t in raw_tokens if t.lower() not in _PT_STOPWORDS]
+    tokens = filtered if filtered else raw_tokens
+    return tokens[:8]
+
+
+def _build_search_clauses(
+    alias: str,
+    price_alias: str,
+    price_col: str,
+    tokens: list[str],
+    q_norm: str,
+    *,
+    is_pg: bool,
+) -> tuple[str, str, dict[str, Any]]:
+    """Monta cláusula WHERE multi-palavra (U-007) e ORDER BY por relevância + itens com preço primeiro (U-008, U-018)."""
+    like_op = "ILIKE" if is_pg else "LIKE"
+    params: dict[str, Any] = {}
+    if not tokens:
+        order_sql = (
+            f"CASE WHEN {price_alias}.price_status = 'AVAILABLE' AND {price_alias}.{price_col} IS NOT NULL "
+            f"AND {price_alias}.{price_col} != '0' AND {price_alias}.{price_col} != '0.00' THEN 0 ELSE 1 END, "
+            f"{alias}.code"
+        )
+        return "1=1", order_sql, params
+
+    conds: list[str] = []
+    for idx, tok in enumerate(tokens):
+        key = f"tok_{idx}"
+        params[key] = f"%{tok}%"
+        conds.append(f"({alias}.description_norm {like_op} :{key} OR {alias}.code {like_op} :{key})")
+
+    first_tok = tokens[0]
+    params["q_exact"] = q_norm
+    params["prefix_pat"] = f"{first_tok}%"
+    params["word_pat"] = f"% {first_tok} %"
+    params["word_end_pat"] = f"% {first_tok}"
+
+    order_sql = (
+        f"CASE WHEN {alias}.code = :q_exact THEN 0 ELSE 1 END, "
+        f"CASE WHEN {price_alias}.price_status = 'AVAILABLE' AND {price_alias}.{price_col} IS NOT NULL "
+        f"AND {price_alias}.{price_col} != '0' AND {price_alias}.{price_col} != '0.00' THEN 0 ELSE 1 END, "
+        f"CASE "
+        f"WHEN {alias}.description_norm {like_op} :prefix_pat THEN 0 "
+        f"WHEN {alias}.description_norm {like_op} :word_pat OR {alias}.description_norm {like_op} :word_end_pat THEN 1 "
+        f"ELSE 2 END, "
+        f"{alias}.code"
+    )
+    return " AND ".join(conds), order_sql, params
+
+
+def _paginate_rows(
+    rows: list[dict[str, Any]],
+    limit: int,
+    offset: int,
+    used_cursor: bool,
+    total: int | None = None,
+) -> dict[str, Any]:
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor = encode_cursor(str(page[-1]["code"])) if (has_more and page) else None
-    return {
+    out: dict[str, Any] = {
         "items": page,
         "next_cursor": next_cursor,
         "limit": limit,
         "offset": 0 if used_cursor else offset,
         "count": len(page),
     }
+    if total is not None:
+        out["total"] = total
+    return out
 
 
 @router.get("/api/bases/{source_key}/items")
@@ -256,12 +329,18 @@ def search_items(
     settings: Settings = Depends(get_settings),
 ):
     q_clean = q.strip()
-    pattern = f"%{norm_text(q_clean)}%"
+    q_norm = norm_text(q_clean)
+    tokens = tokenize_search_query(q_clean)
     cursor_code = decode_cursor(cursor) if cursor else ""
     fetch_limit = limit + 1
     eff_offset = 0 if cursor else offset
 
-    sqlite_sql = """
+    sq_where, sq_order, sq_params = _build_search_clauses("i", "p", "unit_price", tokens, q_norm, is_pg=False)
+    pg_where, pg_order, _ = _build_search_clauses("i", "p", "unit_price", tokens, q_norm, is_pg=True)
+    order_sqlite = "i.code" if cursor_code else sq_order
+    order_pg = "i.code" if cursor_code else pg_order
+
+    sqlite_sql = f"""
         SELECT i.code, i.description, i.unit, i.category,
                p.region, p.regime, p.locality, p.unit_price, p.price_status
         FROM items i
@@ -272,49 +351,57 @@ def search_items(
          AND p.regime = :regime
         WHERE i.reference_key = :reference_key
           AND (:cursor_code = '' OR i.code > :cursor_code)
-          AND (:q = '' OR i.description_norm LIKE :pattern OR i.code LIKE :pattern)
-        ORDER BY i.code
+          AND ({sq_where})
+        ORDER BY {order_sqlite}
         LIMIT :fetch_limit OFFSET :eff_offset
     """
-    pg_sql = """
+    pg_sql = f"""
         SELECT i.code, i.description, i.unit, i.category,
                p.region, p.regime, p.locality, p.unit_price, p.price_status
-        FROM {schema}.items i
-        LEFT JOIN {schema}.item_prices p
+        FROM {{schema}}.items i
+        LEFT JOIN {{schema}}.item_prices p
           ON p.reference_key = i.reference_key
          AND p.code = i.code
          AND p.region = :region
          AND p.regime = :regime
         WHERE i.reference_key = :reference_key
           AND (:cursor_code = '' OR i.code > :cursor_code)
-          AND (
-              :q = ''
-              OR to_tsvector('portuguese', i.description) @@ plainto_tsquery('portuguese', :q)
-              OR i.description_norm ILIKE :pattern
-              OR i.code ILIKE :pattern
-          )
-        ORDER BY i.code
+          AND ({pg_where})
+        ORDER BY {order_pg}
         LIMIT :fetch_limit OFFSET :eff_offset
     """
+    base_params = {
+        "reference_key": reference_key,
+        "region": region.upper(),
+        "regime": regime.upper(),
+        "cursor_code": cursor_code,
+        "fetch_limit": fetch_limit,
+        "eff_offset": eff_offset,
+        **sq_params,
+    }
     rows = query_base(
         bases_dir=settings.bases_dir,
         bases_pg_url=settings.bases_pg_url,
         source_key=source_key,
         sqlite_sql=sqlite_sql,
         pg_sql_template=pg_sql,
-        params={
-            "reference_key": reference_key,
-            "region": region.upper(),
-            "regime": regime.upper(),
-            "q": q_clean,
-            "pattern": pattern,
-            "cursor_code": cursor_code,
-            "fetch_limit": fetch_limit,
-            "eff_offset": eff_offset,
-        },
+        params=base_params,
         redis_url=settings.redis_url,
     )
-    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor))
+    total_count: int | None = None
+    if not cursor_code and eff_offset == 0:
+        cnt_rows = query_base(
+            bases_dir=settings.bases_dir,
+            bases_pg_url=settings.bases_pg_url,
+            source_key=source_key,
+            sqlite_sql=f"SELECT COUNT(*) AS cnt FROM items i WHERE i.reference_key = :reference_key AND ({sq_where})",
+            pg_sql_template=f"SELECT COUNT(*) AS cnt FROM {{schema}}.items i WHERE i.reference_key = :reference_key AND ({pg_where})",
+            params={"reference_key": reference_key, **sq_params},
+            redis_url=settings.redis_url,
+        )
+        if cnt_rows:
+            total_count = int(cnt_rows[0].get("cnt") or 0)
+    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor), total=total_count)
 
 
 @router.get("/api/bases/{source_key}/compositions")
@@ -331,12 +418,18 @@ def search_compositions(
     settings: Settings = Depends(get_settings),
 ):
     q_clean = q.strip()
-    pattern = f"%{norm_text(q_clean)}%"
+    q_norm = norm_text(q_clean)
+    tokens = tokenize_search_query(q_clean)
     cursor_code = decode_cursor(cursor) if cursor else ""
     fetch_limit = limit + 1
     eff_offset = 0 if cursor else offset
 
-    sqlite_sql = """
+    sq_where, sq_order, sq_params = _build_search_clauses("c", "p", "base_unit_cost", tokens, q_norm, is_pg=False)
+    pg_where, pg_order, _ = _build_search_clauses("c", "p", "base_unit_cost", tokens, q_norm, is_pg=True)
+    order_sqlite = "c.code" if cursor_code else sq_order
+    order_pg = "c.code" if cursor_code else pg_order
+
+    sqlite_sql = f"""
         SELECT c.code, c.description, c.unit, c.category,
                p.region, p.regime, p.locality, p.base_unit_cost, p.price_status, p.as_percent
         FROM compositions c
@@ -347,49 +440,57 @@ def search_compositions(
          AND p.regime = :regime
         WHERE c.reference_key = :reference_key
           AND (:cursor_code = '' OR c.code > :cursor_code)
-          AND (:q = '' OR c.description_norm LIKE :pattern OR c.code LIKE :pattern)
-        ORDER BY c.code
+          AND ({sq_where})
+        ORDER BY {order_sqlite}
         LIMIT :fetch_limit OFFSET :eff_offset
     """
-    pg_sql = """
+    pg_sql = f"""
         SELECT c.code, c.description, c.unit, c.category,
                p.region, p.regime, p.locality, p.base_unit_cost, p.price_status, p.as_percent
-        FROM {schema}.compositions c
-        LEFT JOIN {schema}.composition_prices p
+        FROM {{schema}}.compositions c
+        LEFT JOIN {{schema}}.composition_prices p
           ON p.reference_key = c.reference_key
          AND p.code = c.code
          AND p.region = :region
          AND p.regime = :regime
         WHERE c.reference_key = :reference_key
           AND (:cursor_code = '' OR c.code > :cursor_code)
-          AND (
-              :q = ''
-              OR to_tsvector('portuguese', c.description) @@ plainto_tsquery('portuguese', :q)
-              OR c.description_norm ILIKE :pattern
-              OR c.code ILIKE :pattern
-          )
-        ORDER BY c.code
+          AND ({pg_where})
+        ORDER BY {order_pg}
         LIMIT :fetch_limit OFFSET :eff_offset
     """
+    base_params = {
+        "reference_key": reference_key,
+        "region": region.upper(),
+        "regime": regime.upper(),
+        "cursor_code": cursor_code,
+        "fetch_limit": fetch_limit,
+        "eff_offset": eff_offset,
+        **sq_params,
+    }
     rows = query_base(
         bases_dir=settings.bases_dir,
         bases_pg_url=settings.bases_pg_url,
         source_key=source_key,
         sqlite_sql=sqlite_sql,
         pg_sql_template=pg_sql,
-        params={
-            "reference_key": reference_key,
-            "region": region.upper(),
-            "regime": regime.upper(),
-            "q": q_clean,
-            "pattern": pattern,
-            "cursor_code": cursor_code,
-            "fetch_limit": fetch_limit,
-            "eff_offset": eff_offset,
-        },
+        params=base_params,
         redis_url=settings.redis_url,
     )
-    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor))
+    total_count: int | None = None
+    if not cursor_code and eff_offset == 0:
+        cnt_rows = query_base(
+            bases_dir=settings.bases_dir,
+            bases_pg_url=settings.bases_pg_url,
+            source_key=source_key,
+            sqlite_sql=f"SELECT COUNT(*) AS cnt FROM compositions c WHERE c.reference_key = :reference_key AND ({sq_where})",
+            pg_sql_template=f"SELECT COUNT(*) AS cnt FROM {{schema}}.compositions c WHERE c.reference_key = :reference_key AND ({pg_where})",
+            params={"reference_key": reference_key, **sq_params},
+            redis_url=settings.redis_url,
+        )
+        if cnt_rows:
+            total_count = int(cnt_rows[0].get("cnt") or 0)
+    return _paginate_rows(rows, limit=limit, offset=offset, used_cursor=bool(cursor), total=total_count)
 
 
 @router.get("/api/bases/{source_key}/compositions/{code}/items")

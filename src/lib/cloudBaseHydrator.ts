@@ -145,6 +145,14 @@ export async function hydrateBudgetBasesFromCloud(
         });
         if (!hasPrice) {
           const compRes = await cachedJson<{
+            items?: Array<{
+              code: string;
+              description: string;
+              unit: string;
+              category?: string;
+              base_unit_cost?: string | null;
+              price_status?: string;
+            }>;
             results?: Array<{
               code: string;
               description: string;
@@ -155,7 +163,7 @@ export async function hydrateBudgetBasesFromCloud(
             }>;
           }>(`${baseUrl}/api/bases/${encodeURIComponent(sourceKey)}/compositions?${qs}`, token, fetcher);
 
-          const match = compRes?.results?.find((r) => String(r.code) === code);
+          const match = (compRes?.items ?? compRes?.results)?.find((r) => String(r.code) === code);
           if (match) {
             if (!ds.compositions.some((c) => c.code === code && c.reference_key === refKey)) {
               ds.compositions.push({
@@ -240,6 +248,14 @@ export async function hydrateBudgetBasesFromCloud(
           limit: "5",
         });
         const itemRes = await cachedJson<{
+          items?: Array<{
+            code: string;
+            description: string;
+            unit: string;
+            category?: string;
+            unit_price?: string | null;
+            price_status?: string;
+          }>;
           results?: Array<{
             code: string;
             description: string;
@@ -250,7 +266,7 @@ export async function hydrateBudgetBasesFromCloud(
           }>;
         }>(`${baseUrl}/api/bases/${encodeURIComponent(sourceKey)}/items?${qs}`, token, fetcher);
 
-        const match = itemRes?.results?.find((r) => String(r.code) === code);
+        const match = (itemRes?.items ?? itemRes?.results)?.find((r) => String(r.code) === code);
         if (match) {
           if (!ds.items.some((i) => i.code === code && i.reference_key === refKey)) {
             ds.items.push({

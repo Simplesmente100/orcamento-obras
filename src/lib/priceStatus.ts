@@ -53,11 +53,11 @@ export function getPriceStatusMeta(
     case "PUBLISHED_ZERO":
       return {
         status,
-        label: "Zero publicado",
-        shortLabel: "Zero pub.",
+        label: "Sem preço nesta UF",
+        shortLabel: "Sem preço UF",
         isUsable: true,
         tone: "zero",
-        description: "A base publicou explicitamente R$ 0,00 para este item.",
+        description: "A base oficial não possui preço positivo publicado para esta UF/regime.",
       };
     case "SEM_CUSTO":
       return {

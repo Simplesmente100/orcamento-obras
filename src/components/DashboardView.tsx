@@ -20,16 +20,22 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({ onboardingBanner }) => {
   const { budgets, activeBudget, setActiveBudgetId, setActiveTab, bases, importedBases, can } = useApp();
 
+  const isDemoBudget = (b: { id: string; name: string }) =>
+    b.id === "budget-demo-residencia-140m2" || b.name.includes("(Demo)");
+
   const summaries = budgets.map((b) => ({
     budget: b,
     summary: calculateBudget(b),
+    isDemo: isDemoBudget(b),
   }));
 
-  const totalPortfolio = summaries.reduce(
+  // U-009: não somar obra de demonstração nos indicadores reais da carteira
+  const realSummaries = summaries.filter((s) => !s.isDemo);
+  const totalPortfolio = realSummaries.reduce(
     (acc, s) => acc.plus(s.summary.totalWithBdi),
     new Decimal(0)
   );
-  const totalArea = summaries.reduce((acc, s) => acc.plus(d(s.budget.areaM2)), new Decimal(0));
+  const totalArea = realSummaries.reduce((acc, s) => acc.plus(d(s.budget.areaM2)), new Decimal(0));
   const avgCostPerM2 = totalArea.gt(0)
     ? totalPortfolio.div(totalArea).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
     : new Decimal(0);
