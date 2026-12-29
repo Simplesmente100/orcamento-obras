@@ -249,6 +249,16 @@ def load_catalog(
     else:
         data = json.loads(catalog_path.read_text(encoding="utf-8"))
 
+    for entry in data.get("bases", []):
+        if not isinstance(entry, dict):
+            continue
+        is_demo = bool(entry.get("is_demo", False))
+        origin = str(entry.get("origin_type") or ("DEMO" if is_demo else "OFFICIAL")).upper()
+        if origin not in ("OFFICIAL", "DEMO"):
+            origin = "DEMO" if is_demo else "OFFICIAL"
+        entry["origin_type"] = origin
+        entry["is_demo"] = origin == "DEMO"
+
     if cache is not None:
         cache.set(cache_key, data)
     return data

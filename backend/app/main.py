@@ -215,7 +215,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "checks": {
                 "database": {"ok": db_ok, "dialect": dialect},
                 "alembic": alembic_info,
-                "storage": {"ok": storage_ok, "mode": storage_mode},
+                "storage": {
+                    "ok": storage_ok,
+                    "mode": storage_mode,
+                    "ephemeral": storage_mode == "local_disk" and cfg.is_production,
+                    **(
+                        {"warning": "Armazenamento em disco efêmero (/tmp); configure S3/R2 para persistir mídia."}
+                        if storage_mode == "local_disk" and cfg.is_production
+                        else {}
+                    ),
+                },
                 "rate_limiter": app.state.rate_limiter.backend,
             },
         }
@@ -251,6 +260,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "email_provider": app.state.email_service.provider,
             "bases_catalog": {
                 "bases_count": len(catalog.get("bases", [])),
+                "official_bases_count": sum(1 for b in catalog.get("bases", []) if not b.get("is_demo")),
+                "demo_bases_count": sum(1 for b in catalog.get("bases", []) if b.get("is_demo")),
                 "updated_at": catalog.get("updated_at"),
                 "storage_mode": "postgres_multi_schema" if cfg.bases_pg_url else "sqlite_per_source",
             },
