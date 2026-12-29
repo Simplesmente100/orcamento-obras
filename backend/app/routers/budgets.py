@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
@@ -112,19 +112,71 @@ class ServerBackupRestoreInput(BaseModel):
 
 
 def _to_decimal(value: Any, default: str = "0") -> Decimal:
+    """Converte número ou string (inclusive formato pt-BR '1.234,56' / 'R$ 12.345,67') em Decimal."""
     if value is None or value == "":
         return Decimal(default)
     if isinstance(value, Decimal):
-        return value
+        return value if value.is_finite() else Decimal(default)
+    raw = str(value).strip()
+    if not raw or raw in ("-", "—"):
+        return Decimal(default)
+    normalized = raw.replace("R$", "").replace(" ", "").replace("\u00a0", "")
+    if "," in normalized and "." in normalized:
+        normalized = normalized.replace(".", "").replace(",", ".")
+    elif "," in normalized:
+        normalized = normalized.replace(",", ".")
     try:
-        s = str(value).strip().replace(",", ".")
-        return Decimal(s)
+        parsed = Decimal(normalized)
+        return parsed if parsed.is_finite() else Decimal(default)
     except (InvalidOperation, ValueError):
         return Decimal(default)
 
 
+def _extract_rounding_config(payload: dict[str, Any]) -> tuple[str, Decimal, Decimal]:
+    """Extrai configuração de arredondamento compatível com src/lib/budgetCalc.ts (HALF_UP/DOWN/UP)."""
+    raw_cfg = payload.get("roundingConfig") or payload.get("rounding_config") or {}
+    if not isinstance(raw_cfg, dict):
+        raw_cfg = {}
+    mode_str = str(raw_cfg.get("mode") or "HALF_UP").upper()
+    if mode_str == "DOWN":
+        r_mode = ROUND_DOWN
+    elif mode_str == "UP":
+        r_mode = ROUND_UP
+    else:
+        r_mode = ROUND_HALF_UP
+
+    def _safe_places(val: Any, fallback: int = 2) -> int:
+        try:
+            n = int(val)
+            return max(0, min(6, n))
+        except (TypeError, ValueError):
+            return fallback
+
+    unit_dec = _safe_places(raw_cfg.get("unitPriceDecimals", raw_cfg.get("unit_price_decimals", 2)), 2)
+    total_dec = _safe_places(raw_cfg.get("totalDecimals", raw_cfg.get("total_decimals", 2)), 2)
+    unit_q = Decimal(10) ** (-unit_dec)
+    total_q = Decimal(10) ** (-total_dec)
+    return r_mode, unit_q, total_q
+
+
+def _resolve_item_discount_percent(raw: dict[str, Any], group_discounts: dict[str, Any] | None) -> Decimal:
+    """Resolve desconto percentual do item ou do grupo/categoria, limitado a 100%."""
+    for key in ("discountPercent", "discount_percent"):
+        if key in raw and raw[key] is not None and raw[key] != "":
+            disc = _to_decimal(raw[key])
+            if disc > 0:
+                return min(disc, Decimal("100"))
+    if isinstance(group_discounts, dict):
+        cat = raw.get("category")
+        if cat is not None and str(cat) in group_discounts:
+            disc = _to_decimal(group_discounts[str(cat)])
+            if disc > 0:
+                return min(disc, Decimal("100"))
+    return Decimal("0")
+
+
 def _extract_bdi_rates(payload: dict[str, Any]) -> tuple[Decimal, Decimal]:
-    """Extrai BDI padrão e diferenciado suportando contrato frontend (bdiPadrao/bdiDiferenciado) e legado."""
+    """Extrai BDI padrão e diferenciado e rejeita valores negativos (nunca zera em silêncio)."""
     bdi_padrao = Decimal("0")
     for key in ("bdiPadrao", "bdi_padrao", "bdi_percent", "bdiPercent", "bdiRate", "bdi_rate"):
         if key in payload and payload[key] is not None:
@@ -141,7 +193,10 @@ def _extract_bdi_rates(payload: dict[str, Any]) -> tuple[Decimal, Decimal]:
             bdi_padrao = _to_decimal(bdi_obj)
 
     if bdi_padrao < 0:
-        bdi_padrao = Decimal("0")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="BDI padrão não pode ser negativo.",
+        )
 
     bdi_diff: Decimal | None = None
     for key in ("bdiDiferenciado", "bdi_diferenciado", "bdiDiff", "bdi_diff"):
@@ -151,7 +206,10 @@ def _extract_bdi_rates(payload: dict[str, Any]) -> tuple[Decimal, Decimal]:
     if bdi_diff is None:
         bdi_diff = bdi_padrao
     elif bdi_diff < 0:
-        bdi_diff = Decimal("0")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="BDI diferenciado não pode ser negativo.",
+        )
 
     return bdi_padrao, bdi_diff
 
@@ -197,6 +255,8 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
     bdi_padrao_pct, bdi_diff_pct = _extract_bdi_rates(payload)
     bdi_padrao_mult = Decimal("1") + (bdi_padrao_pct / Decimal("100"))
     bdi_diff_mult = Decimal("1") + (bdi_diff_pct / Decimal("100"))
+    r_mode, unit_q, total_q = _extract_rounding_config(payload)
+    group_discounts = payload.get("groupDiscounts") or payload.get("group_discounts")
     raw_stages = payload.get("stages")
     raw_items = payload.get("items")
 
@@ -229,16 +289,13 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
         description = str(raw.get("description") or raw.get("name") or "")
         unit = str(raw.get("unit") or raw.get("unidade") or "")[:32]
         qty = _to_decimal(raw.get("quantity") if "quantity" in raw else raw.get("qty"))
-        unit_price = _resolve_item_unit_price(raw)
-
-        if "total_price" in raw and raw["total_price"] is not None:
-            total_price = _to_decimal(raw["total_price"])
-        elif "totalPrice" in raw and raw["totalPrice"] is not None:
-            total_price = _to_decimal(raw["totalPrice"])
-        elif "total" in raw and raw["total"] is not None:
-            total_price = _to_decimal(raw["total"])
+        gross_unit_price = _resolve_item_unit_price(raw)
+        discount_pct = _resolve_item_discount_percent(raw, group_discounts)
+        if discount_pct > 0:
+            discount_mult = Decimal("1") - (discount_pct / Decimal("100"))
+            unit_price = (gross_unit_price * discount_mult).quantize(unit_q, rounding=r_mode)
         else:
-            total_price = (qty * unit_price).quantize(Decimal("0.0001"))
+            unit_price = gross_unit_price.quantize(unit_q, rounding=r_mode)
 
         use_diff_bdi = bool(raw.get("useDifferentiatedBdi") or raw.get("use_differentiated_bdi"))
         bdi_type = str(raw.get("bdiType") or raw.get("bdi_type") or ("DIFERENCIADO" if use_diff_bdi else "PADRAO")).upper()
@@ -248,7 +305,23 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
             item_bdi_mult = bdi_diff_mult
         else:
             item_bdi_mult = bdi_padrao_mult
-        item_total_with_bdi = (total_price * item_bdi_mult).quantize(Decimal("0.0001"))
+
+        # Regra CAIXA/TCU idêntica a src/lib/budgetCalc.ts:
+        # unitário com BDI arredondado em 2 casas ANTES de multiplicar pela quantidade.
+        unit_price_with_bdi = (unit_price * item_bdi_mult).quantize(unit_q, rounding=r_mode)
+
+        if "total_price" in raw and raw["total_price"] is not None:
+            total_price = _to_decimal(raw["total_price"]).quantize(total_q, rounding=r_mode)
+            item_total_with_bdi = (total_price * item_bdi_mult).quantize(total_q, rounding=r_mode)
+        elif "totalPrice" in raw and raw["totalPrice"] is not None:
+            total_price = _to_decimal(raw["totalPrice"]).quantize(total_q, rounding=r_mode)
+            item_total_with_bdi = (total_price * item_bdi_mult).quantize(total_q, rounding=r_mode)
+        elif "total" in raw and raw["total"] is not None:
+            total_price = _to_decimal(raw["total"]).quantize(total_q, rounding=r_mode)
+            item_total_with_bdi = (total_price * item_bdi_mult).quantize(total_q, rounding=r_mode)
+        else:
+            total_price = (unit_price * qty).quantize(total_q, rounding=r_mode)
+            item_total_with_bdi = (unit_price_with_bdi * qty).quantize(total_q, rounding=r_mode)
 
         raw_status = raw.get("price_status") or raw.get("priceStatus")
         if raw_status:
@@ -335,13 +408,13 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
         computed_bdi = stage_bdi_totals.get(st_code, computed_direct * bdi_padrao_mult)
         total_direct = (
             meta["explicit_direct"] if meta["explicit_direct"] is not None else computed_direct
-        ).quantize(Decimal("0.0001"))
+        ).quantize(total_q, rounding=r_mode)
         if meta["explicit_bdi"] is not None:
-            total_with_bdi = meta["explicit_bdi"].quantize(Decimal("0.0001"))
+            total_with_bdi = meta["explicit_bdi"].quantize(total_q, rounding=r_mode)
         elif meta["explicit_direct"] is not None:
-            total_with_bdi = (total_direct * bdi_padrao_mult).quantize(Decimal("0.0001"))
+            total_with_bdi = (total_direct * bdi_padrao_mult).quantize(total_q, rounding=r_mode)
         else:
-            total_with_bdi = computed_bdi.quantize(Decimal("0.0001"))
+            total_with_bdi = computed_bdi.quantize(total_q, rounding=r_mode)
         grand_direct += total_direct
         grand_bdi += total_with_bdi
         db.add(

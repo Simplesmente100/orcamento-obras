@@ -133,7 +133,7 @@ def test_1_1_budget_sync_round_trip_manual_price_and_bdi_contract(tmp_path: Path
     with app.state.session_factory() as db:
         st = db.execute(select(BudgetStage).where(BudgetStage.budget_id == "b-roundtrip-1")).scalar_one()
         assert float(st.total_direct) == pytest.approx(1150.00, abs=0.01)
-        assert float(st.total_with_bdi) == pytest.approx(1287.50, abs=0.01)
+        assert float(st.total_with_bdi) == pytest.approx(1288.00, abs=0.01)  # TCU HALF_UP: 1.50*1.25=1.88*100+1100
         items = db.execute(select(BudgetItem).where(BudgetItem.budget_id == "b-roundtrip-1")).scalars().all()
         by_code = {i.item_code: i for i in items}
         assert float(by_code["1379"].unit_price) == pytest.approx(1.50, abs=0.001)
