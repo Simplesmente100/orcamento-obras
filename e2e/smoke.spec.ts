@@ -1,11 +1,117 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 function encodeBase64Url(jsonObj: unknown): string {
   const bytes = Buffer.from(JSON.stringify(jsonObj), "utf-8");
   return bytes.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function prepareOnboardingSkipped(page: import("@playwright/test").Page) {
+function makeMockAuthResponse(overrides?: { fullName?: string; email?: string; orgName?: string }) {
+  return {
+    access_token: "e2e-mock-access-token",
+    refresh_token: "e2e-mock-refresh-token",
+    card_verification_mode: "MOCK_E2E",
+    card_brand: "VISA",
+    card_last4: "1111",
+    user: {
+      id: "user-e2e-1",
+      email: overrides?.email ?? "lucas@orcaobras.pro",
+      full_name: overrides?.fullName ?? "Eng. Lucas Moreira",
+    },
+    organization: {
+      id: "org-e2e-1",
+      name: overrides?.orgName ?? "Construtora Horizonte",
+      plan_key: "PRO",
+      subscription_status: "TRIALING",
+      trial_ends_at: "2027-01-04T23:59:59Z",
+      trial_days_remaining: 7,
+      trial_expired: false,
+    },
+    role: "OWNER",
+  };
+}
+
+async function mockBackendApi(page: Page) {
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    const method = req.method().toUpperCase();
+
+    if (path === "/api/health" || path.endsWith("/api/health")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "ok",
+          service: "orcaobras-api-mock",
+          version: "e2e",
+          database: { connected: true, dialect: "sqlite" },
+          bases_catalog: { bases_count: 2, updated_at: "2026-12-28T00:00:00Z", storage_mode: "memory" },
+        }),
+      });
+    }
+
+    if (path.endsWith("/api/v1/auth/login") && method === "POST") {
+      const body = req.postDataJSON?.() as { email?: string } | undefined;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(makeMockAuthResponse({ email: body?.email })),
+      });
+    }
+
+    if (path.endsWith("/api/v1/auth/register") && method === "POST") {
+      const body = req.postDataJSON?.() as {
+        email?: string;
+        full_name?: string;
+        organization_name?: string;
+      } | undefined;
+      return route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify(
+          makeMockAuthResponse({
+            email: body?.email,
+            fullName: body?.full_name,
+            orgName: body?.organization_name,
+          })
+        ),
+      });
+    }
+
+    if (path.endsWith("/api/v1/auth/me") || path.endsWith("/api/v1/auth/refresh")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(makeMockAuthResponse()),
+      });
+    }
+
+    if (path.endsWith("/api/v1/auth/logout")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+    }
+
+    if (path.endsWith("/api/v1/budgets") && method === "GET") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([]) });
+    }
+
+    if (path.includes("/api/v1/budgets") && (method === "POST" || method === "PUT" || method === "PATCH")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id: "budget-e2e-1", version: 1, updated_at: "2026-12-28T00:00:00Z" }),
+      });
+    }
+
+    if (path.endsWith("/api/v1/team") || path.endsWith("/api/v1/audit-logs") || path.includes("/api/v1/bases")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([]) });
+    }
+
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
+}
+
+async function prepareOnboardingSkipped(page: Page) {
   await page.addInitScript(() => {
     window.localStorage.setItem(
       "orcaobras_onboarding_v1",
@@ -20,67 +126,56 @@ async function prepareOnboardingSkipped(page: import("@playwright/test").Page) {
   });
 }
 
-async function signInViaDemo(page: import("@playwright/test").Page) {
+async function signInWithMockBackend(page: Page) {
+  await mockBackendApi(page);
   await prepareOnboardingSkipped(page);
   await page.goto("./");
+
   const entrarBtn = page.getByRole("button", { name: /^Entrar$/i }).first();
   await expect(entrarBtn).toBeVisible();
   await entrarBtn.click();
 
-  const demoBtn = page.getByRole("button", { name: /Acessar conta demonstração/i });
-  await expect(demoBtn).toBeVisible();
-  await demoBtn.click();
+  await page.locator("#auth-login-email").fill("lucas@orcaobras.pro");
+  await page.locator("#auth-login-pass").fill("engenharia2026");
+  await page.getByRole("button", { name: /Entrar na minha conta/i }).click();
 
   await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toBeVisible();
 }
 
-async function clickSidebarNav(page: import("@playwright/test").Page, labelPattern: RegExp) {
+async function clickSidebarNav(page: Page, labelPattern: RegExp) {
   const btn = page.locator("aside nav").getByRole("button", { name: labelPattern }).first();
   await btn.scrollIntoViewIfNeeded();
   await btn.click();
 }
 
-test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => {
-  test("1. Home pública exibe Landing Page limpa (sem planilha/sidebar), abre AuthView e captura screenshots 1440x900", async ({ page }) => {
+test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () => {
+  test("1. Home pública exibe Landing Page limpa (sem planilha/sidebar), abre AuthView, faz login/logout com mock local", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
+    await mockBackendApi(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await prepareOnboardingSkipped(page);
-    // Simulate a legacy flag to prove it NEVER bypasses login
     await page.addInitScript(() => {
       window.localStorage.setItem("orcaobras_entered_app_v1", "1");
     });
 
     await page.goto("./");
 
-    // Must show clean Landing Page, NOT workspace sidebar or EAP spreadsheet
     await expect(page.getByRole("heading", { name: /Orçamentos de obras com precisão de engenharia/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toHaveCount(0);
     await expect(page.locator("table")).toHaveCount(0);
 
-    // Capture desktop screenshot of new Landing Page
-    await page.screenshot({ path: "/workspace/orcamento-obras/e2e-landing.png", fullPage: false });
-
-    // Open dedicated Login screen
     await page.getByRole("button", { name: /^Entrar$/i }).first().click();
-    await expect(page.getByRole("heading", { name: /Acesse sua conta/i })).toBeVisible();
+    await expect(page.locator("#auth-login-email")).toBeVisible();
 
-    // Capture desktop screenshot of dedicated Login Screen
-    await page.screenshot({ path: "/workspace/orcamento-obras/e2e-login.png", fullPage: false });
-
-    // Create a real local account via Register tab and verify login unlocks workspace
-    await page.getByRole("button", { name: /^Criar conta$/i }).click();
-    await page.getByLabel(/Nome completo/i).fill("Eng. Lucas Moreira");
-    await page.getByLabel(/E-mail profissional/i).fill("lucas@orcaobras.pro");
-    await page.getByLabel(/Empresa ou CREA/i).fill("Construtora Horizonte");
-    await page.getByLabel(/^Senha/i).fill("engenharia2026");
-    await page.getByRole("button", { name: /Criar conta gratuita/i }).click();
+    await page.locator("#auth-login-email").fill("lucas@orcaobras.pro");
+    await page.locator("#auth-login-pass").fill("engenharia2026");
+    await page.getByRole("button", { name: /Entrar na minha conta/i }).click();
 
     await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toBeVisible();
     await expect(page.getByText("Eng. Lucas Moreira")).toBeVisible();
 
-    // Clicking Sair logs out and returns to Landing Page
     await page.getByRole("button", { name: /^Sair$/i }).click();
     await expect(page.getByRole("heading", { name: /Orçamentos de obras com precisão de engenharia/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Planilha EAP \/ WBS/i })).toHaveCount(0);
@@ -91,7 +186,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => 
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await signInViaDemo(page);
+    await signInWithMockBackend(page);
     await clickSidebarNav(page, /Planilha EAP \/ WBS/i);
 
     await expect(page.getByText(/Serviços Preliminares|Infraestrutura|Supraestrutura/i).first()).toBeVisible();
@@ -103,7 +198,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => 
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await signInViaDemo(page);
+    await signInWithMockBackend(page);
     await clickSidebarNav(page, /Paramétrico CUB/i);
 
     await expect(page.getByRole("heading", { name: /Paramétrico.*CUB/i })).toBeVisible();
@@ -118,7 +213,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => 
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await signInViaDemo(page);
+    await signInWithMockBackend(page);
     await clickSidebarNav(page, /Valor Agregado \(EVM\)/i);
 
     await expect(page.getByText(/Análise de Valor Agregado \(EVM\)/i)).toBeVisible();
@@ -132,7 +227,7 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => 
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await signInViaDemo(page);
+    await signInWithMockBackend(page);
     await clickSidebarNav(page, /Propostas \/ Concorrência/i);
 
     await expect(page.getByText(/Propostas|Concorrência|Mapa Comparativo/i).first()).toBeVisible();
@@ -196,8 +291,8 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => 
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await signInViaDemo(page);
-    const themeBtn = page.getByRole("button", { name: "Alternar tema", exact: true });
+    await signInWithMockBackend(page);
+    const themeBtn = page.getByRole("button", { name: /Alternar tema claro ou escuro/i });
     await expect(themeBtn).toBeVisible();
 
     const initialDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
@@ -208,6 +303,64 @@ test.describe("OrçaObras Pro — E2E Smoke Suite (Landing + Auth Gate)", () => 
       afterClick = await page.evaluate(() => document.documentElement.classList.contains("dark"));
     }
     expect(afterClick).not.toBe(initialDark);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("8. BDI & Encargos exibe fórmula TCU (Acórdão 2622/2013) e componentes", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /BDI/i);
+
+    await expect(page.getByText(/2622\/2013|BDI/i).first()).toBeVisible();
+    await expect(page.getByText(/Administração Central|Lucro|Tributos/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("9. Curva ABC exibe classificação de itens/insumos (Classes A, B, C)", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Curva ABC/i);
+
+    await expect(page.getByText(/Curva ABC/i).first()).toBeVisible();
+    await expect(page.getByText(/Classe A|Faixa A|Acumulado/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("10. Cronograma Físico-Financeiro renderiza distribuição mensal e totais", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Cronograma/i);
+
+    await expect(page.getByText(/Cronograma/i).first()).toBeVisible();
+    await expect(page.getByText(/Mês 1|Mês|Total/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("11. Medições (Boletins) renderiza controle de medição de obra", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Medições/i);
+
+    await expect(page.getByText(/Medição|Boletim/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("12. Auditoria Automática renderiza verificações de integridade do orçamento", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Auditoria/i);
+
+    await expect(page.getByText(/Auditoria/i).first()).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });
