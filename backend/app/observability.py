@@ -30,6 +30,51 @@ def set_request_actor(user_id: str | None, org_id: str | None) -> None:
     org_id_var.set(org_id)
 
 
+
+SENSITIVE_FIELD_PATTERNS = (
+    "card_number",
+    "card_cvv",
+    "card_exp",
+    "card_holder",
+    "card_",
+    "cvv",
+    "cvc",
+    "pan",
+    "password",
+    "senha",
+    "cpf",
+    "phone",
+    "telefone",
+    "token",
+    "secret",
+    "authorization",
+    "cookie",
+    "api_key",
+    "apikey",
+)
+
+
+def is_sensitive_field(field_name: str) -> bool:
+    low = str(field_name or "").strip().lower()
+    return any(p in low for p in SENSITIVE_FIELD_PATTERNS)
+
+
+def scrub_sensitive_data(obj: object) -> object:
+    """Redige recursivamente qualquer campo sensível (PCI/PII/credenciais) antes de logs ou Sentry."""
+    if isinstance(obj, dict):
+        return {
+            k: ("[REDACTED]" if is_sensitive_field(str(k)) else scrub_sensitive_data(v))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [scrub_sensitive_data(item) for item in obj]
+    return obj
+
+
+def _sentry_before_send(event: dict, _hint: dict) -> dict:
+    return scrub_sensitive_data(event)  # type: ignore[return-value]
+
+
 def init_sentry(dsn: str | None, environment: str = "dev") -> bool:
     """Inicializa Sentry opcionalmente quando SENTRY_DSN está configurado e sentry-sdk instalado."""
     if not dsn or not dsn.strip():
@@ -42,6 +87,7 @@ def init_sentry(dsn: str | None, environment: str = "dev") -> bool:
             environment=environment,
             traces_sample_rate=0.1,
             send_default_pii=False,
+            before_send=_sentry_before_send,
         )
         return True
     except ImportError:

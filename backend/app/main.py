@@ -1,11 +1,13 @@
 """Aplicação FastAPI SaaS Comercial — OrçaObras Pro (Sprint B1)."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Callable
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 
@@ -13,7 +15,7 @@ from .bases_service import load_catalog
 from .config import Settings, load_settings, validate_production_settings
 from .database import Base, build_engine, build_session_factory, check_alembic_status, check_db_health
 from .email_service import EmailService
-from .observability import MetricsRegistry, RequestContextMiddleware, init_sentry
+from .observability import MetricsRegistry, RequestContextMiddleware, init_sentry, is_sensitive_field
 from .routers import assistant, audit, auth, bases, billing, budgets, jobs, media, organizations, portal, webhooks
 from .security import AuthRateLimiter, RateLimiter
 from .storage import MediaStorage
@@ -129,6 +131,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     app.add_middleware(RequestContextMiddleware, metrics=metrics)
+
+    _VALIDATION_MSG_PT = {
+        "missing": "Campo obrigatório ausente.",
+        "string_too_short": "Valor muito curto para este campo.",
+        "string_too_long": "Valor excede o tamanho máximo permitido.",
+        "string_pattern_mismatch": "Formato inválido para este campo.",
+        "int_parsing": "Informe um número inteiro válido.",
+        "float_parsing": "Informe um número válido.",
+        "bool_parsing": "Informe um valor booleano válido.",
+        "json_invalid": "Corpo JSON inválido.",
+        "value_error": "Valor inválido para este campo.",
+        "extra_forbidden": "Campo não permitido.",
+    }
+
+    @app.exception_handler(RequestValidationError)
+    async def sanitized_validation_exception_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        """Nunca ecoa 'input' ou valores brutos (PAN, CVV, senha, CPF, telefone, tokens) em respostas 422."""
+        sanitized_errors: list[dict[str, object]] = []
+        for err in exc.errors():
+            raw_loc = list(err.get("loc") or [])
+            err_type = str(err.get("type") or "validation_error")
+            field_label = str(raw_loc[-1]) if raw_loc else "payload"
+            pt_msg = _VALIDATION_MSG_PT.get(err_type)
+            if not pt_msg:
+                pt_msg = (
+                    "Valor inválido para campo sensível."
+                    if is_sensitive_field(field_label)
+                    else "Dados inválidos na requisição."
+                )
+            sanitized_errors.append(
+                {
+                    "loc": raw_loc,
+                    "field": field_label,
+                    "type": err_type,
+                    "msg": pt_msg,
+                }
+            )
+        return JSONResponse(status_code=422, content={"detail": sanitized_errors})
+
+    @app.exception_handler(Exception)
+    async def sanitized_unhandled_exception_handler(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        """Impede vazamento de stack traces ou payloads sensíveis em respostas 500."""
+        logger.error(
+            json.dumps(
+                {
+                    "event": "unhandled_exception",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "error_type": type(exc).__name__,
+                }
+            )
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Erro interno inesperado no servidor."},
+        )
+
 
     @app.get("/healthz", tags=["system"])
     def healthz():
