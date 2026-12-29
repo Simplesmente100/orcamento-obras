@@ -121,7 +121,7 @@ export const ContaEquipeView: React.FC = () => {
       setSyncMessage(
         summary.mode === "CLOUD"
           ? `Sincronizado: ${summary.pushedCount} enviado(s), ${summary.pulledCount} baixado(s), ${summary.conflicts.length} conflito(s).`
-          : "Modo Local ativo — dados salvos em IndexedDB neste navegador."
+          : "Modo Local ativo — dados salvos localmente neste navegador."
       );
     } catch (err) {
       setSyncMessage(err instanceof Error ? `Erro na sincronização: ${err.message}` : "Erro ao sincronizar.");

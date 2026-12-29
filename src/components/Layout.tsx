@@ -41,7 +41,6 @@ import {
   Sun,
   Users,
   Wallet,
-  Wifi,
   WifiOff,
   X,
 } from "lucide-react";
@@ -66,23 +65,23 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, group: "Principal" },
   { id: "orcamentos", label: "Obras / Orçamentos", icon: FolderKanban, group: "Principal" },
-  { id: "planilha", label: "Planilha EAP / WBS", icon: FileSpreadsheet, group: "Engenharia" },
+  { id: "planilha", label: "Planilha Orçamentária", icon: FileSpreadsheet, group: "Engenharia" },
   { id: "integridade", label: "Painel de Integridade", icon: ShieldCheck, group: "Engenharia" },
   { id: "auditoria-auto", label: "Auditoria", icon: FileSearch, group: "Engenharia" },
   { id: "assistente", label: "Assistente", icon: Bot, group: "Engenharia" },
   { id: "parametrico-cub", label: "Paramétrico CUB", icon: Ruler, group: "Engenharia" },
   { id: "bim", label: "Quantitativos BIM/CAD", icon: Boxes, group: "Engenharia" },
-  { id: "composicoes", label: "Composições (CPU)", icon: Layers, group: "Engenharia" },
-  { id: "bdi", label: "BDI (TCU 2622/2013)", icon: Calculator, group: "Engenharia" },
+  { id: "composicoes", label: "Composições", icon: Layers, group: "Engenharia" },
+  { id: "bdi", label: "BDI", icon: Calculator, group: "Engenharia" },
   { id: "encargos", label: "Encargos Sociais", icon: Percent, group: "Engenharia" },
   { id: "curva-abc", label: "Curva ABC", icon: BarChart3, group: "Controle" },
-  { id: "cronograma", label: "Cronograma (MS Project)", icon: CalendarClock, group: "Controle" },
-  { id: "gantt", label: "Gantt / Caminho Crítico", icon: CalendarRange, group: "Controle" },
-  { id: "medicoes", label: "Medições & Aditivos", icon: ClipboardCheck, group: "Controle" },
-  { id: "rdo", label: "Diário de Obra (RDO)", icon: ClipboardList, group: "Controle" },
-  { id: "compras", label: "Compras & Cotações", icon: ShoppingCart, group: "Controle" },
+  { id: "cronograma", label: "Cronograma", icon: CalendarClock, group: "Controle" },
+  { id: "gantt", label: "Gantt", icon: CalendarRange, group: "Controle" },
+  { id: "medicoes", label: "Medições e Aditivos", icon: ClipboardCheck, group: "Controle" },
+  { id: "rdo", label: "Diário de Obra", icon: ClipboardList, group: "Controle" },
+  { id: "compras", label: "Compras e Cotações", icon: ShoppingCart, group: "Controle" },
   { id: "financeiro", label: "Financeiro da Obra", icon: Wallet, group: "Controle" },
-  { id: "evm", label: "Valor Agregado (EVM)", icon: Activity, group: "Controle" },
+  { id: "evm", label: "Valor Agregado", icon: Activity, group: "Controle" },
   { id: "propostas", label: "Propostas / Concorrência", icon: Scale, group: "Controle" },
   { id: "bases", label: "Bases de Dados", icon: Database, group: "Sistema" },
   { id: "comparador-bases", label: "Comparador de Bases", icon: ArrowLeftRight, group: "Sistema" },
@@ -349,17 +348,15 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium border ${
-                pwa.isOnline
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
-                  : "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700"
-              }`}
-              title={netMeta.description}
-            >
-              {pwa.isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">{netMeta.shortLabel}</span>
-            </span>
+            {!pwa.isOnline && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium border bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700"
+                title={netMeta.description}
+              >
+                <WifiOff className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{netMeta.shortLabel}</span>
+              </span>
+            )}
 
             <button
               type="button"

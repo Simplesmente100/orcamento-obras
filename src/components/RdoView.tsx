@@ -176,7 +176,7 @@ export const RdoView: React.FC = () => {
   const isLocked = !canWrite || selected?.status === "ASSINADO";
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 max-w-full overflow-x-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold text-slate-900 dark:text-white">
@@ -184,7 +184,7 @@ export const RdoView: React.FC = () => {
             Diário de Obras Digital (RDO)
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            PWA offline, clima, equipes/horas, equipamentos, fotos no IndexedDB, mapa OpenStreetMap/GPS, ocorrências e PDF.
+            Registro offline, clima, equipes/horas, equipamentos, fotos salvas no dispositivo, mapa GPS, ocorrências e PDF.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

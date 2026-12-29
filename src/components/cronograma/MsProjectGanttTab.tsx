@@ -420,7 +420,7 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
             onScroll={handleLeftScroll}
             className="max-h-[580px] overflow-auto"
           >
-            <table className="w-full min-w-[780px] border-collapse text-xs">
+            <table className="w-full min-w-[830px] border-collapse text-xs">
               <thead className="sticky top-0 z-20 bg-slate-900 text-white">
                 <tr style={{ height: `${HEADER_HEIGHT}px` }}>
                   <th className="w-8 border-r border-slate-700 px-1.5 text-center font-semibold">#</th>
@@ -441,7 +441,7 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
                     Predec.
                   </th>
                   <th className="w-12 border-r border-slate-700 px-1 text-center font-semibold">%</th>
-                  <th className="w-24 border-r border-slate-700 px-1.5 text-right font-semibold">
+                  <th className="w-32 min-w-[120px] border-r border-slate-700 px-2 text-right font-semibold whitespace-nowrap">
                     Custo (R$)
                   </th>
                   <th className="w-20 border-r border-slate-700 px-1.5 text-left font-semibold">

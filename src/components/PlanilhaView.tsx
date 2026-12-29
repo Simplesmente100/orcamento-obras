@@ -1239,7 +1239,7 @@ export const PlanilhaView: React.FC = () => {
                 <th className="w-16 px-2 py-2.5">Item</th>
                 <th className="w-24 px-2 py-2.5">Fonte / Ref</th>
                 <th className="w-24 px-2 py-2.5">Código</th>
-                <th className="px-2 py-2.5">Descrição do Serviço / Insumo</th>
+                <th className="min-w-[260px] px-2 py-2.5">Descrição do Serviço / Insumo</th>
                 <th className="w-14 px-2 py-2.5 text-center">Un.</th>
                 <th className="w-28 px-2 py-2.5 text-right">Quant.</th>
                 <th className="w-32 px-2 py-2.5 text-right">Unit. s/ BDI</th>

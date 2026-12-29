@@ -358,7 +358,7 @@ export const CronogramaView: React.FC = () => {
             {formatBRL(kpis.totalCost)}
           </div>
           <div className="text-[11px] text-slate-500">
-            {kpis.leafTaskCount} tarefas • {kpis.milestoneCount} marcos
+            {kpis.leafTaskCount} {kpis.leafTaskCount === 1 ? "tarefa" : "tarefas"} • {kpis.milestoneCount} {kpis.milestoneCount === 1 ? "marco" : "marcos"}
           </div>
         </div>
 
@@ -369,6 +369,9 @@ export const CronogramaView: React.FC = () => {
           </div>
           <div className="mt-1 text-lg font-bold text-blue-700 tabular-nums">
             {formatNumber(kpis.globalPercentComplete, 1)}%
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Atualizado ao sincronizar Medições ou RDO
           </div>
           <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
             <div
