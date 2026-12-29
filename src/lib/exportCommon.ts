@@ -323,7 +323,7 @@ export function resolveExportHeaderMeta(
       "",
     baseReferencia:
       budget.defaultSourceKey.toUpperCase() +
-      " (" + budget.defaultReferenceKey + ") • " +
+      " (" + (budget.defaultReferenceKey || "Atual") + ") • " +
       budget.defaultRegion + " • " + budget.defaultRegime,
     empresaRazaoSocial: company.razaoSocial || "OrçaObras Pro Engenharia",
     empresaCnpj: company.cnpj || "",

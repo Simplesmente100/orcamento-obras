@@ -85,3 +85,18 @@ export function normSearch(value: string): string {
     .trim()
     .toUpperCase();
 }
+
+/**
+ * Validação estrita de entrada numérica (A-CALC-008): rejeita texto inválido em vez de converter
+ * silenciosamente para 0, usando tryDecimal().
+ */
+export function parseStrictDecimal(
+  value: string | number | null | undefined,
+  fieldLabel = "valor"
+): { ok: true; value: Decimal } | { ok: false; error: string } {
+  const parsed = tryDecimal(value);
+  if (!parsed) {
+    return { ok: false, error: `${fieldLabel} inválido: informe um número válido.` };
+  }
+  return { ok: true, value: parsed };
+}

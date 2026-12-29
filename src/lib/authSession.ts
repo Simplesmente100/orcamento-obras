@@ -417,3 +417,165 @@ export function getUserInitials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
+
+const PBKDF2_PREFIX = "pbkdf2_sha256";
+const PBKDF2_ITERATIONS = 100_000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(Math.floor(hex.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * Hash seguro WebCrypto PBKDF2-SHA256 com salt aleatório por conta para modo local offline (A-SEC-007).
+ */
+export async function hashPasswordLocalSecure(
+  password: string,
+  saltHex?: string
+): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error("WebCrypto SubtleCrypto indisponível neste ambiente.");
+  }
+  const saltBytes = saltHex
+    ? hexToBytes(saltHex)
+    : globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: saltBytes as BufferSource,
+      iterations: PBKDF2_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  return `${PBKDF2_PREFIX}$${PBKDF2_ITERATIONS}$${bytesToHex(saltBytes)}$${bytesToHex(new Uint8Array(derived))}`;
+}
+
+export async function verifyPasswordLocalSecure(
+  email: string,
+  password: string,
+  storedHash: string
+): Promise<{ valid: boolean; needsMigration: boolean }> {
+  if (storedHash.startsWith(`${PBKDF2_PREFIX}$`)) {
+    const parts = storedHash.split("$");
+    if (parts.length !== 4) return { valid: false, needsMigration: false };
+    const [, iterStr, saltHex, expectedHex] = parts;
+    const iterations = Number(iterStr);
+    if (!Number.isFinite(iterations) || iterations < 10_000) {
+      return { valid: false, needsMigration: false };
+    }
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return { valid: false, needsMigration: false };
+    const keyMaterial = await subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+    const derived = await subtle.deriveBits(
+      {
+        name: "PBKDF2",
+        salt: hexToBytes(saltHex) as BufferSource,
+        iterations,
+        hash: "SHA-256",
+      },
+      keyMaterial,
+      256
+    );
+    const actualHex = bytesToHex(new Uint8Array(derived));
+    return { valid: constantTimeEqual(actualHex, expectedHex), needsMigration: false };
+  }
+
+  // Compatibilidade retroativa com hash legado FNV-1a (l1_...) -> marca para migração transparente
+  const legacyExpected = hashPasswordLocal(email, password);
+  return {
+    valid: constantTimeEqual(storedHash, legacyExpected),
+    needsMigration: true,
+  };
+}
+
+export async function registerLocalAccountAsync(
+  input: RegisterLocalInput,
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null
+): Promise<AuthResult> {
+  const res = registerLocalAccount(input, storage);
+  if (!res.ok) return res;
+  const accounts = loadLocalAccounts(storage);
+  const email = normalizeEmail(input.email);
+  const secureHash = await hashPasswordLocalSecure(input.password);
+  const updated = accounts.map((acc) =>
+    normalizeEmail(acc.email) === email ? { ...acc, passwordHash: secureHash } : acc
+  );
+  saveLocalAccounts(updated, storage);
+  return res;
+}
+
+export async function loginLocalAccountAsync(
+  input: LoginLocalInput,
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null
+): Promise<AuthResult> {
+  const email = normalizeEmail(input.email);
+  const password = input.password;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: "Informe um e-mail válido." };
+  }
+  if (!password) {
+    return { ok: false, error: "Informe sua senha." };
+  }
+  const accounts = loadLocalAccounts(storage);
+  const existing = accounts.find((acc) => normalizeEmail(acc.email) === email);
+  if (!existing) {
+    return {
+      ok: false,
+      error: "Conta não encontrada neste navegador. Crie sua conta gratuita ou acesse a conta demonstração.",
+    };
+  }
+  const check = await verifyPasswordLocalSecure(email, password, existing.passwordHash);
+  if (!check.valid) {
+    return { ok: false, error: "E-mail ou senha incorretos." };
+  }
+  if (check.needsMigration) {
+    const upgraded = await hashPasswordLocalSecure(password);
+    const updated = accounts.map((acc) =>
+      acc.id === existing.id ? { ...acc, passwordHash: upgraded } : acc
+    );
+    saveLocalAccounts(updated, storage);
+  }
+  const session: AuthSession = {
+    id: existing.id,
+    name: existing.name,
+    email: existing.email,
+    company: existing.company,
+    creaCau: existing.creaCau,
+    mode: "local",
+    createdAt: new Date().toISOString(),
+  };
+  saveAuthSession(session, storage);
+  return { ok: true, session };
+}

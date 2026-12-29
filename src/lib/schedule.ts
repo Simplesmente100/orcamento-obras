@@ -36,7 +36,7 @@ export function calculateSchedule(budget: Budget): ScheduleSummary {
   const hundred = new Decimal(100);
 
   const stageRows: ScheduleStageRow[] = rootStages.map((st) => {
-    const rawArr = budget.schedule[st.stage.id] ?? [];
+    const rawArr = (budget.schedule ?? {})[st.stage.id] ?? [];
     const monthlyPercents: Decimal[] = [];
     const monthlyValues: Decimal[] = [];
     let sumPercent = new Decimal(0);
