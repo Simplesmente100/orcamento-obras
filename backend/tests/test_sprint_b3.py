@@ -40,8 +40,6 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
         "asaas_api_key": None,
         "asaas_api_url": "https://api.asaas.com/v3",
         "asaas_webhook_token": "test-asaas-token",
-        "stripe_secret_key": None,
-        "stripe_webhook_secret": "whsec_test_secret",
         "app_base_url": "https://simplesmente100.github.io/orcamento-obras",
         "media_local_dir": tmp_path / "media",
         "email_provider": "dev",

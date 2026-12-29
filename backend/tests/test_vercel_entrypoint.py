@@ -31,7 +31,6 @@ def test_vercel_production_cold_start_with_bundled_bases(tmp_path: Path, monkeyp
     monkeypatch.setenv("ORCAOBRAS_REQUIRE_S3_IN_PROD", "false")
     monkeypatch.setenv("JWT_SECRET", "a" * 64)
     monkeypatch.setenv("ASAAS_WEBHOOK_TOKEN", "b" * 48)
-    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_" + "c" * 48)
     monkeypatch.setenv("CORS_ORIGINS", "https://simplesmente100.github.io")
     monkeypatch.setenv("MEDIA_LOCAL_DIR", str(tmp_path / "media"))
 

@@ -37,7 +37,6 @@ def test_a_sync_003_readyz_flags_ephemeral_local_disk_in_production(tmp_path):
         s3_bucket=None,
         jwt_secret="test-production-jwt-secret-with-more-than-32-bytes-ok",
         asaas_webhook_token="test-prod-asaas-webhook-token-ok",
-        stripe_webhook_secret="whsec_test_prod_stripe_webhook_secret_ok",
         cors_origins=["https://simplesmente100.github.io"],
     )
     app = create_app(prod_ephemeral)

@@ -133,7 +133,6 @@ export interface RegisterCloudInput {
   cardExpMonth?: number;
   cardExpYear?: number;
   cardCvv?: string;
-  stripeSetupIntentId?: string;
   deviceFingerprint?: string;
   cnpj?: string;
 }
@@ -156,7 +155,6 @@ export async function registerCloudAccount(
       card_exp_month: input.cardExpMonth ?? null,
       card_exp_year: input.cardExpYear ?? null,
       card_cvv: input.cardCvv || null,
-      stripe_setup_intent_id: input.stripeSetupIntentId || null,
       device_fingerprint: input.deviceFingerprint || null,
       cnpj: input.cnpj || null,
     }),

@@ -45,10 +45,10 @@ Para bancos completos muito grandes, consulte [`backend/README.md`](./backend/RE
 - **Campos de formulário:** atributos `autoComplete` padronizados (`cc-name`, `cc-number`, `cc-exp`, `cc-csc`).
 
 ### Passo a passo para fechar definitivamente A-SEC-002 (tokenização no navegador — PCI SAQ-A)
-Assim que as chaves do gateway (**Stripe** ou **Asaas**) estiverem provisionadas:
-1. Configure na Vercel (`orcaobras-api`): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (ou credenciais Asaas) e no build do frontend `VITE_STRIPE_PUBLISHABLE_KEY`.
-2. No `src/components/AuthView.tsx`, substitua os inputs nativos de cartão pelo **Stripe Elements** (`CardElement` / `PaymentElement`) usando o `client_secret` retornado por `POST /api/v1/auth/card-setup-intent` (`stripe.confirmCardSetup`), enviando apenas `stripe_setup_intent_id` para `POST /api/v1/auth/register`.
-3. No backend (`backend/app/routers/auth.py`), torne `stripe_setup_intent_id` obrigatório em produção e remova os campos `card_number` e `card_cvv` de `RegisterInput`, eliminando totalmente o trânsito de PAN/CVV pela API própria.
+Assim que a chave do gateway (**Asaas**) estiver provisionada:
+1. Configure na Vercel (`orcaobras-api`): `ASAAS_API_KEY` e `ASAAS_WEBHOOK_TOKEN`. O Asaas processa cartão, Pix (qualquer valor) e boleto.
+2. Para eliminar o trânsito de PAN/CVV pela API própria, a tokenização do cartão deve ocorrer no navegador ou em uma página de pagamento hospedada pelo Asaas, enviando ao backend apenas o token do cartão.
+3. No backend (`backend/app/routers/auth.py`), torne o token do cartão do Asaas obrigatório em produção e remova os campos `card_number` e `card_cvv` de `RegisterInput`, eliminando totalmente o trânsito de PAN/CVV pela API própria.
 
 ## E-mail Transacional — Resend / SMTP (A2-INFRA-001)
 

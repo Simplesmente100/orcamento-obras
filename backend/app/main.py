@@ -73,7 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="4.3.0",
         description=(
             "Plataforma SaaS multi-tenant de orçamentação de obras com autenticação JWT com rotação de refresh tokens, "
-            "RBAC, trilha de auditoria, cobrança Asaas/Stripe idempotente, storage S3/R2, e-mail em fila "
+            "RBAC, trilha de auditoria, cobrança Asaas idempotente, storage S3/R2, e-mail em fila "
             "e bases oficiais isoladas por source_key."
         ),
     )
@@ -99,7 +99,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Content-Type",
             "X-Request-ID",
             "asaas-access-token",
-            "stripe-signature",
         ],
         expose_headers=["X-Request-ID"],
     )

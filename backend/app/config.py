@@ -9,7 +9,6 @@ from .database import resolve_database_url
 
 DEFAULT_JWT_SECRET = "dev-insecure-change-in-production-orcaobras-pro-secret-key"
 DEFAULT_ASAAS_WEBHOOK_TOKEN = "dev-asaas-webhook-token"
-DEFAULT_STRIPE_WEBHOOK_SECRET = "whsec_dev_orcaobras_test"
 
 
 @dataclass(frozen=True)
@@ -25,8 +24,6 @@ class Settings:
     asaas_api_key: str | None
     asaas_api_url: str
     asaas_webhook_token: str
-    stripe_secret_key: str | None
-    stripe_webhook_secret: str
     app_base_url: str
     # Sprint 6C — Object Storage (S3 / Cloudflare R2 / local fallback)
     s3_bucket: str | None = None
@@ -50,7 +47,6 @@ class Settings:
     require_s3_in_production: bool = True
     redis_url: str | None = None
     trusted_proxies: tuple[str, ...] = ("127.0.0.1", "::1")
-    stripe_webhook_tolerance_seconds: int = 300
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_pool_recycle: int = 1800
@@ -95,10 +91,6 @@ def validate_production_settings(settings: Settings) -> None:
     asaas_tok = (settings.asaas_webhook_token or "").strip()
     if not asaas_tok or asaas_tok == DEFAULT_ASAAS_WEBHOOK_TOKEN or "troque" in asaas_tok.lower():
         errors.append("ASAAS_WEBHOOK_TOKEN não pode usar o valor padrão de desenvolvimento em produção")
-
-    stripe_sec = (settings.stripe_webhook_secret or "").strip()
-    if not stripe_sec or stripe_sec == DEFAULT_STRIPE_WEBHOOK_SECRET or "troque" in stripe_sec.lower():
-        errors.append("STRIPE_WEBHOOK_SECRET não pode usar o valor padrão de desenvolvimento em produção")
 
     cleaned_origins = [o.strip() for o in (settings.cors_origins or []) if o.strip()]
     if not cleaned_origins or "*" in cleaned_origins:
@@ -153,8 +145,6 @@ def load_settings() -> Settings:
         asaas_api_key=os.environ.get("ASAAS_API_KEY") or None,
         asaas_api_url=asaas_api_url,
         asaas_webhook_token=os.environ.get("ASAAS_WEBHOOK_TOKEN", DEFAULT_ASAAS_WEBHOOK_TOKEN),
-        stripe_secret_key=os.environ.get("STRIPE_SECRET_KEY") or None,
-        stripe_webhook_secret=os.environ.get("STRIPE_WEBHOOK_SECRET", DEFAULT_STRIPE_WEBHOOK_SECRET),
         app_base_url=os.environ.get("ORCAOBRAS_APP_URL", "https://simplesmente100.github.io/orcamento-obras"),
         s3_bucket=os.environ.get("S3_BUCKET") or None,
         s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL") or None,
@@ -176,7 +166,6 @@ def load_settings() -> Settings:
         not in ("0", "false", "no"),
         redis_url=os.environ.get("REDIS_URL") or None,
         trusted_proxies=trusted_proxies,
-        stripe_webhook_tolerance_seconds=int(os.environ.get("STRIPE_WEBHOOK_TOLERANCE_SECONDS", "300")),
         db_pool_size=int(os.environ.get("DB_POOL_SIZE", "10")),
         db_max_overflow=int(os.environ.get("DB_MAX_OVERFLOW", "20")),
         db_pool_recycle=int(os.environ.get("DB_POOL_RECYCLE", "1800")),

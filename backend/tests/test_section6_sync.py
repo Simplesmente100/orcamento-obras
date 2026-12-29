@@ -28,8 +28,6 @@ def _make_client(tmp_path: Path) -> TestClient:
         asaas_api_key=None,
         asaas_api_url="https://api.asaas.com/v3",
         asaas_webhook_token="test-asaas",
-        stripe_secret_key=None,
-        stripe_webhook_secret="whsec_test",
         app_base_url="https://simplesmente100.github.io/orcamento-obras",
         media_local_dir=tmp_path / "media",
         email_provider="dev",

@@ -189,8 +189,6 @@ def test_remote_hydration_validates_sha256_and_serves_queries(tmp_path: Path, mo
         asaas_api_key=None,
         asaas_api_url="https://api.asaas.com/v3",
         asaas_webhook_token="tok",
-        stripe_secret_key=None,
-        stripe_webhook_secret="whsec_test",
         app_base_url="http://localhost:5173",
         media_local_dir=tmp_path / "media",
         orcaobras_env="dev",

@@ -746,7 +746,7 @@ export type SaasPermission =
 
 export type PlanKey = "PREMIUM" | "EMPRESA" | "FREE" | "PRO";
 export type SubscriptionStatus = "ACTIVE" | "TRIALING" | "TRIAL_EXPIRED" | "PAST_DUE" | "CANCELED";
-export type BillingProvider = "ASAAS" | "STRIPE";
+export type BillingProvider = "ASAAS";
 export type BillingCycle = "MONTHLY" | "ANNUAL";
 export type PaymentMethod = "PIX" | "BOLETO" | "CREDIT_CARD";
 

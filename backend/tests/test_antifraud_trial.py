@@ -29,8 +29,6 @@ def _make_client(tmp_path: Path, **overrides) -> TestClient:
         "asaas_api_key": None,
         "asaas_api_url": "https://sandbox.asaas.com/api/v3",
         "asaas_webhook_token": "tok",
-        "stripe_secret_key": None,
-        "stripe_webhook_secret": "whsec_test",
         "app_base_url": "http://localhost:5173",
         "media_local_dir": tmp_path / "media",
         "email_provider": "dev",
@@ -192,11 +190,11 @@ def test_cpf_phone_card_holder_and_device_12_month_lock(tmp_path: Path):
 def test_generated_and_test_credit_cards_are_rejected(tmp_path: Path):
     client = _make_client(tmp_path)
     bad_cards = [
-        ("4242424242424242", 12, 2030, "123"),  # Stripe Visa test
+        ("4242424242424242", 12, 2030, "123"),  # Visa de teste de gateway
         ("4111111111111111", 12, 2030, "123"),  # Universal test card
         ("5555555555554444", 12, 2030, "123"),  # Mastercard test
         ("4000000000000002", 12, 2030, "123"),  # Visa test
-        ("5105105105105100", 12, 2030, "123"),  # Stripe Mastercard test
+        ("5105105105105100", 12, 2030, "123"),  # Mastercard de teste
         (make_valid_card_number(410), 1, 2020, "123"),  # Cartão vencido
         (make_valid_card_number(411), 12, 2030, "000"),  # CVV inválido
         ("4539821234567891", 12, 2030, "123"),  # Sequência 123456
@@ -256,7 +254,7 @@ def test_trial_7_days_active_vs_expired_402_and_premium_activation(tmp_path: Pat
     r_chk = client.post(
         "/api/v1/billing/checkout",
         headers=headers,
-        json={"plan_key": "PREMIUM", "billing_cycle": "MONTHLY", "provider": "STRIPE", "payment_method": "CREDIT_CARD"},
+        json={"plan_key": "PREMIUM", "billing_cycle": "MONTHLY", "provider": "ASAAS", "payment_method": "CREDIT_CARD"},
     )
     assert r_chk.status_code == 200, r_chk.text
     assert r_chk.json()["status"] == "ACTIVE"
@@ -283,12 +281,12 @@ def test_payment_gateway_routing_rules():
     assert select_payment_provider("CREDIT_CARD", "149.00") == "ASAAS"
     assert select_payment_provider("CREDIT_CARD", "1490.00") == "ASAAS"
 
-    # 2. PIX <= R$ 160,00 -> STRIPE
-    assert select_payment_provider("PIX", Decimal("159.90")) == "STRIPE"
-    assert select_payment_provider("PIX", Decimal("160.00")) == "STRIPE"
-    assert select_payment_provider("PIX", "149.00") == "STRIPE"
+    # 2. PIX de qualquer valor -> ASAAS
+    assert select_payment_provider("PIX", Decimal("159.90")) == "ASAAS"
+    assert select_payment_provider("PIX", Decimal("160.00")) == "ASAAS"
+    assert select_payment_provider("PIX", "149.00") == "ASAAS"
 
-    # 3. PIX > R$ 160,00 -> ASAAS
+    # 3. PIX de valores maiores -> ASAAS
     assert select_payment_provider("PIX", Decimal("160.01")) == "ASAAS"
     assert select_payment_provider("PIX", "399.00") == "ASAAS"
     assert select_payment_provider("PIX", "1490.00") == "ASAAS"
@@ -305,14 +303,14 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
     assert r.status_code == 201, r.text
     headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
 
-    # PIX R$ 149,00 (Premium mensal <= R$ 160) -> STRIPE
+    # PIX R$ 149,00 (Premium mensal) -> ASAAS
     r_pix_low = client.post(
         "/api/v1/billing/checkout",
         headers=headers,
         json={"plan_key": "PREMIUM", "billing_cycle": "MONTHLY", "payment_method": "PIX"},
     )
     assert r_pix_low.status_code == 200, r_pix_low.text
-    assert r_pix_low.json()["provider"] == "STRIPE"
+    assert r_pix_low.json()["provider"] == "ASAAS"
 
     # PIX R$ 1.490,00 (Premium anual > R$ 160) -> ASAAS
     r_pix_high = client.post(

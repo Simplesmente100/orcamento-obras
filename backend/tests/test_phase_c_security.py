@@ -21,7 +21,6 @@ def _make_prod_settings(tmp_path, **overrides):
         s3_bucket="orcaobras-prod-media",
         jwt_secret="test-production-jwt-secret-with-more-than-32-bytes-ok",
         asaas_webhook_token="test-prod-asaas-webhook-token-ok",
-        stripe_webhook_secret="whsec_test_prod_stripe_webhook_secret_ok",
         cors_origins=["https://simplesmente100.github.io"],
         **overrides,
     )

@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
-import json
 import os
 import sqlite3
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -18,7 +15,6 @@ from fastapi.testclient import TestClient
 from app.config import (
     DEFAULT_ASAAS_WEBHOOK_TOKEN,
     DEFAULT_JWT_SECRET,
-    DEFAULT_STRIPE_WEBHOOK_SECRET,
     Settings,
     validate_production_settings,
 )
@@ -42,8 +38,6 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
         "asaas_api_key": None,
         "asaas_api_url": "https://api.asaas.com/v3",
         "asaas_webhook_token": "prod-asaas-webhook-secret-xyz",
-        "stripe_secret_key": None,
-        "stripe_webhook_secret": "whsec_prod_stripe_secret_xyz",
         "app_base_url": "https://simplesmente100.github.io/orcamento-obras",
         "media_local_dir": tmp_path / "media",
         "email_provider": "dev",
@@ -83,10 +77,6 @@ def test_b1_production_rejects_default_secrets_wildcard_cors_and_missing_s3(tmp_
     # Default Asaas webhook token rejected
     with pytest.raises(RuntimeError, match="ASAAS_WEBHOOK_TOKEN"):
         create_app(_make_settings(tmp_path, orcaobras_env="production", asaas_webhook_token=DEFAULT_ASAAS_WEBHOOK_TOKEN, s3_bucket="my-bucket"))
-
-    # Default Stripe webhook secret rejected
-    with pytest.raises(RuntimeError, match="STRIPE_WEBHOOK_SECRET"):
-        create_app(_make_settings(tmp_path, orcaobras_env="production", stripe_webhook_secret=DEFAULT_STRIPE_WEBHOOK_SECRET, s3_bucket="my-bucket"))
 
     # Wildcard CORS rejected
     with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
@@ -252,7 +242,7 @@ def test_b1_redis_rate_limiter_uses_incr_and_expire():
 
 
 # ---------------------------------------------------------------------------
-# #4 & #5 — Production checkout 503, real Asaas/Stripe httpx calls, webhook idempotency & Stripe replay
+# #4 & #5 — Production checkout 503, real Asaas httpx calls, webhook idempotency
 # ---------------------------------------------------------------------------
 def test_b1_production_checkout_returns_503_without_gateway_keys(tmp_path: Path):
     app = create_app(
@@ -261,7 +251,6 @@ def test_b1_production_checkout_returns_503_without_gateway_keys(tmp_path: Path)
             orcaobras_env="production",
             s3_bucket="orcaobras-prod-media",
             asaas_api_key=None,
-            stripe_secret_key=None,
         )
     )
     client = TestClient(app)
@@ -281,14 +270,13 @@ def test_b1_production_checkout_returns_503_without_gateway_keys(tmp_path: Path)
     assert sub["subscription_status"] == "TRIALING"
 
 
-def test_b1_real_asaas_and_stripe_checkout_via_httpx(tmp_path: Path):
+def test_b1_real_asaas_checkout_via_httpx(tmp_path: Path):
     app = create_app(
         _make_settings(
             tmp_path,
             orcaobras_env="production",
             s3_bucket="orcaobras-prod-media",
             asaas_api_key="asaas_live_test_key",
-            stripe_secret_key="sk_live_test_key",
         )
     )
     client = TestClient(app)
@@ -322,27 +310,8 @@ def test_b1_real_asaas_and_stripe_checkout_via_httpx(tmp_path: Path):
         assert org.external_customer_id == "cus_asaas_123"
         assert org.external_subscription_id == "sub_asaas_456"
 
-    # Mock Stripe /v1/checkout/sessions
-    mock_stripe = MagicMock(status_code=200)
-    mock_stripe.json.return_value = {"id": "cs_live_789", "url": "https://checkout.stripe.com/c/pay/cs_live_789"}
 
-    with patch("app.routers.billing.httpx.post", return_value=mock_stripe) as mock_stripe_post:
-        r_stripe = client.post(
-            "/api/v1/billing/checkout",
-            headers=headers,
-            json={"plan_key": "EMPRESA", "billing_cycle": "ANNUAL", "provider": "STRIPE", "payment_method": "CREDIT_CARD"},
-        )
-        assert r_stripe.status_code == 200, r_stripe.text
-        sdata = r_stripe.json()
-        assert sdata["mode"] == "live"
-        assert sdata["checkout_id"] == "cs_live_789"
-        assert sdata["checkout_url"] == "https://checkout.stripe.com/c/pay/cs_live_789"
-        called_kwargs = mock_stripe_post.call_args.kwargs
-        assert called_kwargs["data"]["metadata[plan_key]"] == "EMPRESA"
-        assert called_kwargs["data"]["metadata[billing_cycle]"] == "ANNUAL"
-
-
-def test_b1_webhook_idempotency_and_stripe_replay_protection(tmp_path: Path):
+def test_b1_webhook_idempotency(tmp_path: Path):
     app = create_app(_make_settings(tmp_path))
     client = TestClient(app)
     owner = _register(client, "idem@obra.com.br", "Idem Obras")
@@ -371,42 +340,6 @@ def test_b1_webhook_idempotency_and_stripe_replay_protection(tmp_path: Path):
     assert r2.status_code == 200
     assert r2.json()["status"] == "duplicate_ignored"
     assert client.get("/api/v1/billing/subscription", headers=headers).json()["plan_key"] == "FREE"
-
-    # Stripe replay protection: timestamp older than 300s must be rejected with 401
-    stripe_payload = json.dumps(
-        {
-            "id": "evt_stripe_001",
-            "type": "checkout.session.completed",
-            "data": {"object": {"id": "cs_001", "metadata": {"org_id": org_id, "plan_key": "EMPRESA", "billing_cycle": "ANNUAL"}}},
-        }
-    ).encode("utf-8")
-    old_ts = str(int(time.time()) - 600)
-    old_sig = hmac.new(b"whsec_prod_stripe_secret_xyz", f"{old_ts}.".encode() + stripe_payload, hashlib.sha256).hexdigest()
-    replay_resp = client.post(
-        "/api/v1/billing/webhooks/stripe",
-        content=stripe_payload,
-        headers={"stripe-signature": f"t={old_ts},v1={old_sig}", "content-type": "application/json"},
-    )
-    assert replay_resp.status_code == 401
-
-    # Fresh Stripe timestamp succeeds once, then duplicate is ignored
-    fresh_ts = str(int(time.time()))
-    fresh_sig = hmac.new(b"whsec_prod_stripe_secret_xyz", f"{fresh_ts}.".encode() + stripe_payload, hashlib.sha256).hexdigest()
-    ok1 = client.post(
-        "/api/v1/billing/webhooks/stripe",
-        content=stripe_payload,
-        headers={"stripe-signature": f"t={fresh_ts},v1={fresh_sig}", "content-type": "application/json"},
-    )
-    assert ok1.status_code == 200
-    assert ok1.json()["organization_updated"] is True
-
-    ok2 = client.post(
-        "/api/v1/billing/webhooks/stripe",
-        content=stripe_payload,
-        headers={"stripe-signature": f"t={fresh_ts},v1={fresh_sig}", "content-type": "application/json"},
-    )
-    assert ok2.status_code == 200
-    assert ok2.json()["status"] == "duplicate_ignored"
 
 
 # ---------------------------------------------------------------------------

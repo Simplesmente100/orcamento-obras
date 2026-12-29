@@ -18,7 +18,7 @@ O backend FastAPI (`backend/`) já inclui:
 4. Configure os secrets opcionais no painel do serviço:
    - `RESEND_API_KEY` (para envio real de convites e recuperação de senha)
    - `S3_BUCKET`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (Cloudflare R2 ou AWS S3)
-   - `ASAAS_API_KEY` / `STRIPE_SECRET_KEY` (cobrança recorrente)
+   - `ASAAS_API_KEY` (cobrança recorrente: cartão, Pix e boleto)
 5. Após o deploy, informe a URL `https://orcaobras-api.onrender.com` na tela **Conta & Equipe** do app.
 
 ---

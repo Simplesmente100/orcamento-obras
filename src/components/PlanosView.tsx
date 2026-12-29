@@ -221,18 +221,14 @@ export const PlanosView: React.FC = () => {
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-400 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-400 sm:grid-cols-3">
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
             <span><strong>Cartão:</strong> Asaas</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-            <span><strong>Pix ≤ R$ 160,00:</strong> Stripe</span>
-          </div>
-          <div className="flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-            <span><strong>Pix &gt; R$ 160,00:</strong> Asaas</span>
+            <span><strong>Pix:</strong> Asaas</span>
           </div>
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from ..antifraud import (
     TRIAL_DAYS,
     check_and_build_trial_fingerprint,
-    create_stripe_setup_intent,
+    get_card_verification_mode,
     hash_identifier,
     validate_and_canonicalize_email,
     validate_and_fingerprint_card,
@@ -73,7 +73,6 @@ class RegisterInput(BaseModel):
     card_exp_month: int | None = Field(default=None, ge=1, le=12)
     card_exp_year: int | None = Field(default=None, ge=24, le=2100)
     card_cvv: str | None = Field(default=None, min_length=3, max_length=4)
-    stripe_setup_intent_id: str | None = Field(default=None, max_length=128)
     device_fingerprint: str | None = Field(default=None, max_length=255)
     cnpj: str | None = Field(default=None, max_length=32)
 
@@ -270,7 +269,7 @@ def card_setup_intent(
     ip = get_client_ip(request) if request is not None else "unknown"
     if request is not None:
         request.app.state.rate_limiter.check(f"card_setup:ip:{ip or 'unknown'}")
-    return create_stripe_setup_intent(settings, body.email if body else None)
+    return get_card_verification_mode(settings, body.email if body else None)
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
@@ -310,7 +309,7 @@ def register(
                 detail="Conexão HTTPS obrigatória para envio de dados de cartão.",
             )
 
-    # 4. Validação de cartão de crédito (Stripe SetupIntent ou local_strict) sem NUNCA persistir PAN/CVV
+    # 4. Validação de cartão de crédito (Asaas ou local_strict) sem NUNCA persistir PAN/CVV
     try:
         card_res = validate_and_fingerprint_card(
             settings=settings,
@@ -319,7 +318,6 @@ def register(
             card_exp_month=body.card_exp_month,
             card_exp_year=body.card_exp_year,
             card_cvv=body.card_cvv,
-            stripe_setup_intent_id=body.stripe_setup_intent_id,
         )
     finally:
         # Limpa imediatamente referências em memória de PAN/CVV após validação

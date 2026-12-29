@@ -5,7 +5,7 @@ Regras implementadas:
   remoção de pontos e +alias na parte local, normalização de subdomínios para o domínio registrável raiz).
 - Validação real de CPF (algoritmo módulo 11) + hash HMAC-SHA256 com pepper do servidor.
 - Validação de telefone brasileiro (DDD válido + E.164 +55...) + hash HMAC-SHA256.
-- Validação de cartão de crédito contra geradores (Stripe SetupIntent quando STRIPE_SECRET_KEY
+- Validação de cartão de crédito contra geradores (tokenização online no Asaas quando ASAAS_API_KEY
   estiver configurado; modo local_strict com Luhn + BIN/IIN real + bloqueio de cartões de teste/geradores
   + validade/CVV + fingerprint HMAC-SHA256 sem NUNCA persistir ou logar o número puro do cartão ou CVV).
 - Detecção de cartões diferentes do mesmo proprietário (CPF, telefone, e-mail canônico,
@@ -233,17 +233,17 @@ VALID_BR_DDDS: frozenset[str] = frozenset({
 
 # Prefixos / BINs de cartões de teste de gateways e geradores conhecidos
 KNOWN_TEST_CARD_PREFIXES: tuple[str, ...] = (
-    "424242",  # Stripe Visa test
-    "400000",  # Stripe / generic Visa test
-    "400005",  # Stripe Visa debit test
-    "400002",  # Stripe Visa decline test
+    "424242",  # Visa de teste de gateway
+    "400000",  # Visa de teste genérico
+    "400005",  # Visa débito de teste
+    "400002",  # Visa de teste (recusa)
     "400010",  # Generic Visa test
     "401288",  # Visa test
     "411111",  # Universal Visa test (Asaas, PagSeguro, Cielo, 4Devs)
     "422222",  # Visa test
     "444433",  # Visa test
     "555555",  # Mastercard test
-    "510510",  # Stripe Mastercard test
+    "510510",  # Mastercard de teste
     "520082",  # Mastercard test
     "510008",  # Mastercard test
     "543111",  # Mastercard test
@@ -305,7 +305,7 @@ class CardVerificationResult:
     exp_month: int
     exp_year: int
     holder_name_normalized: str
-    verification_mode: str  # "asaas_live" | "stripe_live" | "local_strict"
+    verification_mode: str  # "asaas_live" | "local_strict"
 
 
 def hash_identifier(value: str, pepper: str, namespace: str) -> str:
@@ -547,9 +547,9 @@ def _looks_like_generated_or_test_card(digits: str) -> bool:
     return bool(re.search(r"(\d\d)\1{3,}", digits))
 
 
-def create_stripe_setup_intent(settings: Settings, customer_email: str | None = None) -> dict:
-    """Informa o modo de validação de cartão (Asaas, Stripe SetupIntent R$ 0 ou local_strict)."""
-    if settings.asaas_api_key and not settings.stripe_secret_key:
+def get_card_verification_mode(settings: Settings, customer_email: str | None = None) -> dict:
+    """Informa o modo de validação de cartão: Asaas (tokenização online) ou local_strict (sem chave)."""
+    if settings.asaas_api_key:
         return {
             "mode": "asaas_live",
             "provider": "ASAAS",
@@ -557,100 +557,17 @@ def create_stripe_setup_intent(settings: Settings, customer_email: str | None = 
             "client_secret": None,
             "message": "Validação e tokenização online de cartão via Asaas ativa.",
         }
-    if not settings.stripe_secret_key:
-        return {
-            "mode": "local_strict",
-            "provider": "ASAAS",
-            "setup_intent_id": None,
-            "client_secret": None,
-            "message": (
-                "Validação local rigorosa ativa (Luhn + BIN/IIN + bloqueio de cartões de teste/geradores + "
-                "fingerprint HMAC sem armazenar o número do cartão). "
-                "Configure ASAAS_API_KEY (cartão/Boleto/Pix > R$ 160) ou STRIPE_SECRET_KEY (Pix <= R$ 160) "
-                "na Vercel para validação online junto às bandeiras."
-            ),
-        }
-
-    form_data: dict[str, str] = {
-        "payment_method_types[0]": "card",
-        "usage": "off_session",
-        "description": "OrçaObras Pro — Validação de cartão para teste grátis de 7 dias (R$ 0,00)",
-    }
-    if customer_email:
-        form_data["metadata[customer_email]"] = customer_email.strip().lower()
-
-    resp = httpx.post(
-        "https://api.stripe.com/v1/setup_intents",
-        headers={"Authorization": f"Bearer {settings.stripe_secret_key}"},
-        data=form_data,
-        timeout=15.0,
-    )
-    if resp.status_code >= 400:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Falha ao iniciar validação do cartão no Stripe ({resp.status_code}).",
-        )
-    data = resp.json()
     return {
-        "mode": "stripe_live",
-        "setup_intent_id": str(data.get("id") or ""),
-        "client_secret": str(data.get("client_secret") or ""),
-        "status": str(data.get("status") or ""),
+        "mode": "local_strict",
+        "provider": "ASAAS",
+        "setup_intent_id": None,
+        "client_secret": None,
+        "message": (
+            "Validação local rigorosa ativa (Luhn + BIN/IIN + bloqueio de cartões de teste/geradores + "
+            "fingerprint HMAC sem armazenar o número do cartão). "
+            "Configure ASAAS_API_KEY na Vercel para validação online junto às bandeiras."
+        ),
     }
-
-
-def _verify_stripe_setup_intent(
-    settings: Settings,
-    *,
-    setup_intent_id: str,
-    holder_name: str,
-) -> CardVerificationResult:
-    """Consulta o SetupIntent confirmado no Stripe e extrai o card.fingerprint oficial (sem nunca ver o PAN)."""
-    resp = httpx.get(
-        f"https://api.stripe.com/v1/setup_intents/{setup_intent_id}",
-        params={"expand[]": "payment_method"},
-        headers={"Authorization": f"Bearer {settings.stripe_secret_key}"},
-        timeout=15.0,
-    )
-    if resp.status_code >= 400:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Não foi possível confirmar a validação do cartão junto à bandeira (Stripe).",
-        )
-    data = resp.json()
-    if data.get("status") != "succeeded":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="O cartão foi recusado na validação junto à bandeira. Utilize um cartão de crédito válido.",
-        )
-
-    pm = data.get("payment_method")
-    if not isinstance(pm, dict) or not isinstance(pm.get("card"), dict):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Método de pagamento do cartão não encontrado no SetupIntent.",
-        )
-
-    card = pm["card"]
-    fingerprint = str(card.get("fingerprint") or "").strip()
-    if not fingerprint:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Fingerprint do cartão não retornado pelo gateway.",
-        )
-
-    billing_name = ((pm.get("billing_details") or {}).get("name") or "").strip()
-    normalized_holder = normalize_person_name(holder_name or billing_name)
-
-    return CardVerificationResult(
-        fingerprint=f"stripe:{fingerprint}",
-        brand=str(card.get("brand") or "unknown").lower(),
-        last4=str(card.get("last4") or "0000")[-4:],
-        exp_month=int(card.get("exp_month") or 1),
-        exp_year=int(card.get("exp_year") or 2030),
-        holder_name_normalized=normalized_holder,
-        verification_mode="stripe_live",
-    )
 
 
 def validate_and_fingerprint_card(
@@ -661,18 +578,9 @@ def validate_and_fingerprint_card(
     card_exp_month: int | None = None,
     card_exp_year: int | None = None,
     card_cvv: str | None = None,
-    stripe_setup_intent_id: str | None = None,
 ) -> CardVerificationResult:
     """Valida cartão de crédito e gera fingerprint seguro sem nunca persistir PAN ou CVV."""
-    # Caminho 1: Stripe SetupIntent já confirmado no frontend (modo produção com bandeira real)
-    if stripe_setup_intent_id and settings.stripe_secret_key:
-        return _verify_stripe_setup_intent(
-            settings,
-            setup_intent_id=stripe_setup_intent_id.strip(),
-            holder_name=card_holder_name,
-        )
-
-    # Caminho 2: Validação local rigorosa (Luhn + BIN/IIN + bloqueio de geradores/cartões de teste + validade/CVV)
+    # Validação local rigorosa (Luhn + BIN/IIN + bloqueio de geradores/cartões de teste + validade/CVV)
     normalized_holder = normalize_person_name(card_holder_name)
 
     pan_digits = re.sub(r"\D+", "", card_number or "")

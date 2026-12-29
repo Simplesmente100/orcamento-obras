@@ -279,34 +279,19 @@ export function computeDeviceFingerprint(): string {
   }
 }
 
-export const PIX_STRIPE_MAX_BRL = 160;
-
 /**
- * Roteamento automático de gateway de pagamento:
- * - Cartão de crédito -> ASAAS
- * - Pix <= R$ 160,00 -> STRIPE
- * - Pix >  R$ 160,00 -> ASAAS
- * - Boleto -> ASAAS
+ * Gateway único de pagamento: cartão de crédito, Pix (qualquer valor) e boleto -> ASAAS.
  */
-export function selectPaymentProvider(paymentMethod: PaymentMethod, amountBrl: number): BillingProvider {
-  if (paymentMethod === "CREDIT_CARD") return "ASAAS";
-  if (paymentMethod === "BOLETO") return "ASAAS";
-  if (paymentMethod === "PIX") {
-    return amountBrl <= PIX_STRIPE_MAX_BRL ? "STRIPE" : "ASAAS";
-  }
+export function selectPaymentProvider(_paymentMethod: PaymentMethod, _amountBrl: number): BillingProvider {
   return "ASAAS";
 }
 
-export function getGatewayRoutingLabel(paymentMethod: PaymentMethod, amountBrl: number): string {
-  const provider = selectPaymentProvider(paymentMethod, amountBrl);
+export function getGatewayRoutingLabel(paymentMethod: PaymentMethod, _amountBrl: number): string {
   if (paymentMethod === "CREDIT_CARD") {
     return "Processado via Asaas (Cartão de Crédito)";
   }
   if (paymentMethod === "BOLETO") {
     return "Processado via Asaas (Boleto Bancário)";
   }
-  if (provider === "STRIPE") {
-    return "Processado via Stripe (Pix até R$ 160,00)";
-  }
-  return "Processado via Asaas (Pix acima de R$ 160,00)";
+  return "Processado via Asaas (Pix)";
 }

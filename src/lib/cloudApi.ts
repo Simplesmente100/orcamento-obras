@@ -194,7 +194,7 @@ export function getCloudBasesStatus(
 
 
 export interface CardSetupIntentResponse {
-  mode: "asaas_live" | "stripe_live" | "local_strict";
+  mode: "asaas_live" | "local_strict";
   provider?: string;
   setup_intent_id: string | null;
   client_secret: string | null;

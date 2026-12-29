@@ -1,10 +1,9 @@
-"""Rotas de planos comerciais, assinaturas, checkout real Asaas/Stripe e webhooks idempotentes."""
+"""Rotas de planos comerciais, assinaturas, checkout real Asaas e webhooks idempotentes."""
 from __future__ import annotations
 
 import hashlib
 import hmac
 import json
-import time
 from datetime import timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -26,32 +25,15 @@ from ..security import require_role_permission
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
 
 
-PIX_STRIPE_MAX_BRL = Decimal("160.00")
-
-
 def select_payment_provider(payment_method: str, amount_brl: str | Decimal | float) -> str:
-    """Roteamento automático de gateway de pagamento conforme método e valor:
-    - CREDIT_CARD -> ASAAS
-    - PIX <= R$ 160,00 -> STRIPE
-    - PIX >  R$ 160,00 -> ASAAS
-    - BOLETO -> ASAAS
-    """
-    method = (payment_method or "PIX").strip().upper()
-    amount = amount_brl if isinstance(amount_brl, Decimal) else Decimal(str(amount_brl))
-
-    if method == "CREDIT_CARD":
-        return "ASAAS"
-    if method == "BOLETO":
-        return "ASAAS"
-    if method == "PIX":
-        return "STRIPE" if amount <= PIX_STRIPE_MAX_BRL else "ASAAS"
+    """Gateway único de pagamento: cartão de crédito, Pix (qualquer valor) e boleto -> ASAAS."""
     return "ASAAS"
 
 
 class CheckoutInput(BaseModel):
     plan_key: str = Field(..., pattern="^(PREMIUM|PRO|EMPRESA)$")
     billing_cycle: str = Field(default="MONTHLY", pattern="^(MONTHLY|ANNUAL)$")
-    provider: str = Field(default="AUTO", pattern="^(AUTO|ASAAS|STRIPE)$")
+    provider: str = Field(default="AUTO", pattern="^(AUTO|ASAAS)$")
     payment_method: str = Field(default="PIX", pattern="^(PIX|BOLETO|CREDIT_CARD)$")
 
 
@@ -250,60 +232,6 @@ def _create_asaas_checkout(
     return customer_id, subscription_id, str(checkout_url)
 
 
-def _create_stripe_checkout(
-    *,
-    settings: Settings,
-    org: Organization,
-    user_email: str,
-    plan_key: str,
-    plan_name: str,
-    billing_cycle: str,
-    amount_brl: str,
-) -> tuple[str, str]:
-    """Chama a API real do Stripe (/v1/checkout/sessions) e retorna (session_id, session_url)."""
-    unit_amount_cents = int((Decimal(amount_brl) * 100).to_integral_value())
-    interval = "year" if billing_cycle == "ANNUAL" else "month"
-    app_url = settings.app_base_url.rstrip("/")
-
-    form_data = {
-        "mode": "subscription",
-        "client_reference_id": org.id,
-        "customer_email": user_email,
-        "success_url": f"{app_url}/?checkout=success&session_id={{CHECKOUT_SESSION_ID}}",
-        "cancel_url": f"{app_url}/?checkout=canceled",
-        "metadata[org_id]": org.id,
-        "metadata[organization_id]": org.id,
-        "metadata[plan_key]": plan_key,
-        "metadata[billing_cycle]": billing_cycle,
-        "line_items[0][quantity]": "1",
-        "line_items[0][price_data][currency]": "brl",
-        "line_items[0][price_data][unit_amount]": str(unit_amount_cents),
-        "line_items[0][price_data][recurring][interval]": interval,
-        "line_items[0][price_data][product_data][name]": f"OrçaObras Pro — Plano {plan_name}",
-    }
-
-    resp = httpx.post(
-        "https://api.stripe.com/v1/checkout/sessions",
-        headers={"Authorization": f"Bearer {settings.stripe_secret_key}"},
-        data=form_data,
-        timeout=15.0,
-    )
-    if resp.status_code >= 400:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Falha ao criar sessão de checkout no Stripe ({resp.status_code}).",
-        )
-    data = resp.json()
-    session_id = str(data.get("id") or "")
-    session_url = str(data.get("url") or "")
-    if not session_id or not session_url:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Resposta do Stripe não retornou session.id ou session.url.",
-        )
-    return session_id, session_url
-
-
 @router.post("/checkout")
 def create_checkout(
     body: CheckoutInput,
@@ -315,16 +243,9 @@ def create_checkout(
     resolved_plan_key = normalize_plan_key(body.plan_key)
     plan = PLANS[resolved_plan_key]
     amount = plan.price_annual_brl if body.billing_cycle == "ANNUAL" else plan.price_monthly_brl
-    resolved_provider = (
-        select_payment_provider(body.payment_method, amount)
-        if body.provider == "AUTO"
-        else body.provider
-    )
+    resolved_provider = select_payment_provider(body.payment_method, amount)
 
-    has_live_key = (
-        (resolved_provider == "ASAAS" and bool(settings.asaas_api_key))
-        or (resolved_provider == "STRIPE" and bool(settings.stripe_secret_key))
-    )
+    has_live_key = bool(settings.asaas_api_key)
 
     if not has_live_key:
         # Sprint B1 (#4): NUNCA ativar plano pago em produção sem credenciais do gateway!
@@ -332,8 +253,8 @@ def create_checkout(
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Gateway de cobrança {resolved_provider} não está configurado neste ambiente. "
-                    "Configure ASAAS_API_KEY ou STRIPE_SECRET_KEY."
+                    "Gateway de cobrança Asaas não está configurado neste ambiente. "
+                    "Configure ASAAS_API_KEY."
                 ),
             )
 
@@ -373,39 +294,25 @@ def create_checkout(
             "checkout_url": f"{settings.app_base_url}?checkout_sandbox={checkout_id}",
             "message": (
                 f"Plano {plan.name} ativado em modo sandbox ({resolved_provider}). "
-                "Configure ASAAS_API_KEY ou STRIPE_SECRET_KEY no servidor para cobrança real."
+                "Configure ASAAS_API_KEY no servidor para cobrança real."
             ),
         }
 
-    # Integração real com Asaas / Stripe via httpx
-    if resolved_provider == "ASAAS":
-        customer_id, subscription_id, checkout_url = _create_asaas_checkout(
-            settings=settings,
-            org=ctx.organization,
-            user_email=ctx.user.email,
-            plan_key=resolved_plan_key,
-            plan_name=plan.name,
-            billing_cycle=body.billing_cycle,
-            payment_method=body.payment_method,
-            amount_brl=amount,
-        )
-        ctx.organization.external_customer_id = customer_id
-        ctx.organization.external_subscription_id = subscription_id
-        ctx.organization.billing_provider = "ASAAS"
-        checkout_id = subscription_id
-    else:
-        session_id, checkout_url = _create_stripe_checkout(
-            settings=settings,
-            org=ctx.organization,
-            user_email=ctx.user.email,
-            plan_key=resolved_plan_key,
-            plan_name=plan.name,
-            billing_cycle=body.billing_cycle,
-            amount_brl=amount,
-        )
-        ctx.organization.external_subscription_id = session_id
-        ctx.organization.billing_provider = "STRIPE"
-        checkout_id = session_id
+    # Integração real com o Asaas via httpx
+    customer_id, subscription_id, checkout_url = _create_asaas_checkout(
+        settings=settings,
+        org=ctx.organization,
+        user_email=ctx.user.email,
+        plan_key=resolved_plan_key,
+        plan_name=plan.name,
+        billing_cycle=body.billing_cycle,
+        payment_method=body.payment_method,
+        amount_brl=amount,
+    )
+    ctx.organization.external_customer_id = customer_id
+    ctx.organization.external_subscription_id = subscription_id
+    ctx.organization.billing_provider = "ASAAS"
+    checkout_id = subscription_id
 
     record_audit(
         db,
@@ -514,116 +421,3 @@ async def asaas_webhook(
     db.commit()
 
     return {"received": True, "event": event, "organization_updated": org is not None}
-
-
-def verify_stripe_signature(
-    raw_body: bytes,
-    sig_header: str,
-    secret: str,
-    *,
-    tolerance_seconds: int = 300,
-    now: int | None = None,
-) -> bool:
-    """Verifica assinatura HMAC-SHA256 e janela anti-replay no padrão Stripe-Signature: t=...,v1=..."""
-    if not sig_header:
-        return False
-    parts: dict[str, str] = {}
-    for item in sig_header.split(","):
-        if "=" in item:
-            k, v = item.split("=", 1)
-            parts[k.strip()] = v.strip()
-    timestamp_str = parts.get("t")
-    signature = parts.get("v1")
-    if not timestamp_str or not signature:
-        return False
-
-    try:
-        timestamp = int(timestamp_str)
-    except ValueError:
-        return False
-
-    current_ts = int(time.time()) if now is None else int(now)
-    if tolerance_seconds > 0 and abs(current_ts - timestamp) > tolerance_seconds:
-        return False
-
-    signed_payload = f"{timestamp_str}.".encode() + raw_body
-    expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature)
-
-
-@router.post("/webhooks/stripe")
-async def stripe_webhook(
-    request: Request,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-):
-    raw_body = await request.body()
-    sig_header = request.headers.get("stripe-signature") or ""
-    if not verify_stripe_signature(
-        raw_body,
-        sig_header,
-        settings.stripe_webhook_secret,
-        tolerance_seconds=settings.stripe_webhook_tolerance_seconds,
-    ):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Assinatura Stripe inválida.")
-
-    payload = json.loads(raw_body.decode("utf-8"))
-    event_type = str(payload.get("type") or "")
-    obj = (payload.get("data") or {}).get("object") or {}
-    metadata = obj.get("metadata") or {}
-    org_id = metadata.get("organization_id") or metadata.get("org_id") or obj.get("client_reference_id")
-
-    event_id = str(
-        payload.get("id")
-        or f"{event_type}:{obj.get('id') or hashlib.sha256(raw_body).hexdigest()[:16]}"
-    )
-
-    if not _record_webhook_idempotency(
-        db,
-        provider="STRIPE",
-        event_id=event_id,
-        event_type=event_type or "UNKNOWN",
-        organization_id=org_id,
-        raw_body=raw_body,
-    ):
-        return {"status": "duplicate_ignored", "received": True, "type": event_type, "organization_updated": False}
-
-    org = db.get(Organization, org_id) if org_id else None
-    if org is not None:
-        plan_key, billing_cycle = _resolve_checkout_metadata(
-            db,
-            org.id,
-            fallback_plan=metadata.get("plan_key"),
-            fallback_cycle=metadata.get("billing_cycle"),
-        )
-        period_days = 365 if billing_cycle == "ANNUAL" else 30
-
-        if event_type in ("checkout.session.completed", "invoice.paid"):
-            org.plan_key = plan_key
-            org.subscription_status = "ACTIVE"
-            org.billing_provider = "STRIPE"
-            org.current_period_end = utcnow() + timedelta(days=period_days)
-        elif event_type in ("invoice.payment_failed",):
-            org.subscription_status = "PAST_DUE"
-        elif event_type in ("customer.subscription.deleted",):
-            org.subscription_status = "CANCELED"
-
-        record_audit(
-            db,
-            organization_id=org.id,
-            user_id=None,
-            user_email="webhook@stripe.com",
-            action=f"WEBHOOK_STRIPE_{event_type.upper().replace('.', '_')}",
-            resource_type="subscription",
-            resource_id=str(obj.get("id") or org.id),
-            details={
-                "event": event_type,
-                "event_id": event_id,
-                "plan_key": org.plan_key,
-                "billing_cycle": billing_cycle,
-                "status": org.subscription_status,
-            },
-        )
-    db.commit()
-
-    return {"received": True, "type": event_type, "organization_updated": org is not None}

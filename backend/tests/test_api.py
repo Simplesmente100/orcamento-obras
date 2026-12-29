@@ -1,11 +1,8 @@
 """Suíte de testes automatizados (pytest + FastAPI TestClient) do backend SaaS Fase 4."""
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import sqlite3
-import time
 from pathlib import Path
 
 import pytest
@@ -119,8 +116,6 @@ def client(tmp_path: Path) -> TestClient:
         asaas_api_key=None,
         asaas_api_url="https://sandbox.asaas.com/api/v3",
         asaas_webhook_token="test-asaas-secret-token",
-        stripe_secret_key=None,
-        stripe_webhook_secret="whsec_test_secret_123",
         app_base_url="http://localhost:5173",
     )
     app = create_app(settings)
@@ -373,33 +368,6 @@ def test_billing_plans_quotas_and_webhooks(client: TestClient):
     assert ok_asaas.status_code == 200
     sub = client.get("/api/v1/billing/subscription", headers=headers).json()
     assert sub["plan_key"] == "PREMIUM"
-
-    # Stripe webhook rejects invalid signature and accepts valid HMAC-SHA256
-    stripe_payload = json.dumps(
-        {
-            "type": "checkout.session.completed",
-            "data": {"object": {"id": "cs_1", "metadata": {"organization_id": org_id, "plan_key": "EMPRESA"}}},
-        }
-    ).encode("utf-8")
-    assert (
-        client.post(
-            "/api/v1/billing/webhooks/stripe",
-            content=stripe_payload,
-            headers={"stripe-signature": "t=123,v1=invalid"},
-        ).status_code
-        == 401
-    )
-
-    ts = str(int(time.time()))
-    sig = hmac.new(b"whsec_test_secret_123", f"{ts}.".encode() + stripe_payload, hashlib.sha256).hexdigest()
-    ok_stripe = client.post(
-        "/api/v1/billing/webhooks/stripe",
-        content=stripe_payload,
-        headers={"stripe-signature": f"t={ts},v1={sig}", "content-type": "application/json"},
-    )
-    assert ok_stripe.status_code == 200
-    sub2 = client.get("/api/v1/billing/subscription", headers=headers).json()
-    assert sub2["plan_key"] == "EMPRESA"
 
 
 def test_bases_contract_and_invalid_source_key(client: TestClient):

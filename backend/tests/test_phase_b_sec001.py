@@ -140,7 +140,6 @@ def test_register_rejects_raw_card_over_http_in_production(tmp_path):
         s3_bucket="orcaobras-prod-media",
         jwt_secret="test-production-jwt-secret-with-more-than-32-bytes-ok",
         asaas_webhook_token="test-prod-asaas-webhook-token-ok",
-        stripe_webhook_secret="whsec_test_prod_stripe_webhook_secret_ok",
         cors_origins=["https://simplesmente100.github.io"],
     )
     prod_client = TestClient(create_app(prod_settings))
