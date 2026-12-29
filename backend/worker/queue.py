@@ -26,7 +26,7 @@ from app.config import Settings, load_settings  # noqa: E402
 from app.database import build_engine, build_session_factory  # noqa: E402
 from app.models import BackgroundJob, BudgetItem, BudgetStage, CloudBudget, MediaAsset, Organization, utcnow  # noqa: E402
 from app.plans import enforce_budget_quota  # noqa: E402
-from app.routers.budgets import _extract_bdi_multiplier, compute_item_bdi_totals_from_payload, sync_budget_normalized_tables  # noqa: E402
+from app.routers.budgets import _begin_storage_check, _encode_budget_payload_checked, _extract_bdi_multiplier, _finish_storage_check, compute_item_bdi_totals_from_payload, sync_budget_normalized_tables  # noqa: E402
 from app.storage import MediaStorage  # noqa: E402
 from app.webhooks_service import dispatch_outbound_webhook  # noqa: E402
 
@@ -466,6 +466,7 @@ def _run_import_budget(
         if "bdi_percent" not in budget_payload and "bdiPercent" not in budget_payload:
             budget_payload["bdi_percent"] = float(bdi_percent)
 
+    storage_before = _begin_storage_check(db, org.id)
     budget_id = f"imp-{uuid4().hex[:12]}"
     budget = CloudBudget(
         id=budget_id,
@@ -475,11 +476,12 @@ def _run_import_budget(
         default_source_key=source_key,
         default_regime=regime,
         version=1,
-        payload_json=json.dumps(budget_payload, ensure_ascii=False),
+        payload_json=_encode_budget_payload_checked(budget_payload),
         updated_by_user_id=job.created_by,
     )
     db.add(budget)
     db.flush()
+    _finish_storage_check(db, org.id, storage_before)
 
     total_direct, total_with_bdi = sync_budget_normalized_tables(db, budget)
     db.flush()

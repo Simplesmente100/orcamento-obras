@@ -15,7 +15,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import LargeBinary, cast, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..audit import record_audit
@@ -27,6 +27,7 @@ from ..models import (
     BudgetRevision,
     BudgetStage,
     CloudBudget,
+    Organization,
     SyncIdempotencyKey,
     utcnow,
 )
@@ -706,30 +707,59 @@ _last_idempotency_prune_ts = 0.0
 
 def compute_org_storage_usage(db: Session, org_id: str) -> dict[str, int]:
     """Calcula o armazenamento usado pela organização em bytes (orçamentos, revisões e backups)."""
-    budgets_bytes = sum(
-        len((p or "").encode("utf-8"))
-        for (p,) in db.execute(
-            select(CloudBudget.payload_json).where(CloudBudget.organization_id == org_id)
-        ).all()
-    )
-    revisions_bytes = sum(
-        len((p or "").encode("utf-8"))
-        for (p,) in db.execute(
-            select(BudgetRevision.payload_json).where(BudgetRevision.organization_id == org_id)
-        ).all()
-    )
-    backups_bytes = sum(
-        len((p or "").encode("utf-8"))
-        for (p,) in db.execute(
-            select(BudgetBackup.payload_json).where(BudgetBackup.organization_id == org_id)
-        ).all()
-    )
+    db.flush()
+    dialect = db.get_bind().dialect.name
+    if dialect not in ("postgresql", "sqlite"):
+        values = []
+        for model in (CloudBudget, BudgetRevision, BudgetBackup):
+            values.append(
+                sum(
+                    len((p or "").encode("utf-8"))
+                    for (p,) in db.execute(
+                        select(model.payload_json).where(model.organization_id == org_id)
+                    ).all()
+                )
+            )
+    else:
+        sums = []
+        for model in (CloudBudget, BudgetRevision, BudgetBackup):
+            col = model.payload_json
+            size = func.octet_length(col) if dialect == "postgresql" else func.length(cast(col, LargeBinary))
+            sums.append(
+                select(func.coalesce(func.sum(size), 0))
+                .where(model.organization_id == org_id)
+                .scalar_subquery()
+            )
+        values = [int(v or 0) for v in db.execute(select(*sums)).one()]
+    budgets_bytes, revisions_bytes, backups_bytes = values
     return {
         "budgets_bytes": budgets_bytes,
         "revisions_bytes": revisions_bytes,
         "backups_bytes": backups_bytes,
         "total_bytes": budgets_bytes + revisions_bytes + backups_bytes,
     }
+
+
+def _begin_storage_check(db: Session, org_id: str) -> int:
+    """Serializa gravações da mesma empresa no PostgreSQL e registra o uso inicial."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(Organization.id).where(Organization.id == org_id).with_for_update(key_share=True))
+    return compute_org_storage_usage(db, org_id)["total_bytes"]
+
+
+def _finish_storage_check(db: Session, org_id: str, initial_bytes: int) -> None:
+    """Rejeita a transação inteira se a gravação fizer a empresa ultrapassar o limite."""
+    final_bytes = compute_org_storage_usage(db, org_id)["total_bytes"]
+    if final_bytes > MAX_ORG_STORAGE_BYTES and final_bytes > initial_bytes:
+        db.rollback()
+        limit_mb = MAX_ORG_STORAGE_BYTES / (1024 * 1024)
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"Limite de armazenamento na nuvem atingido para a empresa ({limit_mb:.1f} MB). "
+                "Sua cópia local continua preservada neste dispositivo. Remova backups antigos ou obras da lixeira para liberar espaço."
+            ),
+        )
 
 
 def enforce_org_storage_quota(
@@ -1104,6 +1134,7 @@ def create_server_backup(
     """Cria backup completo com checksum SHA-256 no servidor (com limite por organização)."""
     require_role_permission(ctx.membership.role, "budget:write")
     require_active_subscription(ctx.organization, settings)
+    storage_before = _begin_storage_check(db, ctx.organization.id)
 
     filters = [CloudBudget.organization_id == ctx.organization.id]
     if not body.include_trash:
@@ -1173,6 +1204,7 @@ def create_server_backup(
         details={"budget_count": bk.budget_count, "sha256": bk.sha256_checksum[:16]},
         ip_address=ctx.ip_address,
     )
+    _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     db.refresh(bk)
     return _serialize_backup(bk)
@@ -1206,6 +1238,7 @@ def restore_server_backup(
     """Valida checksum SHA-256 e schema do backup e restaura orçamentos na organização."""
     require_role_permission(ctx.membership.role, "budget:write")
     require_active_subscription(ctx.organization, settings)
+    storage_before = _begin_storage_check(db, ctx.organization.id)
 
     envelope: dict[str, Any] | None = None
     if body.backup_id:
@@ -1265,12 +1298,15 @@ def restore_server_backup(
     restored_count = 0
     updated_count = 0
     skipped_count = 0
+    removed_count = 0
+    backup_ids: set[str] = set()
 
     for item in budgets_list:
         if not isinstance(item, dict):
             continue
         raw_payload = item.get("payload") if isinstance(item.get("payload"), dict) else item
         bid = str(item.get("id") or raw_payload.get("id") or uuid4())
+        backup_ids.add(bid)
         bname = str(item.get("name") or raw_payload.get("name") or "Orçamento Restaurado").strip()
         uf = str(item.get("uf") or raw_payload.get("uf") or "CE").strip().upper()[:10]
         src_key = str(item.get("default_source_key") or raw_payload.get("defaultSourceKey") or "sinapi").strip()[:64]
@@ -1322,6 +1358,17 @@ def restore_server_backup(
             by_id[bid] = new_row
             restored_count += 1
 
+    # B7: no modo replace, remove (soft-delete) obras existentes que não fazem parte do backup
+    if body.mode == "replace":
+        for ex in existing_rows:
+            if ex.id not in backup_ids and ex.deleted_at is None:
+                ex.deleted_at = utcnow()
+                ex.version += 1
+                ex.updated_by_user_id = ctx.user.id
+                ex.updated_by_email = ctx.user.email
+                ex.updated_at = utcnow()
+                removed_count += 1
+
     record_audit(
         db,
         organization_id=ctx.organization.id,
@@ -1335,9 +1382,11 @@ def restore_server_backup(
             "restored": restored_count,
             "updated": updated_count,
             "skipped": skipped_count,
+            "removed": removed_count,
         },
         ip_address=ctx.ip_address,
     )
+    _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     return {
         "status": "ok",
@@ -1345,6 +1394,7 @@ def restore_server_backup(
         "restored": restored_count,
         "updated": updated_count,
         "skipped": skipped_count,
+        "removed": removed_count,
         "sha256_verified": True,
     }
 
@@ -1390,9 +1440,8 @@ def create_budget(
             CloudBudget.deleted_at.is_(None),
         )
     ).scalar_one()
+    storage_before = _begin_storage_check(db, ctx.organization.id)
     enforce_budget_quota(ctx.organization.plan_key, active_count)
-    incoming_compressed = len(_compress_json_text(json.dumps(body.payload, ensure_ascii=False)).encode("utf-8"))
-    enforce_org_storage_quota(db, ctx.organization.id, incoming_compressed)
 
     budget_id = body.id or str(uuid4())
     existing = db.execute(
@@ -1440,6 +1489,7 @@ def create_budget(
         response_status=status.HTTP_201_CREATED,
         response_body=serialized,
     )
+    _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     db.refresh(row)
     dispatch_outbound_webhook(
@@ -1472,6 +1522,8 @@ def sync_budgets(
     cached = _lookup_idempotency(db, ctx.organization.id, idem_key)
     if cached is not None:
         return JSONResponse(status_code=cached.response_status, content=json.loads(cached.response_json))
+
+    storage_before = _begin_storage_check(db, ctx.organization.id) if can_write and body.budgets else 0
 
     all_rows = db.execute(
         select(CloudBudget).where(CloudBudget.organization_id == ctx.organization.id)
@@ -1518,8 +1570,6 @@ def sync_budgets(
             if not can_write:
                 continue
             enforce_budget_quota(ctx.organization.plan_key, active_count)
-            incoming_sync_bytes = len(_compress_json_text(json.dumps(item.payload, ensure_ascii=False)).encode("utf-8"))
-            enforce_org_storage_quota(db, ctx.organization.id, incoming_sync_bytes)
             new_row = CloudBudget(
                 id=item.id,
                 organization_id=ctx.organization.id,
@@ -1645,6 +1695,8 @@ def sync_budgets(
         response_status=200,
         response_body=response_body,
     )
+    if can_write and body.budgets:
+        _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     return response_body
 
@@ -1686,6 +1738,7 @@ def upsert_budget(
     cached = _lookup_idempotency(db, ctx.organization.id, idem_key)
     if cached is not None:
         return JSONResponse(status_code=cached.response_status, content=json.loads(cached.response_json))
+    storage_before = _begin_storage_check(db, ctx.organization.id)
 
     row = db.execute(
         select(CloudBudget).where(
@@ -1737,6 +1790,7 @@ def upsert_budget(
             response_status=200,
             response_body=serialized,
         )
+        _finish_storage_check(db, ctx.organization.id, storage_before)
         db.commit()
         return serialized
 
@@ -1800,6 +1854,7 @@ def upsert_budget(
         response_status=200,
         response_body=serialized,
     )
+    _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     return serialized
 
@@ -1820,6 +1875,7 @@ def update_budget(
     cached = _lookup_idempotency(db, ctx.organization.id, idem_key)
     if cached is not None:
         return JSONResponse(status_code=cached.response_status, content=json.loads(cached.response_json))
+    storage_before = _begin_storage_check(db, ctx.organization.id)
 
     row = db.execute(
         select(CloudBudget).where(
@@ -1887,6 +1943,7 @@ def update_budget(
         response_status=200,
         response_body=serialized,
     )
+    _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     db.refresh(row)
     dispatch_outbound_webhook(
@@ -2105,6 +2162,7 @@ def create_budget_revision(
     """Cria snapshot imutável de revisão (R00, R01, ...) no servidor."""
     require_role_permission(ctx.membership.role, "budget:write")
     require_active_subscription(ctx.organization, settings)
+    storage_before = _begin_storage_check(db, ctx.organization.id)
     budget = db.execute(
         select(CloudBudget).where(
             CloudBudget.id == budget_id,
@@ -2179,6 +2237,7 @@ def create_budget_revision(
         details={"budget_id": budget.id, "revision_code": rev.revision_code, "version": rev.version},
         ip_address=ctx.ip_address,
     )
+    _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     db.refresh(rev)
     dispatch_outbound_webhook(
@@ -2207,6 +2266,7 @@ def restore_budget_revision(
     """Restaura um orçamento para o estado de uma revisão anterior (salvando snapshot PRE_RESTORE)."""
     require_role_permission(ctx.membership.role, "budget:write")
     require_active_subscription(ctx.organization, settings)
+    storage_before = _begin_storage_check(db, ctx.organization.id)
 
     budget = db.execute(
         select(CloudBudget).where(
@@ -2262,6 +2322,7 @@ def restore_budget_revision(
         details={"restored_revision_id": rev.id, "revision_code": rev.revision_code, "new_version": budget.version},
         ip_address=ctx.ip_address,
     )
+    _finish_storage_check(db, ctx.organization.id, storage_before)
     db.commit()
     db.refresh(budget)
     return _serialize_budget(budget)
