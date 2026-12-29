@@ -194,6 +194,8 @@ export async function processOutboxQueue(config: SyncContextConfig): Promise<Pro
           await removeOutboxOp(op.id);
           continue;
         }
+        const sentLocalVersion = rec.meta.localVersion;
+        const sentUpdatedAt = rec.budget.updatedAt;
         const res = await transport.upsert(config.baseUrl, config.token, rec.budget, {
           baseRevision: op.baseRevision,
           idempotencyKey: op.idempotencyKey,
@@ -201,16 +203,44 @@ export async function processOutboxQueue(config: SyncContextConfig): Promise<Pro
         });
         if (res.ok) {
           const syncedAt = new Date().toISOString();
-          const merged = fromCloudBudgetPayload(res.budget, syncedAt);
-          await saveBudgetRecord(merged, {
-            markDirty: false,
-            baseRevision: res.budget.version,
-            lastSyncedAt: syncedAt,
-            clearConflict: true,
-            lastError: null,
-          });
-          await removeOutboxOp(op.id);
-          processed += 1;
+          const latest = await getBudgetRecord(op.budgetId);
+          const editedInFlight =
+            latest !== null &&
+            (Boolean(latest.meta.deletedAt) ||
+              latest.meta.localVersion !== sentLocalVersion ||
+              latest.budget.updatedAt !== sentUpdatedAt);
+
+          if (editedInFlight && latest) {
+            // B13: preserva edição feita durante o envio; atualiza baseRevision e reagenda envio
+            await saveBudgetRecord(latest.budget, {
+              markDirty: true,
+              baseRevision: res.budget.version,
+              lastSyncedAt: syncedAt,
+              deletedAt: latest.meta.deletedAt,
+              clearConflict: true,
+              lastError: null,
+            });
+            await removeOutboxOp(op.id);
+            if (!latest.meta.deletedAt) {
+              await enqueueOutboxOp({
+                budgetId: latest.id,
+                kind: "upsert",
+                baseRevision: res.budget.version,
+              });
+            }
+            processed += 1;
+          } else {
+            const merged = fromCloudBudgetPayload(res.budget, syncedAt);
+            await saveBudgetRecord(merged, {
+              markDirty: false,
+              baseRevision: res.budget.version,
+              lastSyncedAt: syncedAt,
+              clearConflict: true,
+              lastError: null,
+            });
+            await removeOutboxOp(op.id);
+            processed += 1;
+          }
         } else {
           const conflictRec = buildConflictRecord(rec.budget, res.conflict);
           await setBudgetConflict(rec.id, conflictRec);
@@ -320,9 +350,17 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
     ? []
     : allRecords.filter((r) => r.meta.syncEnabled && Boolean(r.meta.deletedAt));
 
+  const snapshotBeforeSync = new Map(
+    allRecords.map((r) => [r.id, { localVersion: r.meta.localVersion, updatedAt: r.budget.updatedAt }])
+  );
+
   const res = await transport.syncAll(config.baseUrl, config.token, {
     budgets: syncableActive.map((r) => ({ budget: r.budget, baseRevision: r.meta.baseRevision })),
-    deletedIds: syncableDeleted.map((r) => ({ id: r.id, deletedAt: r.meta.deletedAt })),
+    deletedIds: syncableDeleted.map((r) => ({
+      id: r.id,
+      deletedAt: r.meta.deletedAt,
+      baseRevision: r.meta.baseRevision,
+    })),
     idempotencyKey: `sync-${generateStableUuid()}`,
   });
 
@@ -375,11 +413,38 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
     }
   }
 
-  // Atualiza/mescla orçamentos ativos retornados pelo servidor (sem sobrescrever "Apenas local" nem conflitos abertos)
+  // Atualiza/mescla orçamentos ativos retornados pelo servidor (sem sobrescrever "Apenas local", conflitos ou edições em voo)
   for (const cloudRow of res.budgets ?? []) {
     if (conflictIds.has(cloudRow.id)) continue;
     const localRec = allRecords.find((r) => r.id === cloudRow.id);
     if (localRec && !localRec.meta.syncEnabled) continue;
+    const latest = await getBudgetRecord(cloudRow.id);
+    const snap = snapshotBeforeSync.get(cloudRow.id);
+    const editedInFlight =
+      latest !== null &&
+      snap !== undefined &&
+      (Boolean(latest.meta.deletedAt) ||
+        latest.meta.localVersion !== snap.localVersion ||
+        latest.budget.updatedAt !== snap.updatedAt);
+    if (editedInFlight && latest) {
+      await saveBudgetRecord(latest.budget, {
+        markDirty: true,
+        syncEnabled: true,
+        baseRevision: cloudRow.version,
+        lastSyncedAt: res.synced_at,
+        deletedAt: latest.meta.deletedAt,
+        clearConflict: true,
+        lastError: null,
+      });
+      if (!latest.meta.deletedAt) {
+        await enqueueOutboxOp({
+          budgetId: latest.id,
+          kind: "upsert",
+          baseRevision: cloudRow.version,
+        });
+      }
+      continue;
+    }
     const merged = fromCloudBudgetPayload(cloudRow, res.synced_at);
     await saveBudgetRecord(merged, {
       markDirty: false,
