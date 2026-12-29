@@ -1,6 +1,8 @@
 """CRUD multi-tenant de orçamentos, normalização SQL, analytics, revisões, sync, lixeira e backup (Seção 6)."""
 from __future__ import annotations
 
+import base64
+import gzip
 import hashlib
 import json
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation
@@ -30,6 +32,43 @@ from ..security import require_role_permission
 from ..webhooks_service import dispatch_outbound_webhook
 
 router = APIRouter(prefix="/api/v1/budgets", tags=["budgets"])
+
+MAX_BUDGET_PAYLOAD_BYTES = 2 * 1024 * 1024  # 2 MB (margem segura p/ Vercel 4,5 MB e Neon Free)
+_GZ_PREFIX = "gz:"
+
+
+def _encode_budget_payload_checked(payload: dict[str, Any]) -> str:
+    """Serializa payload de orçamento e impõe teto de 2 MB com erro 413 claro (A-SYNC-002)."""
+    raw = json.dumps(payload, ensure_ascii=False)
+    byte_len = len(raw.encode("utf-8"))
+    if byte_len > MAX_BUDGET_PAYLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"Orçamento excede o limite máximo de {MAX_BUDGET_PAYLOAD_BYTES // (1024 * 1024)} MB "
+                f"({byte_len / (1024 * 1024):.2f} MB). Reduza anexos embutidos ou divida em obras menores."
+            ),
+        )
+    return raw
+
+
+def _compress_json_text(raw_json: str) -> str:
+    """Compacta JSON com gzip + base64 para economizar espaço em revisões e backups no Neon Free."""
+    if raw_json.startswith(_GZ_PREFIX):
+        return raw_json
+    compressed = gzip.compress(raw_json.encode("utf-8"), compresslevel=6)
+    return _GZ_PREFIX + base64.b64encode(compressed).decode("ascii")
+
+
+def _decompress_json_text(stored: str) -> str:
+    """Descompacta JSON comprimido com prefixo 'gz:' mantendo compatibilidade retroativa com JSON puro."""
+    if not stored:
+        return "{}"
+    if stored.startswith(_GZ_PREFIX):
+        raw_bytes = base64.b64decode(stored[len(_GZ_PREFIX):].encode("ascii"))
+        return gzip.decompress(raw_bytes).decode("utf-8")
+    return stored
+
 
 MAX_REVISIONS_PER_BUDGET = 25
 MAX_BACKUPS_PER_ORG = 10
@@ -517,7 +556,7 @@ def _serialize_revision(rev: BudgetRevision, include_payload: bool = False) -> d
         "created_at": rev.created_at.isoformat(),
     }
     if include_payload:
-        out["payload"] = json.loads(rev.payload_json)
+        out["payload"] = json.loads(_decompress_json_text(rev.payload_json))
     return out
 
 
@@ -640,7 +679,7 @@ def _create_internal_revision(
         summary_json=json.dumps(summary, ensure_ascii=False),
         total_direct=total_direct,
         total_with_bdi=total_with_bdi,
-        payload_json=budget.payload_json,
+        payload_json=_compress_json_text(budget.payload_json),
         created_by=user_id,
     )
     db.add(rev)
@@ -894,7 +933,7 @@ def create_server_backup(
         label=(body.label or "").strip() or f"Backup {utcnow().strftime('%Y-%m-%d %H:%M UTC')}",
         budget_count=len(budgets_data),
         sha256_checksum=checksum,
-        payload_json=raw_json,
+        payload_json=_compress_json_text(raw_json),
         size_bytes=len(raw_json.encode("utf-8")),
     )
     db.add(bk)
@@ -944,7 +983,7 @@ def download_server_backup(
     ).scalar_one_or_none()
     if bk is None:
         raise HTTPException(status_code=404, detail="Backup não encontrado.")
-    return json.loads(bk.payload_json)
+    return json.loads(_decompress_json_text(bk.payload_json))
 
 
 @router.post("/backups/restore")
@@ -968,7 +1007,7 @@ def restore_server_backup(
         ).scalar_one_or_none()
         if bk is None:
             raise HTTPException(status_code=404, detail="Backup não encontrado.")
-        envelope = json.loads(bk.payload_json)
+        envelope = json.loads(_decompress_json_text(bk.payload_json))
     elif isinstance(body.envelope, dict):
         envelope = body.envelope
     else:
@@ -1046,7 +1085,7 @@ def restore_server_backup(
             existing.uf = uf
             existing.default_source_key = src_key
             existing.default_regime = regime
-            existing.payload_json = json.dumps(raw_payload, ensure_ascii=False)
+            existing.payload_json = _encode_budget_payload_checked(raw_payload)
             existing.deleted_at = None
             existing.version += 1
             existing.updated_by_user_id = ctx.user.id
@@ -1063,7 +1102,7 @@ def restore_server_backup(
                 default_source_key=src_key,
                 default_regime=regime,
                 version=1,
-                payload_json=json.dumps(raw_payload, ensure_ascii=False),
+                payload_json=_encode_budget_payload_checked(raw_payload),
                 updated_by_user_id=ctx.user.id,
                 updated_by_email=ctx.user.email,
             )
@@ -1161,7 +1200,7 @@ def create_budget(
         default_source_key=body.default_source_key.strip(),
         default_regime=body.default_regime.strip(),
         version=1,
-        payload_json=json.dumps(body.payload, ensure_ascii=False),
+        payload_json=_encode_budget_payload_checked(body.payload),
         updated_by_user_id=ctx.user.id,
         updated_by_email=ctx.user.email,
     )
@@ -1259,7 +1298,7 @@ def sync_budgets(
                 default_source_key=item.default_source_key.strip(),
                 default_regime=item.default_regime.strip(),
                 version=1,
-                payload_json=json.dumps(item.payload, ensure_ascii=False),
+                payload_json=_encode_budget_payload_checked(item.payload),
                 updated_by_user_id=ctx.user.id,
                 updated_by_email=ctx.user.email,
             )
@@ -1299,7 +1338,7 @@ def sync_budgets(
                 existing.default_source_key = item.default_source_key.strip()
                 existing.default_regime = item.default_regime.strip()
                 existing.version += 1
-                existing.payload_json = json.dumps(item.payload, ensure_ascii=False)
+                existing.payload_json = _encode_budget_payload_checked(item.payload)
                 existing.updated_by_user_id = ctx.user.id
                 existing.updated_by_email = ctx.user.email
                 existing.updated_at = utcnow()
@@ -1442,7 +1481,7 @@ def upsert_budget(
             default_source_key=body.default_source_key.strip(),
             default_regime=body.default_regime.strip(),
             version=1,
-            payload_json=json.dumps(body.payload, ensure_ascii=False),
+            payload_json=_encode_budget_payload_checked(body.payload),
             updated_by_user_id=ctx.user.id,
             updated_by_email=ctx.user.email,
         )
@@ -1496,7 +1535,7 @@ def upsert_budget(
     row.default_regime = body.default_regime.strip()
     row.deleted_at = None
     row.version += 1
-    row.payload_json = json.dumps(body.payload, ensure_ascii=False)
+    row.payload_json = _encode_budget_payload_checked(body.payload)
     row.updated_by_user_id = ctx.user.id
     row.updated_by_email = ctx.user.email
     row.updated_at = utcnow()
@@ -1583,7 +1622,7 @@ def update_budget(
     row.default_source_key = body.default_source_key.strip()
     row.default_regime = body.default_regime.strip()
     row.version += 1
-    row.payload_json = json.dumps(body.payload, ensure_ascii=False)
+    row.payload_json = _encode_budget_payload_checked(body.payload)
     row.updated_by_user_id = ctx.user.id
     row.updated_by_email = ctx.user.email
     row.updated_at = utcnow()
@@ -1893,7 +1932,7 @@ def create_budget_revision(
         summary_json=json.dumps(_summarize_payload(payload_dict, t_direct, t_bdi), ensure_ascii=False),
         total_direct=t_direct,
         total_with_bdi=t_bdi,
-        payload_json=budget.payload_json,
+        payload_json=_compress_json_text(budget.payload_json),
         created_by=ctx.user.id,
     )
     db.add(rev)
@@ -1971,8 +2010,9 @@ def restore_budget_revision(
         total_with_bdi=b_old,
     )
 
-    restored_payload = json.loads(rev.payload_json)
-    budget.payload_json = rev.payload_json
+    restored_raw = _decompress_json_text(rev.payload_json)
+    restored_payload = json.loads(restored_raw)
+    budget.payload_json = restored_raw
     if isinstance(restored_payload, dict) and restored_payload.get("name"):
         budget.name = str(restored_payload["name"]).strip()[:255]
     budget.version += 1

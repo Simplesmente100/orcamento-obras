@@ -529,7 +529,7 @@ def test_b3_alembic_0005_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
     with sqlite3.connect(db_path) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         rev_up1 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert rev_up1 == "0007_section6_sync_revisions_backup"
+    assert rev_up1 == "0008_phase_c_rate_limit_events"
     assert {"background_jobs", "portal_links", "outbound_webhooks"}.issubset(tables)
 
     down = subprocess.run(
@@ -554,4 +554,4 @@ def test_b3_alembic_0005_upgrade_downgrade_upgrade_cycle(tmp_path: Path):
 
     with sqlite3.connect(db_path) as conn:
         rev_up2 = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert rev_up2 == "0007_section6_sync_revisions_backup"
+    assert rev_up2 == "0008_phase_c_rate_limit_events"

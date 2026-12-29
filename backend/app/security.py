@@ -196,10 +196,12 @@ class AuthRateLimiter:
         max_requests_per_minute: int = 20,
         redis_url: str | None = None,
         redis_client: Any = None,
+        session_factory: Any = None,
     ) -> None:
         self.max_requests = max_requests_per_minute
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._redis: Any = redis_client
+        self._session_factory: Any = session_factory
 
         if self._redis is None and redis_url:
             try:
@@ -217,7 +219,62 @@ class AuthRateLimiter:
 
     @property
     def backend(self) -> str:
-        return "redis" if self._redis is not None else "memory"
+        if self._redis is not None:
+            return "redis"
+        if self._session_factory is not None:
+            try:
+                bind = getattr(self._session_factory, "kw", {}).get("bind")
+                dialect = getattr(getattr(bind, "dialect", None), "name", "")
+                if dialect == "postgresql":
+                    return "postgres"
+            except Exception:
+                pass
+            return "database"
+        return "memory"
+
+    def _check_database(
+        self,
+        key: str,
+        *,
+        max_requests: int,
+        detail: str,
+    ) -> bool:
+        if self._session_factory is None:
+            return False
+        from sqlalchemy import delete, func, select
+
+        from .models import RateLimitEvent
+
+        now = time.time()
+        window_start = now - 60.0
+        try:
+            with self._session_factory() as db:
+                db.execute(
+                    delete(RateLimitEvent).where(
+                        RateLimitEvent.bucket_key == key,
+                        RateLimitEvent.created_at_ts < window_start,
+                    )
+                )
+                count = db.execute(
+                    select(func.count(RateLimitEvent.id)).where(
+                        RateLimitEvent.bucket_key == key,
+                        RateLimitEvent.created_at_ts >= window_start,
+                    )
+                ).scalar_one()
+                if int(count) >= max_requests:
+                    db.commit()
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=detail,
+                    )
+                db.add(RateLimitEvent(bucket_key=key, created_at_ts=now))
+                db.commit()
+            return True
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Falha no DB rate limiter (%s); usando fallback em memória.", exc)
+            return False
 
     def _check_redis(
         self,
@@ -259,6 +316,8 @@ class AuthRateLimiter:
         err_detail = detail or "Muitas tentativas de autenticação. Aguarde 1 minuto."
         if self._check_redis(key, max_requests=limit, detail=err_detail):
             return
+        if self._check_database(key, max_requests=limit, detail=err_detail):
+            return
         now = time.time()
         window_start = now - 60.0
         q = self._hits[key]
@@ -284,6 +343,17 @@ class AuthRateLimiter:
 
     def reset(self) -> None:
         self._hits.clear()
+        if self._session_factory is not None:
+            try:
+                from sqlalchemy import delete
+
+                from .models import RateLimitEvent
+
+                with self._session_factory() as db:
+                    db.execute(delete(RateLimitEvent))
+                    db.commit()
+            except Exception:
+                pass
 
 
 RateLimiter = AuthRateLimiter

@@ -81,9 +81,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.engine = engine
     app.state.session_factory = session_factory
-    app.state.rate_limiter = AuthRateLimiter(cfg.auth_rate_limit_per_min, redis_url=cfg.redis_url)
-    app.state.bases_rate_limiter = RateLimiter(60, redis_url=cfg.redis_url)
-    app.state.assistant_rate_limiter = RateLimiter(cfg.assistant_rate_limit_per_min, redis_url=cfg.redis_url)
+    app.state.rate_limiter = AuthRateLimiter(cfg.auth_rate_limit_per_min, redis_url=cfg.redis_url, session_factory=session_factory)
+    app.state.bases_rate_limiter = RateLimiter(60, redis_url=cfg.redis_url, session_factory=session_factory)
+    app.state.assistant_rate_limiter = RateLimiter(cfg.assistant_rate_limit_per_min, redis_url=cfg.redis_url, session_factory=session_factory)
     app.state.media_storage = MediaStorage(cfg)
     app.state.email_service = EmailService(cfg)
     app.state.metrics = metrics
