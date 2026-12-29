@@ -439,6 +439,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       });
       setCloudSession({
         accessToken: res.access_token,
+        refreshToken: res.refresh_token || "",
         userId: res.user.id,
         email: res.user.email,
         fullName: res.user.full_name,
@@ -446,7 +447,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         organizationName: res.organization.name,
         role: res.role,
         planKey: (res.organization.plan_key as "PREMIUM") || "PREMIUM",
-        subscriptionStatus: res.organization.subscription_status,
+        subscriptionStatus: res.organization.subscription_status as "TRIALING" | "ACTIVE" | "PAST_DUE" | "CANCELED",
       });
       const session: AuthSession = {
         id: res.user.id,

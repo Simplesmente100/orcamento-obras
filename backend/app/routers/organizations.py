@@ -89,10 +89,7 @@ def _authenticate_existing_user_for_invite(
             except HTTPException:
                 pass
 
-    if password and verify_password(password, user.password_hash):
-        return True
-
-    return False
+    return bool(password and verify_password(password, user.password_hash))
 
 
 @router.get("/organizations/current")
@@ -512,8 +509,12 @@ def update_member_role(
         )
 
     # S2: manter sempre ao menos um OWNER ativo na organização
-    if member.role == "OWNER" and role != "OWNER" and member.status == "ACTIVE":
-        if _count_active_owners(db, ctx.organization.id) <= 1:
+    if (
+        member.role == "OWNER"
+        and role != "OWNER"
+        and member.status == "ACTIVE"
+        and _count_active_owners(db, ctx.organization.id) <= 1
+    ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="A organização deve manter pelo menos um OWNER ativo.",

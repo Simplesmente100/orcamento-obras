@@ -14,7 +14,7 @@ function baseBudget(): Budget {
     uf: "CE",
     bdiPadrao: "0",
     bdiDiferenciado: "0",
-    encargosMode: "desonerado",
+    defaultRegime: "DESONERADA",
     defaultSourceKey: "SINAPI",
     scheduleMonths: 6,
     schedule: {},
@@ -31,7 +31,7 @@ function baseBudget(): Budget {
           {
             id: "it-mae",
             code: "1001",
-            sourceKey: "SINAPI",
+            source_key: "SINAPI", kind: "COMPOSICAO" as const, reference_key: "2026-01", region: "CE", regime: "DESONERADA" as const,
             description: "Item da mae",
             unit: "UN",
             quantity: "1",
@@ -52,7 +52,7 @@ function baseBudget(): Budget {
           {
             id: "it-filha",
             code: "1002",
-            sourceKey: "SINAPI",
+            source_key: "SINAPI", kind: "COMPOSICAO" as const, reference_key: "2026-01", region: "CE", regime: "DESONERADA" as const,
             description: "Item da filha",
             unit: "UN",
             quantity: "1",
@@ -67,7 +67,7 @@ function baseBudget(): Budget {
     ],
     createdAt: "2026-01-01T10:00:00.000Z",
     updatedAt: "2026-01-01T10:00:00.000Z",
-  };
+  } as unknown as Budget;
 }
 
 describe("B14, B15, B16, B17 — Medições, Contagem Dupla, Cronograma Único e Alocação por Data", () => {
@@ -77,16 +77,16 @@ describe("B14, B15, B16, B17 — Medições, Contagem Dupla, Cronograma Único e
       {
         id: "bm-draft",
         number: 1,
-        label: "BM-01 Rascunho",
-        date: "2026-01-15",
+        title: "BM-01 Rascunho",
+        date: "2026-01-15", periodStart: "2026-01-01", periodEnd: "2026-01-31", notes: "",
         status: "DRAFT",
         entries: { "it-mae": "1" },
       },
       {
         id: "bm-rej",
         number: 2,
-        label: "BM-02 Rejeitada",
-        date: "2026-02-15",
+        title: "BM-02 Rejeitada",
+        date: "2026-02-15", periodStart: "2026-02-01", periodEnd: "2026-02-28", notes: "",
         status: "REJECTED",
         entries: { "it-filha": "1" },
       },
@@ -98,7 +98,7 @@ describe("B14, B15, B16, B17 — Medições, Contagem Dupla, Cronograma Único e
     const fin = calculateFinancialControl(b);
     expect(fin.totalMeasured.toNumber()).toBe(0);
 
-    const portal = buildClientPortalSnapshot(b, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: true });
+    const portal = buildClientPortalSnapshot(b, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: true, includeRdoPhotos: false });
     expect(portal.kpis.measured).toBe(0);
   });
 
@@ -114,7 +114,7 @@ describe("B14, B15, B16, B17 — Medições, Contagem Dupla, Cronograma Único e
     const sumEvmRows = evm.stageRows.reduce((acc, r) => acc + r.bac.toNumber(), 0);
     expect(sumEvmRows).toBe(200);
 
-    const portal = buildClientPortalSnapshot(b, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: false });
+    const portal = buildClientPortalSnapshot(b, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: false, includeRdoPhotos: false });
     const sumPortalStages = portal.stages.reduce((acc, s) => acc + s.t, 0);
     expect(sumPortalStages).toBe(200);
   });
@@ -127,7 +127,7 @@ describe("B14, B15, B16, B17 — Medições, Contagem Dupla, Cronograma Único e
 
     const sched = calculateSchedule(b);
     const evm = calculateEvm(b, { periodIndex: 1 });
-    const portal = buildClientPortalSnapshot(b, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: true });
+    const portal = buildClientPortalSnapshot(b, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: true, includeRdoPhotos: false });
 
     expect(sched.monthlyTotals[0].value.toNumber()).toBe(100);
     expect(evm.pv.toNumber()).toBe(100);
@@ -139,7 +139,7 @@ describe("B14, B15, B16, B17 — Medições, Contagem Dupla, Cronograma Único e
     b2.msProjectSchedule = generateScheduleFromBudget(b2, { projectStartDate: "2026-01-05" });
     const schedMs = calculateSchedule(b2);
     const evmMs = calculateEvm(b2, { periodIndex: 6 });
-    const portalMs = buildClientPortalSnapshot(b2, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: true });
+    const portalMs = buildClientPortalSnapshot(b2, { name: "Empresa Teste", cnpj: "", creas: "", address: "", email: "", phone: "" } as never, { hideInternalCosts: true, includeRdoPhotos: false });
     expect(schedMs.monthlyTotals.reduce((a, m) => a + m.value.toNumber(), 0)).toBeCloseTo(200, 1);
     expect(evmMs.pv.toNumber()).toBeCloseTo(200, 1);
     expect(portalMs.curve[portalMs.curve.length - 1].p).toBeCloseTo(200, 1);

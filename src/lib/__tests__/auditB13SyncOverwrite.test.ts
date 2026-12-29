@@ -15,14 +15,14 @@ function makeBudget(id: string, name: string, updatedAt: string): Budget {
     name,
     client: "Cliente Teste",
     uf: "CE",
-    bdiPadrao: 25,
-    bdiDiferenciado: 15,
-    encargosMode: "desonerado",
+    bdiPadrao: "25",
+    bdiDiferenciado: "15",
+    defaultRegime: "DESONERADA",
     defaultSourceKey: "SINAPI",
     stages: [],
     createdAt: "2026-12-29T10:00:00.000Z",
     updatedAt,
-  };
+  } as unknown as Budget;
 }
 
 describe("B13 — Preservação de edição feita durante o envio à nuvem", () => {
@@ -48,10 +48,10 @@ describe("B13 — Preservação de edição feita durante o envio à nuvem", () 
             name: budget.name,
             uf: budget.uf,
             default_source_key: budget.defaultSourceKey,
-            default_regime: budget.encargosMode,
+            default_regime: budget.defaultRegime,
             version: 1,
             updated_at: "2026-12-29T10:01:00.000Z",
-            payload: budget as unknown as Record<string, unknown>,
+            payload: budget,
           },
         };
       },

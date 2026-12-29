@@ -327,11 +327,14 @@ export interface ApiPortalResponse {
 export function mapApiPortalToSnapshot(data: ApiPortalResponse): ClientPortalSnapshot {
   const contracted = Number(data.summary?.total_price || 0) || 0;
   const stages: PortalStageSummary[] = (data.stages || []).map((st) => ({
-    code: st.stage_code,
-    name: st.name,
-    contracted: Number(st.total_price || 0) || 0,
-    measured: 0,
-    progressPct: 0,
+    c: st.stage_code,
+    n: st.name,
+    t: Number(st.total_price || 0) || 0,
+    m: 0,
+    p: 0,
+    ...(!data.portal?.hide_internal_costs && st.total_direct !== undefined
+      ? { u: Number(st.total_direct || 0) || 0 }
+      : {}),
   }));
   return {
     v: 1,

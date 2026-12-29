@@ -6,10 +6,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from worker.seed_cloud_bases import seed_cloud_bases
 from app.config import Settings, load_settings
 from app.main import create_app
 from tests.helpers import make_register_payload
+from worker.seed_cloud_bases import seed_cloud_bases
 
 
 def _settings(tmp_path: Path, **overrides) -> Settings:

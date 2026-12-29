@@ -1,5 +1,5 @@
-import type { Budget, ComputedStage, ScheduleAllocation } from "../types";
-import { calculateBudget } from "./budgetCalc";
+import type { Budget, ScheduleAllocation } from "../types";
+import { calculateBudget, type ComputedStage } from "./budgetCalc";
 import { d, Decimal } from "./decimal";
 import { computeMsProjectSchedule } from "./msproject";
 
@@ -43,12 +43,14 @@ export interface EffectiveSchedule {
   monthlyTotals: Decimal[];
 }
 
-export function directStageTotalWithBdi(comp: ComputedStage | undefined): Decimal {
+type StageCalcLike = ComputedStage;
+
+export function directStageTotalWithBdi(comp: StageCalcLike | undefined): Decimal {
   if (!comp) return new Decimal(0);
   return comp.items.reduce((sum, it) => sum.plus(it.totalWithBdi), new Decimal(0));
 }
 
-export function directStageTotalWithoutBdi(comp: ComputedStage | undefined): Decimal {
+export function directStageTotalWithoutBdi(comp: StageCalcLike | undefined): Decimal {
   if (!comp) return new Decimal(0);
   return comp.items.reduce((sum, it) => sum.plus(it.totalWithoutBdi), new Decimal(0));
 }
@@ -257,7 +259,7 @@ export function resolveEffectiveSchedule(budget: Budget): EffectiveSchedule {
   };
 }
 
-function collectSubtreeStageIds(node: ComputedStage): string[] {
+function collectSubtreeStageIds(node: StageCalcLike): string[] {
   const ids = [node.stage.id];
   for (const child of node.children) {
     ids.push(...collectSubtreeStageIds(child));

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import indexHtml from "../../../index.html?raw";
 import {
   extractCloudPortalTokenFromHash,
   fetchCloudPortalSnapshot,
@@ -52,7 +51,7 @@ describe("Audit B6, B11, B18", () => {
   });
 
   it("B11: CSP em index.html permite conectores Vercel/Render configurados", () => {
-    const html = readFileSync(resolve(process.cwd(), "index.html"), "utf-8");
+    const html = indexHtml;
     expect(html).toContain("https://*.vercel.app");
     expect(html).toContain("https://*.onrender.com");
   });

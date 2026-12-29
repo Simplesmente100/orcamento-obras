@@ -138,6 +138,7 @@ export function verifyEmailToken(
 
 export interface AcceptOrgInviteResponse {
   access_token: string;
+  refresh_token?: string;
   role: UserRole;
   user: { id: string; email: string; full_name: string };
   organization: {
