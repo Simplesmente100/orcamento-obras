@@ -1,3 +1,4 @@
+import { ConfirmDialog, type ConfirmDialogState } from "./ConfirmDialog";
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -88,6 +89,7 @@ export const SyncCenterModal: React.FC = () => {
 
   const [tab, setTab] = useState<CenterTab>("pendencias");
   const [busy, setBusy] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Histórico
@@ -598,16 +600,18 @@ export const SyncCenterModal: React.FC = () => {
                           type="button"
                           disabled={busy}
                           onClick={() => {
-                            if (
-                              confirm(
-                                `Excluir permanentemente "${rec.budget.name}"? Essa ação remove o orçamento e seu histórico definitivamente.`
-                              )
-                            ) {
-                              void runAction(async () => {
-                                await purgeBudgetPermanently(rec.id);
-                                return `Orçamento "${rec.budget.name}" purgado definitivamente.`;
-                              });
-                            }
+                            setConfirmState({
+                              title: "Excluir permanentemente",
+                              message: `Excluir permanentemente "${rec.budget.name}"? Essa ação remove o orçamento e seu histórico definitivamente.`,
+                              confirmLabel: "Excluir definitivamente",
+                              tone: "danger",
+                              onConfirm: () => {
+                                void runAction(async () => {
+                                  await purgeBudgetPermanently(rec.id);
+                                  return `Orçamento "${rec.budget.name}" purgado definitivamente.`;
+                                });
+                              },
+                            });
                           }}
                           className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
                         >
@@ -729,12 +733,18 @@ export const SyncCenterModal: React.FC = () => {
                             type="button"
                             disabled={busy}
                             onClick={() => {
-                              if (confirm(`Restaurar a revisão "${rev.revision_code}" do servidor?`)) {
-                                void runAction(async () => {
-                                  await restoreCloudVersion(selectedBudgetId, rev.id);
-                                  return `Revisão ${rev.revision_code} restaurada com sucesso.`;
-                                });
-                              }
+                              setConfirmState({
+                                title: "Restaurar revisão do servidor",
+                                message: `Restaurar a revisão "${rev.revision_code}" do servidor?`,
+                                confirmLabel: "Restaurar",
+                                tone: "primary",
+                                onConfirm: () => {
+                                  void runAction(async () => {
+                                    await restoreCloudVersion(selectedBudgetId, rev.id);
+                                    return `Revisão ${rev.revision_code} restaurada com sucesso.`;
+                                  });
+                                },
+                              });
                             }}
                             className="shrink-0 rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200"
                           >
@@ -779,12 +789,18 @@ export const SyncCenterModal: React.FC = () => {
                             type="button"
                             disabled={busy}
                             onClick={() => {
-                              if (confirm(`Restaurar o snapshot local "${rev.revisionCode}"?`)) {
-                                void runAction(async () => {
-                                  await restoreLocalVersion(selectedBudgetId, rev.id);
-                                  return `Snapshot local ${rev.revisionCode} restaurado.`;
-                                });
-                              }
+                              setConfirmState({
+                                title: "Restaurar snapshot local",
+                                message: `Restaurar o snapshot local "${rev.revisionCode}"?`,
+                                confirmLabel: "Restaurar",
+                                tone: "primary",
+                                onConfirm: () => {
+                                  void runAction(async () => {
+                                    await restoreLocalVersion(selectedBudgetId, rev.id);
+                                    return `Snapshot local ${rev.revisionCode} restaurado.`;
+                                  });
+                                },
+                              });
                             }}
                             className="shrink-0 rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200"
                           >
@@ -1002,22 +1018,24 @@ export const SyncCenterModal: React.FC = () => {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => {
-                                  if (
-                                    confirm(
-                                      `Restaurar o backup "${bk.label}" no servidor e sincronizar com este dispositivo?`
-                                    )
-                                  ) {
-                                    void runAction(async () => {
-                                      await restoreServerBackup(apiConfig.baseUrl, saas.cloudSession!.accessToken, {
-                                        backupId: bk.id,
-                                        mode: "merge",
-                                        confirmOverwrite: true,
+                                  setConfirmState({
+                                    title: "Restaurar backup do servidor",
+                                    message: `Restaurar o backup "${bk.label}" no servidor e sincronizar com este dispositivo?`,
+                                    confirmLabel: "Restaurar e sincronizar",
+                                    tone: "primary",
+                                    onConfirm: () => {
+                                      void runAction(async () => {
+                                        await restoreServerBackup(apiConfig.baseUrl, saas.cloudSession!.accessToken, {
+                                          backupId: bk.id,
+                                          mode: "merge",
+                                          confirmOverwrite: true,
+                                        });
+                                        await syncWithCloud();
+                                        await refreshRepositoryState();
+                                        return "Backup do servidor restaurado e sincronizado.";
                                       });
-                                      await syncWithCloud();
-                                      await refreshRepositoryState();
-                                      return "Backup do servidor restaurado e sincronizado.";
-                                    });
-                                  }
+                                    },
+                                  });
                                 }}
                                 className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
                               >
@@ -1027,17 +1045,23 @@ export const SyncCenterModal: React.FC = () => {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => {
-                                  if (confirm(`Excluir o backup "${bk.label}" do servidor?`)) {
-                                    void runAction(async () => {
-                                      await deleteServerBackup(
-                                        apiConfig.baseUrl,
-                                        saas.cloudSession!.accessToken,
-                                        bk.id
-                                      );
-                                      setServerBackups((prev) => prev.filter((x) => x.id !== bk.id));
-                                      return "Backup removido do servidor.";
-                                    });
-                                  }
+                                  setConfirmState({
+                                    title: "Excluir backup do servidor",
+                                    message: `Excluir o backup "${bk.label}" do servidor?`,
+                                    confirmLabel: "Excluir backup",
+                                    tone: "danger",
+                                    onConfirm: () => {
+                                      void runAction(async () => {
+                                        await deleteServerBackup(
+                                          apiConfig.baseUrl,
+                                          saas.cloudSession!.accessToken,
+                                          bk.id
+                                        );
+                                        setServerBackups((prev) => prev.filter((x) => x.id !== bk.id));
+                                        return "Backup removido do servidor.";
+                                      });
+                                    },
+                                  });
                                 }}
                                 className="rounded border border-red-200 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
                               >
@@ -1059,6 +1083,7 @@ export const SyncCenterModal: React.FC = () => {
           )}
         </div>
       </div>
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );
 };

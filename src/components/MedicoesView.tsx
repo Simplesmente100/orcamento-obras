@@ -1,3 +1,4 @@
+import { ConfirmDialog, type ConfirmDialogState } from "./ConfirmDialog";
 import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -93,6 +94,7 @@ export const MedicoesView: React.FC = () => {
   const [showItemNotes, setShowItemNotes] = useState<boolean>(false);
   const [rejectModalOpen, setRejectModalOpen] = useState<boolean>(false);
   const [rejectionReasonDraft, setRejectionReasonDraft] = useState<string>("");
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error" | "info"; text: string } | null>(
     null
   );
@@ -161,13 +163,20 @@ export const MedicoesView: React.FC = () => {
       });
       return;
     }
-    if (!confirm(`Excluir a Medição nº ${target.number} (${target.title})?`)) return;
-    updateBudget({
-      ...activeBudget,
-      measurements: normalizeMeasurementsList(activeBudget.measurements).filter((b) => b.id !== id),
+    setConfirmState({
+      title: "Excluir boletim de medição",
+      message: `Excluir a Medição nº ${target.number} (${target.title})?`,
+      confirmLabel: "Excluir medição",
+      tone: "danger",
+      onConfirm: () => {
+        updateBudget({
+          ...activeBudget,
+          measurements: normalizeMeasurementsList(activeBudget.measurements).filter((b) => b.id !== id),
+        });
+        logAudit("measurement.delete", "measurement", `Medição nº ${target.number} excluída`, id);
+        setFeedback({ type: "info", text: `Medição nº ${target.number} excluída.` });
+      },
     });
-    logAudit("measurement.delete", "measurement", `Medição nº ${target.number} excluída`, id);
-    setFeedback({ type: "info", text: `Medição nº ${target.number} excluída.` });
   };
 
   const handleEntryQtyChange = (itemId: string, qtyStr: string) => {
@@ -1235,6 +1244,7 @@ export const MedicoesView: React.FC = () => {
           )}
         </>
       )}
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );
 };

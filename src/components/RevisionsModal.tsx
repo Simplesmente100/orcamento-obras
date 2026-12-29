@@ -1,3 +1,4 @@
+import { ConfirmDialog, type ConfirmDialogState } from "./ConfirmDialog";
 import React, { useMemo, useState } from "react";
 import {
   GitCompare,
@@ -29,6 +30,7 @@ export const RevisionsModal: React.FC<RevisionsModalProps> = ({
   const revisions = budget.revisions ?? [];
   const [tab, setTab] = useState<"list" | "compare">("list");
   const [label, setLabel] = useState("");
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
   const [notes, setNotes] = useState("");
 
   const [revAId, setRevAId] = useState<string>(revisions[0]?.id ?? "");
@@ -48,11 +50,16 @@ export const RevisionsModal: React.FC<RevisionsModalProps> = ({
   };
 
   const handleRestore = (revId: string, code: string) => {
-    if (!window.confirm(`Restaurar a revisão ${code}? O estado atual será salvo automaticamente como backup antes de restaurar.`)) {
-      return;
-    }
-    const restored = restoreBudgetRevision(budget, revId, true);
-    onUpdateBudget(restored);
+    setConfirmState({
+      title: "Restaurar revisão",
+      message: `Restaurar a revisão ${code}? O estado atual será salvo automaticamente como backup antes de restaurar.`,
+      confirmLabel: "Restaurar revisão",
+      tone: "primary",
+      onConfirm: () => {
+        const restored = restoreBudgetRevision(budget, revId, true);
+        onUpdateBudget(restored);
+      },
+    });
   };
 
   const handleDelete = (revId: string) => {
@@ -400,6 +407,7 @@ export const RevisionsModal: React.FC<RevisionsModalProps> = ({
           )}
         </div>
       </div>
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );
 };

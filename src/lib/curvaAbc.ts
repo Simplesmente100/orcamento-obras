@@ -89,13 +89,13 @@ export function computeAbcCurve(entries: AbcInputEntry[]): AbcResult {
     .sort((a, b) => {
       const cmpCost = b.totalCost.comparedTo(a.totalCost);
       if (cmpCost !== 0) return cmpCost;
-      const cmpSrc = a.source_key.localeCompare(b.source_key);
+      const cmpSrc = (a.source_key ?? "").localeCompare(b.source_key ?? "");
       if (cmpSrc !== 0) return cmpSrc;
-      const cmpCode = a.code.localeCompare(b.code);
+      const cmpCode = (a.code ?? "").localeCompare(b.code ?? "");
       if (cmpCode !== 0) return cmpCode;
-      const cmpUnit = a.unit.localeCompare(b.unit);
+      const cmpUnit = (a.unit ?? "").localeCompare(b.unit ?? "");
       if (cmpUnit !== 0) return cmpUnit;
-      return a.description.localeCompare(b.description);
+      return (a.description ?? "").localeCompare(b.description ?? "");
     });
 
   let grandTotal = new Decimal(0);

@@ -1,3 +1,4 @@
+import { ConfirmDialog, type ConfirmDialogState } from "./ConfirmDialog";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRightLeft,
@@ -185,6 +186,7 @@ export const PlanilhaView: React.FC = () => {
 
   // Stage modal
   const [showStageModal, setShowStageModal] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
   const [newStageName, setNewStageName] = useState("");
   const [newStageParentId, setNewStageParentId] = useState<string>("");
 
@@ -330,8 +332,7 @@ export const PlanilhaView: React.FC = () => {
     showToast(`Etapa "${nextStage.name}" criada.`);
   };
 
-  const handleDeleteStage = (stageId: string, name: string) => {
-    if (!window.confirm(`Excluir a etapa "${name}" e todos os seus itens e subetapas?`)) return;
+  const executeDeleteStage = (stageId: string, name: string) => {
     const toRemove = new Set<string>([stageId]);
     let added = true;
     while (added) {
@@ -506,15 +507,33 @@ export const PlanilhaView: React.FC = () => {
     );
   };
 
+  const handleDeleteStage = (stageId: string, name: string) => {
+    setConfirmState({
+      title: "Excluir etapa",
+      message: `Excluir a etapa "${name}" e todos os seus itens e subetapas?`,
+      confirmLabel: "Excluir etapa",
+      tone: "danger",
+      onConfirm: () => executeDeleteStage(stageId, name),
+    });
+  };
+
   const handleBatchDelete = () => {
-    if (!window.confirm(`Excluir ${selectedIds.size} item(ns) selecionado(s)?`)) return;
-    const nextStages = activeBudget.stages.map((st) => ({
-      ...st,
-      items: st.items.filter((it) => !selectedIds.has(it.id)),
-    }));
-    commitStages(nextStages);
-    setSelectedIds(new Set());
-    showToast("Itens excluídos (Ctrl+Z para desfazer).");
+    const count = selectedIds.size;
+    setConfirmState({
+      title: "Excluir itens selecionados",
+      message: `Excluir ${count} item(ns) selecionado(s)?`,
+      confirmLabel: "Excluir itens",
+      tone: "danger",
+      onConfirm: () => {
+        const nextStages = activeBudget.stages.map((st) => ({
+          ...st,
+          items: st.items.filter((it) => !selectedIds.has(it.id)),
+        }));
+        commitStages(nextStages);
+        setSelectedIds(new Set());
+        showToast("Itens excluídos (Ctrl+Z para desfazer).");
+      },
+    });
   };
 
   const handleBatchMove = () => {
@@ -2031,6 +2050,7 @@ export const PlanilhaView: React.FC = () => {
           }}
         />
       )}
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );
 };
