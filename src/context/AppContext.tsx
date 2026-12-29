@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ActiveTab,
   ApiConfig,
@@ -9,20 +9,19 @@ import type {
   CloudSession,
   CloudSyncSummary,
   CompanySettings,
+  PaymentMethod,
   PlanKey,
   PriceBaseDataset,
-  SaasPermission,
   SaasState,
+  SaasPermission,
   TeamMember,
   UserRole,
 } from "../types";
-import { createDefaultCustomBase, DEMO_BASES } from "../data/demoBases";
+import { DEMO_BASES, createDefaultCustomBase } from "../data/demoBases";
 import { createDemoBudget } from "../data/demoBudget";
 import {
   loadActiveBudgetId,
   loadApiConfig,
-  loadBudgets,
-  loadBudgetsFromIdb,
   loadCompanySettings,
   loadCustomBase,
   loadCustomBaseFromIdb,
@@ -30,7 +29,6 @@ import {
   loadSaasStateFromIdb,
   saveActiveBudgetId,
   saveApiConfig,
-  saveBudgets,
   saveCompanySettings,
   saveCustomBase,
   saveSaasState,
@@ -46,9 +44,46 @@ import {
   createAuditEntry,
   type QuotaCheckResult,
 } from "../lib/saasEngine";
-import { fetchCloudMembers, syncCloudBudgets } from "../lib/saasApi";
+import {
+  fetchCloudMembers,
+  restoreCloudRevision,
+} from "../lib/saasApi";
 import { fromCloudBudgetPayload } from "../lib/budgetSyncContract";
 import { getDatasetKey } from "../lib/universalBaseImporter";
+import {
+  clearRecoverySnapshot,
+  enqueueOutboxOp,
+  generateStableUuid,
+  getBudgetRecord,
+  listActiveBudgetRecords,
+  listLocalRevisions,
+  listOutboxOps,
+  listTrashBudgetRecords,
+  loadRecoverySnapshot,
+  migrateLegacyBudgetsIfNeeded,
+  purgeBudgetLocal,
+  restoreBudgetLocal,
+  saveBudgetRecord,
+  saveLocalRevision,
+  saveRecoverySnapshot,
+  saveRecoverySnapshotSync,
+  setBudgetSyncEnabled,
+  softDeleteBudgetLocal,
+  type BudgetConflictRecord,
+  type BudgetSyncMeta,
+  type OutboxOperation,
+  type RecoverySnapshot,
+  type StoredBudgetRecord,
+} from "../lib/budgetRepository";
+import {
+  deriveGlobalSyncStatus,
+  processOutboxQueue,
+  resolveBudgetConflict,
+  runFullBidirectionalSync,
+  type ConflictResolutionChoice,
+  type GlobalSyncStatus,
+} from "../lib/syncEngine";
+import type { BackupEnvelope } from "../lib/backupManager";
 
 interface AppContextValue {
   activeTab: ActiveTab;
@@ -91,6 +126,34 @@ interface AppContextValue {
   setCloudSession: (session: CloudSession | null) => void;
   mergeCloudAuditLogs: (cloudLogs: AuditLogEntry[]) => void;
   syncWithCloud: () => Promise<CloudSyncSummary>;
+  // Seção 6 — Armazenamento Único (IndexedDB), Autosave, Outbox, Conflitos, Lixeira, Seletiva, Histórico e Backup
+  syncStatus: GlobalSyncStatus;
+  syncError: string | null;
+  isOnline: boolean;
+  pendingSyncCount: number;
+  budgetRecords: StoredBudgetRecord[];
+  trashRecords: StoredBudgetRecord[];
+  outboxOps: OutboxOperation[];
+  conflicts: BudgetConflictRecord[];
+  getBudgetSyncMeta: (budgetId: string) => BudgetSyncMeta | null;
+  syncCenterOpen: boolean;
+  setSyncCenterOpen: (open: boolean) => void;
+  toggleBudgetSync: (budgetId: string, enabled: boolean) => Promise<void>;
+  restoreBudgetFromTrash: (budgetId: string) => Promise<void>;
+  purgeBudgetPermanently: (budgetId: string) => Promise<void>;
+  resolveConflict: (budgetId: string, choice: ConflictResolutionChoice) => Promise<void>;
+  createManualVersionSnapshot: (budgetId: string, label: string, notes?: string) => Promise<void>;
+  restoreLocalVersion: (budgetId: string, revisionId: string) => Promise<void>;
+  restoreCloudVersion: (budgetId: string, revisionId: string) => Promise<void>;
+  restoreFromBackupEnvelope: (
+    envelope: BackupEnvelope,
+    mode: "merge" | "replace",
+    confirmOverwrite: boolean
+  ) => Promise<{ added: number; updated: number; skipped: number }>;
+  recoverySnapshot: RecoverySnapshot | null;
+  restoreRecoverySnapshot: () => Promise<void>;
+  dismissRecoverySnapshot: () => Promise<void>;
+  refreshRepositoryState: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -117,15 +180,14 @@ function hydrateDemoFase3(list: Budget[]): Budget[] {
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
-
-  const [budgets, setBudgets] = useState<Budget[]>(() => {
-    const saved = loadBudgets();
-    return saved && saved.length > 0 ? hydrateDemoFase3(saved) : [createDemoBudget()];
-  });
+  const [budgets, setBudgets] = useState<Budget[]>(() => [createDemoBudget()]);
+  const [budgetRecords, setBudgetRecords] = useState<StoredBudgetRecord[]>([]);
+  const [trashRecords, setTrashRecords] = useState<StoredBudgetRecord[]>([]);
+  const [outboxOps, setOutboxOps] = useState<OutboxOperation[]>([]);
+  const [repoReady, setRepoReady] = useState(false);
 
   const [activeBudgetId, setActiveBudgetIdState] = useState<string>(() => {
-    const savedId = loadActiveBudgetId();
-    return savedId || budgets[0]?.id || "demo-residencia-140";
+    return loadActiveBudgetId() || "demo-residencia-140";
   });
 
   const [customBase, setCustomBaseState] = useState<PriceBaseDataset>(() => {
@@ -137,30 +199,100 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [apiConfig, setApiConfigState] = useState<ApiConfig>(() => loadApiConfig());
   const [saas, setSaas] = useState<SaasState>(() => loadSaasState());
 
-  useEffect(() => {
-    loadImportedBasesFromIdb().then((list) => {
-      if (list.length > 0) setImportedBases(list);
-    });
-    loadBudgetsFromIdb().then((idbBudgets) => {
-      if (idbBudgets && idbBudgets.length > 0) {
-        setBudgets(hydrateDemoFase3(idbBudgets));
-      }
-    });
-    loadCustomBaseFromIdb().then((idbCustom) => {
-      if (idbCustom) {
-        setCustomBaseState(idbCustom);
-      }
-    });
-    loadSaasStateFromIdb().then((idbSaas) => {
-      if (idbSaas) {
-        setSaas(idbSaas);
-      }
-    });
+  // Seção 6 — Estados de sincronização e recuperação
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine
+  );
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncCenterOpen, setSyncCenterOpen] = useState(false);
+  const [recoverySnapshot, setRecoverySnapshot] = useState<RecoverySnapshot | null>(null);
+
+  const dirtyQueueRef = useRef<Map<string, Budget>>(new Map());
+  const autosaveTimerRef = useRef<number | null>(null);
+  const activeBudgetRef = useRef<Budget | null>(null);
+
+  const refreshRepositoryState = useCallback(async () => {
+    const [activeRecs, trashRecs, ops] = await Promise.all([
+      listActiveBudgetRecords(),
+      listTrashBudgetRecords(),
+      listOutboxOps(),
+    ]);
+    if (activeRecs.length > 0) {
+      const hydrated = hydrateDemoFase3(activeRecs.map((r) => r.budget));
+      setBudgets(hydrated);
+      setBudgetRecords(
+        activeRecs.map((r, idx) => ({
+          ...r,
+          budget: hydrated[idx],
+        }))
+      );
+    } else {
+      const demo = createDemoBudget();
+      const savedDemo = await saveBudgetRecord(demo, { markDirty: false, syncEnabled: true, baseRevision: 0 });
+      setBudgets([savedDemo.budget]);
+      setBudgetRecords([savedDemo]);
+    }
+    setTrashRecords(trashRecs);
+    setOutboxOps(ops);
   }, []);
 
+  // Inicialização única: migração automática localStorage/IDB v1 -> IndexedDB v2 + crash recovery
   useEffect(() => {
-    saveBudgets(budgets);
-  }, [budgets]);
+    let cancelled = false;
+    (async () => {
+      await migrateLegacyBudgetsIfNeeded();
+      const [activeRecs, trashRecs, ops, snap] = await Promise.all([
+        listActiveBudgetRecords(),
+        listTrashBudgetRecords(),
+        listOutboxOps(),
+        loadRecoverySnapshot(),
+      ]);
+      if (cancelled) return;
+
+      if (activeRecs.length > 0) {
+        const hydrated = hydrateDemoFase3(activeRecs.map((r) => r.budget));
+        setBudgets(hydrated);
+        setBudgetRecords(activeRecs.map((r, idx) => ({ ...r, budget: hydrated[idx] })));
+      } else {
+        const demo = createDemoBudget();
+        const saved = await saveBudgetRecord(demo, { markDirty: false, syncEnabled: true, baseRevision: 0 });
+        if (!cancelled) {
+          setBudgets([saved.budget]);
+          setBudgetRecords([saved]);
+        }
+      }
+      setTrashRecords(trashRecs);
+      setOutboxOps(ops);
+
+      // Verifica se há snapshot de recuperação mais novo que o salvo no IndexedDB
+      if (snap) {
+        const matching = activeRecs.find((r) => r.id === snap.budgetId);
+        const snapTime = Date.parse(snap.savedAt) || 0;
+        const storedTime = matching ? Date.parse(matching.budget.updatedAt || "") || 0 : 0;
+        if (snapTime > storedTime + 1500) {
+          setRecoverySnapshot(snap);
+        } else {
+          await clearRecoverySnapshot();
+        }
+      }
+      setRepoReady(true);
+    })();
+
+    loadImportedBasesFromIdb().then((list) => {
+      if (!cancelled && list.length > 0) setImportedBases(list);
+    });
+    loadCustomBaseFromIdb().then((idbCustom) => {
+      if (!cancelled && idbCustom) setCustomBaseState(idbCustom);
+    });
+    loadSaasStateFromIdb().then((idbSaas) => {
+      if (!cancelled && idbSaas) setSaas(idbSaas);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     saveSaasState(saas);
@@ -169,6 +301,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const activeBudget = useMemo(() => {
     return budgets.find((b) => b.id === activeBudgetId) ?? budgets[0];
   }, [budgets, activeBudgetId]);
+
+  activeBudgetRef.current = activeBudget ?? null;
 
   const isCloudMode = Boolean(saas.cloudSession && apiConfig.baseUrl);
   const currentRole: UserRole = saas.cloudSession ? saas.cloudSession.role : saas.localRole;
@@ -191,14 +325,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     action: string,
     resourceType: string,
     details: string,
-    resourceId?: string | null
+    resourceId: string | null = null
   ) => {
     const entry = createAuditEntry({
       userEmail: currentUserEmail,
       userRole: currentRole,
       action,
       resourceType,
-      resourceId: resourceId ?? null,
+      resourceId,
       details,
       origin: isCloudMode ? "CLOUD" : "LOCAL",
     });
@@ -208,6 +342,131 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
+  // Flush imediato de alterações pendentes para IndexedDB + Outbox
+  const flushDirtyBudgets = useCallback(async () => {
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const entries = Array.from(dirtyQueueRef.current.values());
+    if (entries.length === 0) return;
+    dirtyQueueRef.current.clear();
+
+    for (const budget of entries) {
+      const existing = await getBudgetRecord(budget.id);
+      const syncEnabled = existing ? existing.meta.syncEnabled : true;
+      const baseRevision = existing ? existing.meta.baseRevision : budget.cloudVersion ?? 0;
+      await saveBudgetRecord(budget, {
+        markDirty: true,
+        syncEnabled,
+        baseRevision,
+      });
+      if (syncEnabled) {
+        await enqueueOutboxOp({
+          budgetId: budget.id,
+          kind: "upsert",
+          baseRevision,
+        });
+      }
+    }
+    await clearRecoverySnapshot();
+    await refreshRepositoryState();
+
+    // Dispara envio em segundo plano se estiver online e autenticado na nuvem
+    if (saas.cloudSession && apiConfig.baseUrl && (typeof navigator === "undefined" || navigator.onLine)) {
+      try {
+        setIsSyncing(true);
+        const res = await processOutboxQueue({
+          baseUrl: apiConfig.baseUrl,
+          token: saas.cloudSession.accessToken,
+        });
+        setSyncError(res.lastError);
+        await refreshRepositoryState();
+      } catch (err) {
+        setSyncError(err instanceof Error ? err.message : "Erro ao sincronizar fila");
+      } finally {
+        setIsSyncing(false);
+      }
+    }
+  }, [apiConfig.baseUrl, refreshRepositoryState, saas.cloudSession]);
+
+  const scheduleAutosave = useCallback(
+    (budget: Budget) => {
+      dirtyQueueRef.current.set(budget.id, budget);
+      void saveRecoverySnapshot(budget);
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+      }
+      autosaveTimerRef.current = window.setTimeout(() => {
+        void flushDirtyBudgets();
+      }, 600);
+    },
+    [flushDirtyBudgets]
+  );
+
+  // Listeners de visibilitychange, beforeunload, online/offline e retomada automática do outbox
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        if (activeBudgetRef.current && dirtyQueueRef.current.size > 0) {
+          saveRecoverySnapshotSync(activeBudgetRef.current);
+        }
+        void flushDirtyBudgets();
+      }
+    };
+    const handleBeforeUnload = () => {
+      if (activeBudgetRef.current && dirtyQueueRef.current.size > 0) {
+        saveRecoverySnapshotSync(activeBudgetRef.current);
+      }
+      void flushDirtyBudgets();
+    };
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (saas.cloudSession && apiConfig.baseUrl) {
+        void processOutboxQueue({
+          baseUrl: apiConfig.baseUrl,
+          token: saas.cloudSession.accessToken,
+        }).then((res) => {
+          setSyncError(res.lastError);
+          void refreshRepositoryState();
+        });
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [apiConfig.baseUrl, flushDirtyBudgets, refreshRepositoryState, saas.cloudSession]);
+
+  // Retry exponencial automático da fila outbox a cada 15s quando online e com pendências
+  useEffect(() => {
+    if (!repoReady || !isCloudMode || !isOnline || outboxOps.length === 0 || !saas.cloudSession) return;
+    const timer = window.setInterval(() => {
+      if (isSyncing) return;
+      setIsSyncing(true);
+      void processOutboxQueue({
+        baseUrl: apiConfig.baseUrl,
+        token: saas.cloudSession!.accessToken,
+      })
+        .then((res) => {
+          setSyncError(res.lastError);
+          return refreshRepositoryState();
+        })
+        .finally(() => setIsSyncing(false));
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [apiConfig.baseUrl, isCloudMode, isOnline, isSyncing, outboxOps.length, refreshRepositoryState, repoReady, saas.cloudSession]);
+
   const setActiveBudgetId = (id: string) => {
     setActiveBudgetIdState(id);
     saveActiveBudgetId(id);
@@ -215,25 +474,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const createBudget = (budget: Budget) => {
     if (!can("budget:write")) return;
-    setBudgets((prev) => [budget, ...prev]);
-    setActiveBudgetId(budget.id);
-    logAudit("BUDGET_CREATE", "budget", `Obra criada: ${budget.name} (${budget.uf})`, budget.id);
+    const stable: Budget = {
+      ...budget,
+      id: budget.id && budget.id.trim() ? budget.id : generateStableUuid(),
+      updatedAt: new Date().toISOString(),
+    };
+    setBudgets((prev) => [stable, ...prev]);
+    setActiveBudgetId(stable.id);
+    scheduleAutosave(stable);
+    logAudit("BUDGET_CREATE", "budget", `Obra criada: ${stable.name} (${stable.uf})`, stable.id);
   };
 
   const updateBudget = (updated: Budget) => {
     if (!can("budget:write")) return;
     const stamped = { ...updated, updatedAt: new Date().toISOString() };
     setBudgets((prev) => prev.map((b) => (b.id === stamped.id ? stamped : b)));
+    scheduleAutosave(stamped);
   };
 
   const updateActiveBudget = (updater: (b: Budget) => Budget) => {
     if (!can("budget:write") && !can("rdo:write") && !can("measurement:write")) return;
     setBudgets((prev) =>
-      prev.map((b) =>
-        b.id === activeBudget.id
-          ? { ...updater(b), updatedAt: new Date().toISOString() }
-          : b
-      )
+      prev.map((b) => {
+        if (b.id !== activeBudget.id) return b;
+        const next = { ...updater(b), updatedAt: new Date().toISOString() };
+        scheduleAutosave(next);
+        return next;
+      })
     );
   };
 
@@ -241,17 +508,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!can("budget:write")) return null;
     const found = budgets.find((b) => b.id === id);
     if (!found) return null;
+    const now = new Date().toISOString();
     const copy: Budget = {
       ...structuredClone(found),
-      id: `orc-${Date.now()}`,
+      id: generateStableUuid(),
       name: `${found.name} (Cópia)`,
       cloudVersion: 0,
       cloudSyncedAt: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
     setBudgets((prev) => [copy, ...prev]);
     setActiveBudgetId(copy.id);
+    scheduleAutosave(copy);
     logAudit("BUDGET_DUPLICATE", "budget", `Obra duplicada a partir de ${found.name}`, copy.id);
     return copy;
   };
@@ -259,6 +528,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteBudget = (id: string) => {
     if (!can("budget:delete")) return;
     const target = budgets.find((b) => b.id === id);
+    dirtyQueueRef.current.delete(id);
+
+    void (async () => {
+      const rec = await softDeleteBudgetLocal(id);
+      if (rec && rec.meta.syncEnabled && rec.meta.baseRevision > 0) {
+        await enqueueOutboxOp({
+          budgetId: id,
+          kind: "delete",
+          baseRevision: rec.meta.baseRevision,
+        });
+      }
+      await refreshRepositoryState();
+      if (saas.cloudSession && apiConfig.baseUrl && (typeof navigator === "undefined" || navigator.onLine)) {
+        await processOutboxQueue({
+          baseUrl: apiConfig.baseUrl,
+          token: saas.cloudSession.accessToken,
+        });
+        await refreshRepositoryState();
+      }
+    })();
+
     setBudgets((prev) => {
       const next = prev.filter((b) => b.id !== id);
       if (next.length === 0) {
@@ -272,7 +562,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
     if (target) {
-      logAudit("BUDGET_DELETE", "budget", `Obra removida: ${target.name}`, id);
+      logAudit("BUDGET_DELETE", "budget", `Obra movida para a lixeira: ${target.name}`, id);
     }
   };
 
@@ -280,14 +570,238 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!can("budget:write")) return;
     const imported: Budget = {
       ...budget,
-      id: `orc-${Date.now()}`,
+      id: generateStableUuid(),
       cloudVersion: 0,
       cloudSyncedAt: null,
       updatedAt: new Date().toISOString(),
     };
     setBudgets((prev) => [imported, ...prev]);
     setActiveBudgetId(imported.id);
+    scheduleAutosave(imported);
     logAudit("BUDGET_IMPORT_JSON", "budget", `Backup JSON importado: ${imported.name}`, imported.id);
+  };
+
+  const toggleBudgetSync = async (budgetId: string, enabled: boolean) => {
+    const rec = await setBudgetSyncEnabled(budgetId, enabled);
+    if (rec && enabled && !rec.meta.deletedAt) {
+      await enqueueOutboxOp({
+        budgetId,
+        kind: "upsert",
+        baseRevision: rec.meta.baseRevision,
+      });
+    }
+    await refreshRepositoryState();
+    logAudit(
+      "BUDGET_SYNC_MODE",
+      "budget",
+      enabled ? "Sincronização em nuvem ativada" : "Definido como apenas local",
+      budgetId
+    );
+  };
+
+  const restoreBudgetFromTrash = async (budgetId: string) => {
+    const rec = await restoreBudgetLocal(budgetId);
+    if (rec && rec.meta.syncEnabled) {
+      await enqueueOutboxOp({
+        budgetId,
+        kind: rec.meta.baseRevision > 0 ? "restore" : "upsert",
+        baseRevision: rec.meta.baseRevision,
+      });
+    }
+    await refreshRepositoryState();
+    if (saas.cloudSession && apiConfig.baseUrl && isOnline) {
+      await processOutboxQueue({
+        baseUrl: apiConfig.baseUrl,
+        token: saas.cloudSession.accessToken,
+      });
+      await refreshRepositoryState();
+    }
+    logAudit("BUDGET_RESTORE", "budget", "Orçamento restaurado da lixeira", budgetId);
+  };
+
+  const purgeBudgetPermanently = async (budgetId: string) => {
+    const rec = await getBudgetRecord(budgetId);
+    await purgeBudgetLocal(budgetId);
+    if (rec && rec.meta.syncEnabled && rec.meta.baseRevision > 0) {
+      await enqueueOutboxOp({
+        budgetId,
+        kind: "purge",
+        baseRevision: rec.meta.baseRevision,
+      });
+    }
+    await refreshRepositoryState();
+    if (saas.cloudSession && apiConfig.baseUrl && isOnline) {
+      await processOutboxQueue({
+        baseUrl: apiConfig.baseUrl,
+        token: saas.cloudSession.accessToken,
+      });
+      await refreshRepositoryState();
+    }
+    logAudit("BUDGET_PURGE", "budget", "Orçamento excluído permanentemente da lixeira", budgetId);
+  };
+
+  const resolveConflict = async (budgetId: string, choice: ConflictResolutionChoice) => {
+    if (!saas.cloudSession || !apiConfig.baseUrl) return;
+    setIsSyncing(true);
+    try {
+      await resolveBudgetConflict(
+        {
+          baseUrl: apiConfig.baseUrl,
+          token: saas.cloudSession.accessToken,
+        },
+        budgetId,
+        choice
+      );
+      setSyncError(null);
+      await refreshRepositoryState();
+      logAudit("BUDGET_CONFLICT_RESOLVED", "budget", `Conflito resolvido (${choice})`, budgetId);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const createManualVersionSnapshot = async (budgetId: string, label: string, notes = "") => {
+    const rec = await getBudgetRecord(budgetId);
+    if (!rec) return;
+    await saveLocalRevision(rec.budget, {
+      source: "MANUAL",
+      label: label || "Snapshot manual",
+      notes,
+    });
+    logAudit("BUDGET_LOCAL_SNAPSHOT", "budget", `Snapshot local criado: ${label}`, budgetId);
+  };
+
+  const restoreLocalVersion = async (budgetId: string, revisionId: string) => {
+    const revs = await listLocalRevisions(budgetId);
+    const target = revs.find((r) => r.id === revisionId);
+    const current = await getBudgetRecord(budgetId);
+    if (!target || !current) return;
+    await saveLocalRevision(current.budget, {
+      source: "PRE_RESTORE",
+      label: `Pré-restauração antes de ${target.revisionCode}`,
+    });
+    const restored: Budget = {
+      ...structuredClone(target.budget),
+      id: budgetId,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveBudgetRecord(restored, {
+      markDirty: true,
+      baseRevision: current.meta.baseRevision,
+    });
+    if (current.meta.syncEnabled) {
+      await enqueueOutboxOp({
+        budgetId,
+        kind: "upsert",
+        baseRevision: current.meta.baseRevision,
+      });
+    }
+    await refreshRepositoryState();
+    logAudit("BUDGET_LOCAL_RESTORE", "budget", `Versão local restaurada: ${target.revisionCode}`, budgetId);
+  };
+
+  const restoreCloudVersion = async (budgetId: string, revisionId: string) => {
+    if (!saas.cloudSession || !apiConfig.baseUrl) return;
+    setIsSyncing(true);
+    try {
+      const updated = await restoreCloudRevision(
+        apiConfig.baseUrl,
+        saas.cloudSession.accessToken,
+        budgetId,
+        revisionId
+      );
+      const syncedAt = new Date().toISOString();
+      const restored = fromCloudBudgetPayload(updated, syncedAt);
+      await saveBudgetRecord(restored, {
+        markDirty: false,
+        baseRevision: updated.version,
+        lastSyncedAt: syncedAt,
+        clearConflict: true,
+      });
+      await refreshRepositoryState();
+      logAudit("BUDGET_CLOUD_RESTORE", "budget", "Versão na nuvem restaurada", budgetId);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const restoreFromBackupEnvelope = async (
+    envelope: BackupEnvelope,
+    mode: "merge" | "replace",
+    confirmOverwrite: boolean
+  ): Promise<{ added: number; updated: number; skipped: number }> => {
+    const existingActive = await listActiveBudgetRecords();
+    const existingTrash = await listTrashBudgetRecords();
+    const existingMap = new Map<string, StoredBudgetRecord>(
+      [...existingActive, ...existingTrash].map((r) => [r.id, r])
+    );
+
+    if (mode === "replace" && !confirmOverwrite) {
+      throw new Error("Confirmação explícita obrigatória para sobrescrever orçamentos existentes.");
+    }
+
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    for (const entry of envelope.data.budgets) {
+      const existing = existingMap.get(entry.id);
+      if (existing) {
+        if (!confirmOverwrite) {
+          skipped += 1;
+          continue;
+        }
+        await saveLocalRevision(existing.budget, {
+          source: "PRE_RESTORE",
+          label: "Backup pré-restauração de arquivo",
+        });
+        await saveBudgetRecord(entry.payload, {
+          markDirty: true,
+          syncEnabled: entry.sync_enabled ?? existing.meta.syncEnabled,
+          baseRevision: existing.meta.baseRevision,
+          deletedAt: entry.deleted_at ?? null,
+        });
+        updated += 1;
+      } else {
+        await saveBudgetRecord(entry.payload, {
+          markDirty: true,
+          syncEnabled: entry.sync_enabled ?? true,
+          baseRevision: 0,
+          deletedAt: entry.deleted_at ?? null,
+        });
+        added += 1;
+      }
+    }
+
+    if (envelope.data.company) {
+      setCompanyState(envelope.data.company);
+      saveCompanySettings(envelope.data.company);
+    }
+
+    await refreshRepositoryState();
+    logAudit(
+      "BACKUP_RESTORE_LOCAL",
+      "backup",
+      `Backup restaurado (${mode}): ${added} adicionado(s), ${updated} atualizado(s), ${skipped} ignorado(s).`,
+      null
+    );
+    return { added, updated, skipped };
+  };
+
+  const restoreRecoverySnapshot = async () => {
+    if (!recoverySnapshot) return;
+    const snapBudget = { ...recoverySnapshot.budget, updatedAt: new Date().toISOString() };
+    await saveBudgetRecord(snapBudget, { markDirty: true });
+    await clearRecoverySnapshot();
+    setRecoverySnapshot(null);
+    await refreshRepositoryState();
+    setActiveBudgetId(snapBudget.id);
+    logAudit("RECOVERY_SNAPSHOT_RESTORED", "budget", `Rascunho recuperado: ${snapBudget.name}`, snapBudget.id);
+  };
+
+  const dismissRecoverySnapshot = async () => {
+    await clearRecoverySnapshot();
+    setRecoverySnapshot(null);
   };
 
   const updateCustomBase = (base: PriceBaseDataset) => {
@@ -488,6 +1002,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const syncWithCloud = async (): Promise<CloudSyncSummary> => {
+    await flushDirtyBudgets();
     if (!saas.cloudSession || !apiConfig.baseUrl) {
       const localSummary: CloudSyncSummary = {
         syncedAt: new Date().toISOString(),
@@ -500,48 +1015,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return localSummary;
     }
 
-    const res = await syncCloudBudgets(apiConfig.baseUrl, saas.cloudSession.accessToken, budgets);
-    const localIds = new Set(budgets.map((b) => b.id));
-    const syncedBudgets: Budget[] = res.budgets.map((cb) => fromCloudBudgetPayload(cb, res.synced_at));
-    const pulledCount = syncedBudgets.filter((b) => !localIds.has(b.id)).length;
+    setIsSyncing(true);
+    try {
+      const beforeIds = new Set(budgets.map((b) => b.id));
+      const result = await runFullBidirectionalSync({
+        baseUrl: apiConfig.baseUrl,
+        token: saas.cloudSession.accessToken,
+      });
+      setSyncError(result.error);
+      await refreshRepositoryState();
 
-    if (syncedBudgets.length > 0) {
-      setBudgets(syncedBudgets);
+      const afterActive = await listActiveBudgetRecords();
+      const pulledCount = afterActive.filter((r) => !beforeIds.has(r.id)).length;
+
+      const summary: CloudSyncSummary = {
+        syncedAt: result.syncedAt,
+        pushedCount: result.pushedIds.length,
+        pulledCount,
+        conflicts: result.conflicts.map((c) => ({
+          budgetId: c.budgetId,
+          budgetName: c.localBudget.name,
+          localVersion: c.baseRevision,
+          cloudVersion: c.serverRevision,
+          localUpdatedAt: c.localBudget.updatedAt,
+          cloudUpdatedAt: c.serverUpdatedAt,
+        })),
+        mode: "CLOUD",
+      };
+
+      setSaas((prev) => ({
+        ...prev,
+        lastSync: summary,
+        auditLogs: [
+          createAuditEntry({
+            userEmail: currentUserEmail,
+            userRole: currentRole,
+            action: "BUDGET_SYNC",
+            resourceType: "budget",
+            details: `Sincronização concluída: ${summary.pushedCount} enviado(s), ${summary.pulledCount} baixado(s), ${summary.conflicts.length} conflito(s), ${result.tombstonesApplied.length} exclusão(ões) aplicada(s).`,
+            origin: "CLOUD",
+          }),
+          ...prev.auditLogs,
+        ].slice(0, 500),
+      }));
+
+      return summary;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erro ao sincronizar com a nuvem";
+      setSyncError(msg);
+      throw err;
+    } finally {
+      setIsSyncing(false);
     }
-
-    const summary: CloudSyncSummary = {
-      syncedAt: res.synced_at,
-      pushedCount: res.pushed_ids.length,
-      pulledCount,
-      conflicts: res.conflicts.map((c) => ({
-        budgetId: c.budget_id,
-        budgetName: c.name,
-        localVersion: c.client_version,
-        cloudVersion: c.server_version,
-        localUpdatedAt: "",
-        cloudUpdatedAt: res.synced_at,
-      })),
-      mode: "CLOUD",
-    };
-
-    setSaas((prev) => ({
-      ...prev,
-      lastSync: summary,
-      auditLogs: [
-        createAuditEntry({
-          userEmail: currentUserEmail,
-          userRole: currentRole,
-          action: "BUDGET_SYNC",
-          resourceType: "budget",
-          details: `Sincronização concluída: ${summary.pushedCount} enviado(s), ${summary.pulledCount} baixado(s), ${summary.conflicts.length} conflito(s).`,
-          origin: "CLOUD",
-        }),
-        ...prev.auditLogs,
-      ].slice(0, 500),
-    }));
-
-    return summary;
   };
+
+  const budgetMetaById = useMemo(() => {
+    const map = new Map<string, BudgetSyncMeta>();
+    for (const r of budgetRecords) map.set(r.id, r.meta);
+    for (const r of trashRecords) map.set(r.id, r.meta);
+    return map;
+  }, [budgetRecords, trashRecords]);
+
+  const getBudgetSyncMeta = useCallback(
+    (budgetId: string): BudgetSyncMeta | null => budgetMetaById.get(budgetId) ?? null,
+    [budgetMetaById]
+  );
+
+  const conflicts = useMemo<BudgetConflictRecord[]>(() => {
+    return budgetRecords
+      .map((r) => r.meta.conflict)
+      .filter((c): c is BudgetConflictRecord => Boolean(c));
+  }, [budgetRecords]);
+
+  const pendingSyncCount = useMemo(() => {
+    const dirtyIds = new Set<string>();
+    for (const r of budgetRecords) {
+      if (r.meta.syncEnabled && r.meta.dirty) dirtyIds.add(r.id);
+    }
+    for (const op of outboxOps) {
+      dirtyIds.add(op.budgetId);
+    }
+    return dirtyIds.size;
+  }, [budgetRecords, outboxOps]);
+
+  const syncStatus = useMemo<GlobalSyncStatus>(
+    () =>
+      deriveGlobalSyncStatus({
+        isOnline,
+        isSyncing,
+        hasCloudSession: isCloudMode,
+        conflictsCount: conflicts.length,
+        pendingCount: pendingSyncCount,
+        lastError: syncError,
+        hasSyncedAtLeastOnce: Boolean(saas.lastSync && saas.lastSync.mode === "CLOUD"),
+      }),
+    [conflicts.length, isCloudMode, isOnline, isSyncing, pendingSyncCount, saas.lastSync, syncError]
+  );
 
   const bases = useMemo<PriceBaseDataset[]>(() => {
     const importedDatasetKeys = new Set(importedBases.map((b) => getDatasetKey(b)));
@@ -593,6 +1162,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCloudSession,
         mergeCloudAuditLogs,
         syncWithCloud,
+        syncStatus,
+        syncError,
+        isOnline,
+        pendingSyncCount,
+        budgetRecords,
+        trashRecords,
+        outboxOps,
+        conflicts,
+        getBudgetSyncMeta,
+        syncCenterOpen,
+        setSyncCenterOpen,
+        toggleBudgetSync,
+        restoreBudgetFromTrash,
+        purgeBudgetPermanently,
+        resolveConflict,
+        createManualVersionSnapshot,
+        restoreLocalVersion,
+        restoreCloudVersion,
+        restoreFromBackupEnvelope,
+        recoverySnapshot,
+        restoreRecoverySnapshot,
+        dismissRecoverySnapshot,
+        refreshRepositoryState,
       }}
     >
       {children}

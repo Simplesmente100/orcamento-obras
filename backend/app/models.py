@@ -104,6 +104,7 @@ class CloudBudget(Base):
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     updated_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -315,6 +316,8 @@ class BudgetRevision(Base):
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     total_direct: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
     total_with_bdi: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="MANUAL", nullable=False)
+    summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -425,4 +428,49 @@ class TrialFingerprint(Base):
     card_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
     card_verification_mode: Mapped[str] = mapped_column(String(32), default="local_strict", nullable=False)
     blocked_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SyncIdempotencyKey(Base):
+    """Chaves de idempotência para evitar duplicação de operações em retries de sincronização (Seção 6)."""
+
+    __tablename__ = "sync_idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "idempotency_key", name="uq_sync_idempotency_org_key"),
+        Index("ix_sync_idempotency_org_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    response_status: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
+    response_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BudgetBackup(Base):
+    """Backups completos versionados com checksum SHA-256 por organização no servidor (Seção 6)."""
+
+    __tablename__ = "budget_backups"
+    __table_args__ = (
+        Index("ix_budget_backups_org_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    schema_version: Mapped[str] = mapped_column(String(32), default="2.0", nullable=False)
+    label: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    budget_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sha256_checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

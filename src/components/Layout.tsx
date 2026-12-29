@@ -29,6 +29,7 @@ import {
   Moon,
   Percent,
   Printer,
+  RefreshCw,
   Ruler,
   Scale,
   Share2,
@@ -50,6 +51,7 @@ import { BrandLogo } from "./BrandLogo";
 import { getNetworkStatusMeta, usePwaStatus } from "../lib/pwa";
 import { getUserInitials, type AuthSession } from "../lib/authSession";
 import { evaluateBudgetEngine } from "../lib/budgetEngine";
+import { SyncCenterModal } from "./SyncCenterModal";
 
 interface NavItem {
   id: ActiveTab;
@@ -108,6 +110,13 @@ export const Layout: React.FC<LayoutProps> = ({
   const {
     activeTab,
     setActiveTab,
+    syncStatus,
+    pendingSyncCount,
+    conflicts,
+    setSyncCenterOpen,
+    recoverySnapshot,
+    restoreRecoverySnapshot,
+    dismissRecoverySnapshot,
     budgets,
     activeBudget,
     setActiveBudgetId,
@@ -345,6 +354,45 @@ export const Layout: React.FC<LayoutProps> = ({
               <span className="hidden sm:inline">{netMeta.shortLabel}</span>
             </span>
 
+            <button
+              type="button"
+              onClick={() => setSyncCenterOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold border transition-colors ${
+                syncStatus === "conflict"
+                  ? "bg-red-50 text-red-700 border-red-300 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800"
+                  : syncStatus === "error"
+                    ? "bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                    : syncStatus === "syncing"
+                      ? "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800"
+                      : syncStatus === "synced"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                        : syncStatus === "offline"
+                          ? "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700"
+                          : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+              }`}
+              title="Abrir Central de Sincronização, Conflitos, Lixeira, Histórico e Backup"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === "syncing" ? "animate-spin" : ""}`} />
+              <span className="hidden sm:inline">
+                {syncStatus === "synced"
+                  ? "Sincronizado"
+                  : syncStatus === "syncing"
+                    ? "Sincronizando..."
+                    : syncStatus === "conflict"
+                      ? `Conflito (${conflicts.length})`
+                      : syncStatus === "offline"
+                        ? "Offline"
+                        : syncStatus === "error"
+                          ? "Erro sync"
+                          : "Salvo localmente"}
+              </span>
+              {pendingSyncCount > 0 && syncStatus !== "conflict" && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                  {pendingSyncCount}
+                </span>
+              )}
+            </button>
+
             {pwa.canInstall && (
               <button
                 onClick={() => void pwa.installApp()}
@@ -409,6 +457,34 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         )}
 
+        {recoverySnapshot && (
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-blue-300 bg-blue-50 px-4 py-2 text-xs text-blue-900 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200 lg:px-6">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+              <span>
+                <strong>Recuperação após fechamento detectada:</strong> existe um rascunho mais recente de{" "}
+                <strong>{recoverySnapshot.budget.name}</strong> salvo antes do fechamento anterior.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void restoreRecoverySnapshot()}
+                className="rounded-md bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-700"
+              >
+                Recuperar rascunho
+              </button>
+              <button
+                type="button"
+                onClick={() => void dismissRecoverySnapshot()}
+                className="rounded-md border border-blue-300 bg-white px-2.5 py-1 font-semibold text-blue-800 hover:bg-blue-100"
+              >
+                Descartar
+              </button>
+            </div>
+          </div>
+        )}
+
         {currentRole === "VISUALIZADOR" && (
           <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/60 dark:text-indigo-200 lg:px-6">
             <div className="flex items-center gap-2">
@@ -449,6 +525,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
         <main className="flex-1 p-4 lg:p-6">{children}</main>
       </div>
+      <SyncCenterModal />
     </div>
   );
 };

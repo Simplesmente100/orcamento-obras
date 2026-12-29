@@ -1,12 +1,14 @@
-"""CRUD multi-tenant de orçamentos, normalização SQL, analytics, revisões e sync (Sprint B2)."""
+"""CRUD multi-tenant de orçamentos, normalização SQL, analytics, revisões, sync, lixeira e backup (Seção 6)."""
 from __future__ import annotations
 
+import hashlib
 import json
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
@@ -14,12 +16,24 @@ from sqlalchemy.orm import Session
 from ..audit import record_audit
 from ..config import Settings
 from ..deps import AuthContext, get_current_context, get_db, get_settings, require_active_subscription
-from ..models import BudgetItem, BudgetRevision, BudgetStage, CloudBudget, utcnow
+from ..models import (
+    BudgetBackup,
+    BudgetItem,
+    BudgetRevision,
+    BudgetStage,
+    CloudBudget,
+    SyncIdempotencyKey,
+    utcnow,
+)
 from ..plans import enforce_budget_quota
 from ..security import require_role_permission
 from ..webhooks_service import dispatch_outbound_webhook
 
 router = APIRouter(prefix="/api/v1/budgets", tags=["budgets"])
+
+MAX_REVISIONS_PER_BUDGET = 25
+MAX_BACKUPS_PER_ORG = 10
+BACKUP_SCHEMA_VERSION = "2.0"
 
 
 class BudgetCreateInput(BaseModel):
@@ -29,6 +43,7 @@ class BudgetCreateInput(BaseModel):
     default_source_key: str = Field(default="sinapi", max_length=64)
     default_regime: str = Field(default="SEM_DESONERACAO", max_length=32)
     payload: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class BudgetUpdateInput(BaseModel):
@@ -36,8 +51,22 @@ class BudgetUpdateInput(BaseModel):
     uf: str = Field(default="CE", max_length=10)
     default_source_key: str = Field(default="sinapi", max_length=64)
     default_regime: str = Field(default="SEM_DESONERACAO", max_length=32)
-    version: int = Field(..., ge=1)
+    version: int | None = Field(default=None, ge=0)
+    base_revision: int | None = Field(default=None, ge=0)
+    force: bool = False
     payload: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class BudgetUpsertInput(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    uf: str = Field(default="CE", max_length=10)
+    default_source_key: str = Field(default="sinapi", max_length=64)
+    default_regime: str = Field(default="SEM_DESONERACAO", max_length=32)
+    base_revision: int = Field(default=0, ge=0)
+    force: bool = False
+    payload: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class SyncBudgetItem(BaseModel):
@@ -47,17 +76,39 @@ class SyncBudgetItem(BaseModel):
     default_source_key: str = Field(default="sinapi", max_length=64)
     default_regime: str = Field(default="SEM_DESONERACAO", max_length=32)
     version: int = Field(default=0, ge=0)
+    base_revision: int | None = Field(default=None, ge=0)
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class SyncDeletionItem(BaseModel):
+    id: str = Field(..., min_length=1, max_length=120)
+    deleted_at: str | None = None
+    base_revision: int | None = Field(default=None, ge=0)
 
 
 class SyncRequest(BaseModel):
     budgets: list[SyncBudgetItem] = Field(default_factory=list)
+    deleted_ids: list[SyncDeletionItem] = Field(default_factory=list)
+    include_deleted: bool = True
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class BudgetRevisionCreateInput(BaseModel):
     revision_code: str | None = Field(default=None, max_length=32)
     label: str = Field(default="", max_length=255)
     notes: str = Field(default="", max_length=4000)
+
+
+class ServerBackupCreateInput(BaseModel):
+    label: str = Field(default="", max_length=255)
+    include_trash: bool = True
+
+
+class ServerBackupRestoreInput(BaseModel):
+    backup_id: str | None = Field(default=None, max_length=64)
+    envelope: dict[str, Any] | None = None
+    mode: str = Field(default="merge", pattern="^(merge|replace)$")
+    confirm_overwrite: bool = False
 
 
 def _to_decimal(value: Any, default: str = "0") -> Decimal:
@@ -326,6 +377,31 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
     return grand_direct.quantize(Decimal("0.0001")), grand_bdi.quantize(Decimal("0.0001"))
 
 
+def _canonical_json(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _compute_sha256(data: Any) -> str:
+    raw = _canonical_json(data).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _summarize_payload(payload: dict[str, Any], total_direct: Decimal, total_with_bdi: Decimal) -> dict[str, Any]:
+    stages = payload.get("stages")
+    stage_count = len(stages) if isinstance(stages, list) else 0
+    item_count = 0
+    if isinstance(stages, list):
+        for st in stages:
+            if isinstance(st, dict) and isinstance(st.get("items"), list):
+                item_count += len(st["items"])
+    return {
+        "stage_count": stage_count,
+        "item_count": item_count,
+        "total_direct": float(total_direct),
+        "total_with_bdi": float(total_with_bdi),
+    }
+
+
 def _serialize_budget(row: CloudBudget, include_payload: bool = True) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": row.id,
@@ -335,9 +411,12 @@ def _serialize_budget(row: CloudBudget, include_payload: bool = True) -> dict[st
         "default_source_key": row.default_source_key,
         "default_regime": row.default_regime,
         "version": row.version,
+        "revision": row.version,
         "updated_by_user_id": row.updated_by_user_id,
+        "updated_by_email": row.updated_by_email,
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
+        "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None,
     }
     if include_payload:
         out["payload"] = json.loads(row.payload_json)
@@ -345,14 +424,20 @@ def _serialize_budget(row: CloudBudget, include_payload: bool = True) -> dict[st
 
 
 def _serialize_revision(rev: BudgetRevision, include_payload: bool = False) -> dict[str, Any]:
+    try:
+        summary = json.loads(rev.summary_json or "{}")
+    except (ValueError, TypeError):
+        summary = {}
     out: dict[str, Any] = {
         "id": rev.id,
         "organization_id": rev.organization_id,
         "budget_id": rev.budget_id,
         "revision_code": rev.revision_code,
         "version": rev.version,
+        "source": rev.source or "MANUAL",
         "label": rev.label,
         "notes": rev.notes,
+        "summary": summary,
         "total_direct": float(rev.total_direct),
         "total_with_bdi": float(rev.total_with_bdi),
         "created_by": rev.created_by,
@@ -363,20 +448,171 @@ def _serialize_revision(rev: BudgetRevision, include_payload: bool = False) -> d
     return out
 
 
+def _serialize_backup(bk: BudgetBackup) -> dict[str, Any]:
+    return {
+        "id": bk.id,
+        "organization_id": bk.organization_id,
+        "created_by": bk.created_by,
+        "schema_version": bk.schema_version,
+        "label": bk.label,
+        "budget_count": bk.budget_count,
+        "sha256_checksum": bk.sha256_checksum,
+        "size_bytes": bk.size_bytes,
+        "created_at": bk.created_at.isoformat(),
+    }
+
+
+def _resolve_idempotency_key(header_key: str | None, body_key: str | None) -> str | None:
+    key = (header_key or body_key or "").strip()
+    if not key:
+        return None
+    return key[:128]
+
+
+def _lookup_idempotency(db: Session, org_id: str, key: str | None) -> SyncIdempotencyKey | None:
+    if not key:
+        return None
+    return db.execute(
+        select(SyncIdempotencyKey).where(
+            SyncIdempotencyKey.organization_id == org_id,
+            SyncIdempotencyKey.idempotency_key == key,
+        )
+    ).scalar_one_or_none()
+
+
+def _store_idempotency(
+    db: Session,
+    *,
+    org_id: str,
+    key: str | None,
+    operation: str,
+    resource_id: str | None,
+    response_status: int,
+    response_body: dict[str, Any],
+) -> None:
+    if not key:
+        return
+    existing = _lookup_idempotency(db, org_id, key)
+    if existing is not None:
+        return
+    db.add(
+        SyncIdempotencyKey(
+            organization_id=org_id,
+            idempotency_key=key,
+            operation=operation,
+            resource_id=resource_id,
+            response_status=response_status,
+            response_json=json.dumps(response_body, ensure_ascii=False),
+        )
+    )
+
+
+def _prune_budget_revisions(db: Session, org_id: str, budget_id: str, max_count: int = MAX_REVISIONS_PER_BUDGET) -> None:
+    revs = (
+        db.execute(
+            select(BudgetRevision)
+            .where(
+                BudgetRevision.organization_id == org_id,
+                BudgetRevision.budget_id == budget_id,
+            )
+            .order_by(BudgetRevision.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    if len(revs) <= max_count:
+        return
+    # Preserva revisões manuais primeiro e remove as mais antigas automáticas
+    excess = len(revs) - max_count
+    auto_oldest = [r for r in reversed(revs) if (r.source or "MANUAL") != "MANUAL"]
+    to_delete = auto_oldest[:excess]
+    if len(to_delete) < excess:
+        remaining = [r for r in reversed(revs) if r not in to_delete]
+        to_delete.extend(remaining[: excess - len(to_delete)])
+    for r in to_delete:
+        db.delete(r)
+
+
+def _create_internal_revision(
+    db: Session,
+    *,
+    budget: CloudBudget,
+    user_id: str | None,
+    source: str,
+    label: str,
+    notes: str = "",
+    total_direct: Decimal = Decimal("0"),
+    total_with_bdi: Decimal = Decimal("0"),
+) -> BudgetRevision:
+    prefix = {
+        "AUTO_SYNC": "A",
+        "PRE_RESTORE": "P",
+        "CONFLICT_BACKUP": "C",
+    }.get(source, "R")
+    suffix = uuid4().hex[:6].upper()
+    rev_code = f"{prefix}{budget.version:03d}-{suffix}"
+    try:
+        payload_dict = json.loads(budget.payload_json)
+    except (ValueError, TypeError):
+        payload_dict = {}
+    summary = _summarize_payload(payload_dict, total_direct, total_with_bdi)
+    rev = BudgetRevision(
+        organization_id=budget.organization_id,
+        budget_id=budget.id,
+        revision_code=rev_code,
+        version=budget.version,
+        source=source,
+        label=label[:255],
+        notes=notes[:4000],
+        summary_json=json.dumps(summary, ensure_ascii=False),
+        total_direct=total_direct,
+        total_with_bdi=total_with_bdi,
+        payload_json=budget.payload_json,
+        created_by=user_id,
+    )
+    db.add(rev)
+    db.flush()
+    _prune_budget_revisions(db, budget.organization_id, budget.id)
+    return rev
+
+
+def _conflict_response(row: CloudBudget, base_revision: int, code: str = "VERSION_CONFLICT") -> JSONResponse:
+    msg = (
+        f"Conflito de versão: esperado v{row.version}, recebido v{base_revision}. "
+        "Escolha manter local, manter servidor ou duplicar como cópia."
+        if code == "VERSION_CONFLICT"
+        else "Este orçamento foi movido para a lixeira em outro dispositivo."
+    )
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={
+            "detail": msg,
+            "code": code,
+            "budget_id": row.id,
+            "base_revision": base_revision,
+            "server_revision": row.version,
+            "server_updated_at": row.updated_at.isoformat(),
+            "server_updated_by": row.updated_by_email or row.updated_by_user_id,
+            "server_deleted_at": row.deleted_at.isoformat() if row.deleted_at else None,
+            "server_budget": _serialize_budget(row, include_payload=True),
+        },
+    )
+
+
 @router.get("")
 def list_budgets(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     search: str = Query(""),
     include_payload: bool = Query(False),
+    include_deleted: bool = Query(False),
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
 ):
     require_role_permission(ctx.membership.role, "budget:read")
-    filters = [
-        CloudBudget.organization_id == ctx.organization.id,
-        CloudBudget.deleted_at.is_(None),
-    ]
+    filters = [CloudBudget.organization_id == ctx.organization.id]
+    if not include_deleted:
+        filters.append(CloudBudget.deleted_at.is_(None))
     q = search.strip()
     if q:
         like_pat = f"%{q}%"
@@ -497,15 +733,334 @@ def budgets_analytics_summary(
     }
 
 
+
+@router.get("/trash")
+def list_trash_budgets(
+    include_payload: bool = Query(False),
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    """Lista orçamentos na lixeira (soft delete) da organização."""
+    require_role_permission(ctx.membership.role, "budget:read")
+    rows = (
+        db.execute(
+            select(CloudBudget)
+            .where(
+                CloudBudget.organization_id == ctx.organization.id,
+                CloudBudget.deleted_at.is_not(None),
+            )
+            .order_by(CloudBudget.deleted_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "items": [_serialize_budget(r, include_payload=include_payload) for r in rows],
+        "total": len(rows),
+    }
+
+
+@router.get("/backups")
+def list_server_backups(
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    """Lista snapshots de backup salvos no servidor para a organização."""
+    require_role_permission(ctx.membership.role, "budget:read")
+    rows = (
+        db.execute(
+            select(BudgetBackup)
+            .where(BudgetBackup.organization_id == ctx.organization.id)
+            .order_by(BudgetBackup.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return {"items": [_serialize_backup(r) for r in rows], "total": len(rows)}
+
+
+@router.post("/backups", status_code=status.HTTP_201_CREATED)
+def create_server_backup(
+    body: ServerBackupCreateInput,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Cria backup completo com checksum SHA-256 no servidor (com limite por organização)."""
+    require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
+
+    filters = [CloudBudget.organization_id == ctx.organization.id]
+    if not body.include_trash:
+        filters.append(CloudBudget.deleted_at.is_(None))
+
+    rows = (
+        db.execute(select(CloudBudget).where(*filters).order_by(CloudBudget.updated_at.desc()))
+        .scalars()
+        .all()
+    )
+    budgets_data = [_serialize_budget(r, include_payload=True) for r in rows]
+    data_section = {"budgets": budgets_data}
+    checksum = _compute_sha256(data_section)
+    envelope = {
+        "format": "orcaobras-backup",
+        "schema_version": BACKUP_SCHEMA_VERSION,
+        "exported_at": utcnow().isoformat(),
+        "organization_id": ctx.organization.id,
+        "budget_count": len(budgets_data),
+        "include_trash": body.include_trash,
+        "checksum_algorithm": "SHA-256",
+        "sha256": checksum,
+        "data": data_section,
+    }
+    raw_json = json.dumps(envelope, ensure_ascii=False)
+    bk = BudgetBackup(
+        organization_id=ctx.organization.id,
+        created_by=ctx.user.id,
+        schema_version=BACKUP_SCHEMA_VERSION,
+        label=(body.label or "").strip() or f"Backup {utcnow().strftime('%Y-%m-%d %H:%M UTC')}",
+        budget_count=len(budgets_data),
+        sha256_checksum=checksum,
+        payload_json=raw_json,
+        size_bytes=len(raw_json.encode("utf-8")),
+    )
+    db.add(bk)
+    db.flush()
+
+    # Retenção por organização para caber no Neon Free
+    existing_backups = (
+        db.execute(
+            select(BudgetBackup)
+            .where(BudgetBackup.organization_id == ctx.organization.id)
+            .order_by(BudgetBackup.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    for old_bk in existing_backups[MAX_BACKUPS_PER_ORG:]:
+        db.delete(old_bk)
+
+    record_audit(
+        db,
+        organization_id=ctx.organization.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="BACKUP_CREATE",
+        resource_type="budget_backup",
+        resource_id=bk.id,
+        details={"budget_count": bk.budget_count, "sha256": bk.sha256_checksum[:16]},
+        ip_address=ctx.ip_address,
+    )
+    db.commit()
+    db.refresh(bk)
+    return _serialize_backup(bk)
+
+
+@router.get("/backups/{backup_id}/download")
+def download_server_backup(
+    backup_id: str,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    require_role_permission(ctx.membership.role, "budget:read")
+    bk = db.execute(
+        select(BudgetBackup).where(
+            BudgetBackup.id == backup_id,
+            BudgetBackup.organization_id == ctx.organization.id,
+        )
+    ).scalar_one_or_none()
+    if bk is None:
+        raise HTTPException(status_code=404, detail="Backup não encontrado.")
+    return json.loads(bk.payload_json)
+
+
+@router.post("/backups/restore")
+def restore_server_backup(
+    body: ServerBackupRestoreInput,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Valida checksum SHA-256 e schema do backup e restaura orçamentos na organização."""
+    require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
+
+    envelope: dict[str, Any] | None = None
+    if body.backup_id:
+        bk = db.execute(
+            select(BudgetBackup).where(
+                BudgetBackup.id == body.backup_id,
+                BudgetBackup.organization_id == ctx.organization.id,
+            )
+        ).scalar_one_or_none()
+        if bk is None:
+            raise HTTPException(status_code=404, detail="Backup não encontrado.")
+        envelope = json.loads(bk.payload_json)
+    elif isinstance(body.envelope, dict):
+        envelope = body.envelope
+    else:
+        raise HTTPException(status_code=400, detail="Informe backup_id ou envelope de backup.")
+
+    if envelope.get("format") != "orcaobras-backup":
+        raise HTTPException(status_code=400, detail="Formato de backup inválido.")
+    schema_ver = str(envelope.get("schema_version") or envelope.get("schemaVersion") or "")
+    if schema_ver not in ("1.0", "2.0"):
+        raise HTTPException(status_code=400, detail=f"Versão de schema não suportada: {schema_ver or 'desconhecida'}.")
+
+    data_section = envelope.get("data")
+    if not isinstance(data_section, dict) or not isinstance(data_section.get("budgets"), list):
+        raise HTTPException(status_code=400, detail="Estrutura interna do backup corrompida (campo data.budgets ausente).")
+
+    expected_sha = str(envelope.get("sha256") or envelope.get("sha256_checksum") or "").strip().lower()
+    if not expected_sha:
+        raise HTTPException(status_code=400, detail="Checksum SHA-256 ausente no arquivo de backup.")
+    actual_sha = _compute_sha256(data_section)
+    if actual_sha != expected_sha:
+        raise HTTPException(
+            status_code=400,
+            detail="Integridade comprometida: checksum SHA-256 não confere. O arquivo de backup está corrompido ou adulterado.",
+        )
+
+    budgets_list = data_section["budgets"]
+    existing_rows = (
+        db.execute(select(CloudBudget).where(CloudBudget.organization_id == ctx.organization.id))
+        .scalars()
+        .all()
+    )
+    by_id = {r.id: r for r in existing_rows}
+
+    overlapping_ids = [
+        str(b.get("id") or "")
+        for b in budgets_list
+        if isinstance(b, dict) and str(b.get("id") or "") in by_id
+    ]
+    if (body.mode == "replace" or overlapping_ids) and not body.confirm_overwrite and body.mode == "replace":
+        raise HTTPException(
+            status_code=409,
+            detail="Confirmação explícita (confirm_overwrite=true) necessária para sobrescrever orçamentos existentes.",
+        )
+
+    restored_count = 0
+    updated_count = 0
+    skipped_count = 0
+
+    for item in budgets_list:
+        if not isinstance(item, dict):
+            continue
+        raw_payload = item.get("payload") if isinstance(item.get("payload"), dict) else item
+        bid = str(item.get("id") or raw_payload.get("id") or uuid4())
+        bname = str(item.get("name") or raw_payload.get("name") or "Orçamento Restaurado").strip()
+        uf = str(item.get("uf") or raw_payload.get("uf") or "CE").strip().upper()[:10]
+        src_key = str(item.get("default_source_key") or raw_payload.get("defaultSourceKey") or "sinapi").strip()[:64]
+        regime = str(item.get("default_regime") or raw_payload.get("defaultRegime") or "SEM_DESONERACAO").strip()[:32]
+
+        existing = by_id.get(bid)
+        if existing is not None:
+            if not body.confirm_overwrite:
+                skipped_count += 1
+                continue
+            d_tot, b_tot = sync_budget_normalized_tables(db, existing)
+            _create_internal_revision(
+                db,
+                budget=existing,
+                user_id=ctx.user.id,
+                source="PRE_RESTORE",
+                label=f"Backup pré-restauração (v{existing.version})",
+                total_direct=d_tot,
+                total_with_bdi=b_tot,
+            )
+            existing.name = bname
+            existing.uf = uf
+            existing.default_source_key = src_key
+            existing.default_regime = regime
+            existing.payload_json = json.dumps(raw_payload, ensure_ascii=False)
+            existing.deleted_at = None
+            existing.version += 1
+            existing.updated_by_user_id = ctx.user.id
+            existing.updated_by_email = ctx.user.email
+            existing.updated_at = utcnow()
+            sync_budget_normalized_tables(db, existing)
+            updated_count += 1
+        else:
+            new_row = CloudBudget(
+                id=bid,
+                organization_id=ctx.organization.id,
+                name=bname,
+                uf=uf,
+                default_source_key=src_key,
+                default_regime=regime,
+                version=1,
+                payload_json=json.dumps(raw_payload, ensure_ascii=False),
+                updated_by_user_id=ctx.user.id,
+                updated_by_email=ctx.user.email,
+            )
+            db.add(new_row)
+            db.flush()
+            sync_budget_normalized_tables(db, new_row)
+            by_id[bid] = new_row
+            restored_count += 1
+
+    record_audit(
+        db,
+        organization_id=ctx.organization.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="BACKUP_RESTORE",
+        resource_type="budget_backup",
+        resource_id=body.backup_id,
+        details={
+            "mode": body.mode,
+            "restored": restored_count,
+            "updated": updated_count,
+            "skipped": skipped_count,
+        },
+        ip_address=ctx.ip_address,
+    )
+    db.commit()
+    return {
+        "status": "ok",
+        "mode": body.mode,
+        "restored": restored_count,
+        "updated": updated_count,
+        "skipped": skipped_count,
+        "sha256_verified": True,
+    }
+
+
+@router.delete("/backups/{backup_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_server_backup(
+    backup_id: str,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    require_role_permission(ctx.membership.role, "budget:delete")
+    bk = db.execute(
+        select(BudgetBackup).where(
+            BudgetBackup.id == backup_id,
+            BudgetBackup.organization_id == ctx.organization.id,
+        )
+    ).scalar_one_or_none()
+    if bk is None:
+        raise HTTPException(status_code=404, detail="Backup não encontrado.")
+    db.delete(bk)
+    db.commit()
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_budget(
     body: BudgetCreateInput,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
     require_role_permission(ctx.membership.role, "budget:write")
     require_active_subscription(ctx.organization, settings)
+
+    idem_key = _resolve_idempotency_key(idempotency_key, body.idempotency_key)
+    cached = _lookup_idempotency(db, ctx.organization.id, idem_key)
+    if cached is not None:
+        return JSONResponse(status_code=cached.response_status, content=json.loads(cached.response_json))
 
     active_count = db.execute(
         select(func.count(CloudBudget.id)).where(
@@ -535,6 +1090,7 @@ def create_budget(
         version=1,
         payload_json=json.dumps(body.payload, ensure_ascii=False),
         updated_by_user_id=ctx.user.id,
+        updated_by_email=ctx.user.email,
     )
     db.add(row)
     db.flush()
@@ -550,6 +1106,16 @@ def create_budget(
         details={"name": row.name, "uf": row.uf, "version": row.version},
         ip_address=ctx.ip_address,
     )
+    serialized = _serialize_budget(row)
+    _store_idempotency(
+        db,
+        org_id=ctx.organization.id,
+        key=idem_key,
+        operation="budget_create",
+        resource_id=row.id,
+        response_status=status.HTTP_201_CREATED,
+        response_body=serialized,
+    )
     db.commit()
     db.refresh(row)
     dispatch_outbound_webhook(
@@ -562,35 +1128,357 @@ def create_budget(
     return _serialize_budget(row)
 
 
+@router.post("/sync")
+def sync_budgets(
+    body: SyncRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Sincronização bidirecional Local <-> Nuvem com conflitos, tombstones e idempotência."""
+    require_role_permission(ctx.membership.role, "budget:read")
+    can_write = ctx.membership.role in ("OWNER", "ADMIN", "ORCAMENTISTA", "ENGENHEIRO")
+    if (body.budgets or body.deleted_ids) and can_write:
+        require_active_subscription(ctx.organization, settings)
+
+    idem_key = _resolve_idempotency_key(idempotency_key, body.idempotency_key)
+    cached = _lookup_idempotency(db, ctx.organization.id, idem_key)
+    if cached is not None:
+        return JSONResponse(status_code=cached.response_status, content=json.loads(cached.response_json))
+
+    all_rows = db.execute(
+        select(CloudBudget).where(CloudBudget.organization_id == ctx.organization.id)
+    ).scalars().all()
+    by_id = {r.id: r for r in all_rows}
+
+    pushed: list[str] = []
+    deleted_propagated: list[str] = []
+    conflicts: list[dict[str, Any]] = []
+    active_count = sum(1 for r in all_rows if r.deleted_at is None)
+
+    # 1. Propagar exclusões (tombstones) enviadas pelo cliente
+    if can_write and body.deleted_ids:
+        for del_item in body.deleted_ids:
+            existing = by_id.get(del_item.id)
+            if existing is not None and existing.deleted_at is None:
+                existing.deleted_at = utcnow()
+                existing.version += 1
+                existing.updated_at = utcnow()
+                existing.updated_by_user_id = ctx.user.id
+                existing.updated_by_email = ctx.user.email
+                active_count = max(0, active_count - 1)
+                deleted_propagated.append(existing.id)
+
+    # 2. Upsert de orçamentos enviados pelo cliente
+    for item in body.budgets:
+        existing = by_id.get(item.id)
+        base_rev = item.base_revision if item.base_revision is not None else item.version
+        if existing is None:
+            if not can_write:
+                continue
+            enforce_budget_quota(ctx.organization.plan_key, active_count)
+            new_row = CloudBudget(
+                id=item.id,
+                organization_id=ctx.organization.id,
+                name=item.name.strip(),
+                uf=item.uf.strip().upper(),
+                default_source_key=item.default_source_key.strip(),
+                default_regime=item.default_regime.strip(),
+                version=1,
+                payload_json=json.dumps(item.payload, ensure_ascii=False),
+                updated_by_user_id=ctx.user.id,
+                updated_by_email=ctx.user.email,
+            )
+            db.add(new_row)
+            db.flush()
+            d_tot, b_tot = sync_budget_normalized_tables(db, new_row)
+            _create_internal_revision(
+                db,
+                budget=new_row,
+                user_id=ctx.user.id,
+                source="AUTO_SYNC",
+                label="Sincronização inicial (v1)",
+                total_direct=d_tot,
+                total_with_bdi=b_tot,
+            )
+            by_id[new_row.id] = new_row
+            active_count += 1
+            pushed.append(new_row.id)
+        elif existing.deleted_at is not None:
+            conflicts.append(
+                {
+                    "budget_id": existing.id,
+                    "name": existing.name,
+                    "code": "DELETED_ON_SERVER",
+                    "client_version": base_rev,
+                    "server_version": existing.version,
+                    "server_updated_at": existing.updated_at.isoformat(),
+                    "server_updated_by": existing.updated_by_email or existing.updated_by_user_id,
+                    "server_deleted_at": existing.deleted_at.isoformat(),
+                    "server_budget": _serialize_budget(existing, include_payload=True),
+                }
+            )
+        else:
+            if base_rev == existing.version and can_write:
+                existing.name = item.name.strip()
+                existing.uf = item.uf.strip().upper()
+                existing.default_source_key = item.default_source_key.strip()
+                existing.default_regime = item.default_regime.strip()
+                existing.version += 1
+                existing.payload_json = json.dumps(item.payload, ensure_ascii=False)
+                existing.updated_by_user_id = ctx.user.id
+                existing.updated_by_email = ctx.user.email
+                existing.updated_at = utcnow()
+                d_tot, b_tot = sync_budget_normalized_tables(db, existing)
+                _create_internal_revision(
+                    db,
+                    budget=existing,
+                    user_id=ctx.user.id,
+                    source="AUTO_SYNC",
+                    label=f"Sincronização automática (v{existing.version})",
+                    total_direct=d_tot,
+                    total_with_bdi=b_tot,
+                )
+                pushed.append(existing.id)
+            elif base_rev != existing.version:
+                conflicts.append(
+                    {
+                        "budget_id": existing.id,
+                        "name": existing.name,
+                        "code": "VERSION_CONFLICT",
+                        "client_version": base_rev,
+                        "server_version": existing.version,
+                        "server_updated_at": existing.updated_at.isoformat(),
+                        "server_updated_by": existing.updated_by_email or existing.updated_by_user_id,
+                        "server_budget": _serialize_budget(existing, include_payload=True),
+                    }
+                )
+
+    active_rows = [r for r in by_id.values() if r.deleted_at is None]
+    deleted_rows = [r for r in by_id.values() if r.deleted_at is not None]
+
+    record_audit(
+        db,
+        organization_id=ctx.organization.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="BUDGET_SYNC",
+        resource_type="budget",
+        resource_id=None,
+        details={
+            "pushed": len(pushed),
+            "deleted": len(deleted_propagated),
+            "conflicts": len(conflicts),
+            "total_cloud": len(active_rows),
+        },
+        ip_address=ctx.ip_address,
+    )
+
+    response_body: dict[str, Any] = {
+        "pushed_ids": pushed,
+        "deleted_ids": deleted_propagated,
+        "conflicts": conflicts,
+        "synced_at": utcnow().isoformat(),
+        "budgets": [_serialize_budget(r, include_payload=True) for r in active_rows],
+    }
+    if body.include_deleted:
+        response_body["deleted_budgets"] = [
+            {
+                "id": r.id,
+                "name": r.name,
+                "version": r.version,
+                "deleted_at": r.deleted_at.isoformat() if r.deleted_at else None,
+                "updated_at": r.updated_at.isoformat(),
+            }
+            for r in deleted_rows
+        ]
+
+    _store_idempotency(
+        db,
+        org_id=ctx.organization.id,
+        key=idem_key,
+        operation="budget_sync",
+        resource_id=None,
+        response_status=200,
+        response_body=response_body,
+    )
+    db.commit()
+    return response_body
+
+
 @router.get("/{budget_id}")
 def get_budget(
     budget_id: str,
+    include_deleted: bool = Query(False),
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
 ):
     require_role_permission(ctx.membership.role, "budget:read")
+    filters = [
+        CloudBudget.id == budget_id,
+        CloudBudget.organization_id == ctx.organization.id,
+    ]
+    if not include_deleted:
+        filters.append(CloudBudget.deleted_at.is_(None))
+    row = db.execute(select(CloudBudget).where(*filters)).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
+    return _serialize_budget(row, include_payload=True)
+
+
+@router.put("/{budget_id}/upsert")
+def upsert_budget(
+    budget_id: str,
+    body: BudgetUpsertInput,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Upsert idempotente por UUID do cliente com detecção de conflito 409 via base_revision."""
+    require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
+
+    idem_key = _resolve_idempotency_key(idempotency_key, body.idempotency_key)
+    cached = _lookup_idempotency(db, ctx.organization.id, idem_key)
+    if cached is not None:
+        return JSONResponse(status_code=cached.response_status, content=json.loads(cached.response_json))
+
     row = db.execute(
         select(CloudBudget).where(
             CloudBudget.id == budget_id,
             CloudBudget.organization_id == ctx.organization.id,
-            CloudBudget.deleted_at.is_(None),
         )
     ).scalar_one_or_none()
+
     if row is None:
-        raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
-    return _serialize_budget(row, include_payload=True)
+        active_count = db.execute(
+            select(func.count(CloudBudget.id)).where(
+                CloudBudget.organization_id == ctx.organization.id,
+                CloudBudget.deleted_at.is_(None),
+            )
+        ).scalar_one()
+        enforce_budget_quota(ctx.organization.plan_key, active_count)
+
+        row = CloudBudget(
+            id=budget_id,
+            organization_id=ctx.organization.id,
+            name=body.name.strip(),
+            uf=body.uf.strip().upper(),
+            default_source_key=body.default_source_key.strip(),
+            default_regime=body.default_regime.strip(),
+            version=1,
+            payload_json=json.dumps(body.payload, ensure_ascii=False),
+            updated_by_user_id=ctx.user.id,
+            updated_by_email=ctx.user.email,
+        )
+        db.add(row)
+        db.flush()
+        d_tot, b_tot = sync_budget_normalized_tables(db, row)
+        _create_internal_revision(
+            db,
+            budget=row,
+            user_id=ctx.user.id,
+            source="AUTO_SYNC",
+            label="Versão inicial (v1)",
+            total_direct=d_tot,
+            total_with_bdi=b_tot,
+        )
+        serialized = _serialize_budget(row)
+        _store_idempotency(
+            db,
+            org_id=ctx.organization.id,
+            key=idem_key,
+            operation="budget_upsert",
+            resource_id=row.id,
+            response_status=200,
+            response_body=serialized,
+        )
+        db.commit()
+        return serialized
+
+    if row.deleted_at is not None and not body.force:
+        return _conflict_response(row, body.base_revision, code="DELETED_ON_SERVER")
+
+    if body.base_revision != row.version and not body.force:
+        return _conflict_response(row, body.base_revision, code="VERSION_CONFLICT")
+
+    if body.force and (body.base_revision != row.version or row.deleted_at is not None):
+        d_old, b_old = sync_budget_normalized_tables(db, row)
+        _create_internal_revision(
+            db,
+            budget=row,
+            user_id=ctx.user.id,
+            source="CONFLICT_BACKUP",
+            label=f"Backup de conflito (v{row.version} do servidor)",
+            notes=f"Substituído por resolução de conflito (manter local) de {ctx.user.email}.",
+            total_direct=d_old,
+            total_with_bdi=b_old,
+        )
+
+    row.name = body.name.strip()
+    row.uf = body.uf.strip().upper()
+    row.default_source_key = body.default_source_key.strip()
+    row.default_regime = body.default_regime.strip()
+    row.deleted_at = None
+    row.version += 1
+    row.payload_json = json.dumps(body.payload, ensure_ascii=False)
+    row.updated_by_user_id = ctx.user.id
+    row.updated_by_email = ctx.user.email
+    row.updated_at = utcnow()
+    d_tot, b_tot = sync_budget_normalized_tables(db, row)
+    _create_internal_revision(
+        db,
+        budget=row,
+        user_id=ctx.user.id,
+        source="AUTO_SYNC",
+        label=f"Salvamento sincronizado (v{row.version})",
+        total_direct=d_tot,
+        total_with_bdi=b_tot,
+    )
+    record_audit(
+        db,
+        organization_id=ctx.organization.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="BUDGET_UPSERT",
+        resource_type="budget",
+        resource_id=row.id,
+        details={"name": row.name, "version": row.version, "force": body.force},
+        ip_address=ctx.ip_address,
+    )
+    serialized = _serialize_budget(row)
+    _store_idempotency(
+        db,
+        org_id=ctx.organization.id,
+        key=idem_key,
+        operation="budget_upsert",
+        resource_id=row.id,
+        response_status=200,
+        response_body=serialized,
+    )
+    db.commit()
+    return serialized
 
 
 @router.put("/{budget_id}")
 def update_budget(
     budget_id: str,
     body: BudgetUpdateInput,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
     require_role_permission(ctx.membership.role, "budget:write")
     require_active_subscription(ctx.organization, settings)
+
+    idem_key = _resolve_idempotency_key(idempotency_key, body.idempotency_key)
+    cached = _lookup_idempotency(db, ctx.organization.id, idem_key)
+    if cached is not None:
+        return JSONResponse(status_code=cached.response_status, content=json.loads(cached.response_json))
+
     row = db.execute(
         select(CloudBudget).where(
             CloudBudget.id == budget_id,
@@ -601,13 +1489,20 @@ def update_budget(
     if row is None:
         raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
 
-    if body.version != row.version:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Conflito de versão: esperado v{row.version}, recebido v{body.version}. "
-                "Sincronize o orçamento antes de salvar."
-            ),
+    expected_rev = body.base_revision if body.base_revision is not None else (body.version or 0)
+    if expected_rev != row.version and not body.force:
+        return _conflict_response(row, expected_rev, code="VERSION_CONFLICT")
+
+    if body.force and expected_rev != row.version:
+        d_old, b_old = sync_budget_normalized_tables(db, row)
+        _create_internal_revision(
+            db,
+            budget=row,
+            user_id=ctx.user.id,
+            source="CONFLICT_BACKUP",
+            label=f"Backup de conflito (v{row.version})",
+            total_direct=d_old,
+            total_with_bdi=b_old,
         )
 
     row.name = body.name.strip()
@@ -617,9 +1512,18 @@ def update_budget(
     row.version += 1
     row.payload_json = json.dumps(body.payload, ensure_ascii=False)
     row.updated_by_user_id = ctx.user.id
+    row.updated_by_email = ctx.user.email
     row.updated_at = utcnow()
-
-    sync_budget_normalized_tables(db, row)
+    d_tot, b_tot = sync_budget_normalized_tables(db, row)
+    _create_internal_revision(
+        db,
+        budget=row,
+        user_id=ctx.user.id,
+        source="AUTO_SYNC",
+        label=f"Atualização (v{row.version})",
+        total_direct=d_tot,
+        total_with_bdi=b_tot,
+    )
     record_audit(
         db,
         organization_id=ctx.organization.id,
@@ -630,6 +1534,16 @@ def update_budget(
         resource_id=row.id,
         details={"name": row.name, "version": row.version},
         ip_address=ctx.ip_address,
+    )
+    serialized = _serialize_budget(row)
+    _store_idempotency(
+        db,
+        org_id=ctx.organization.id,
+        key=idem_key,
+        operation="budget_update",
+        resource_id=row.id,
+        response_status=200,
+        response_body=serialized,
     )
     db.commit()
     db.refresh(row)
@@ -661,6 +1575,10 @@ def delete_budget(
         raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
 
     row.deleted_at = utcnow()
+    row.version += 1
+    row.updated_at = utcnow()
+    row.updated_by_user_id = ctx.user.id
+    row.updated_by_email = ctx.user.email
     record_audit(
         db,
         organization_id=ctx.organization.id,
@@ -669,7 +1587,113 @@ def delete_budget(
         action="BUDGET_DELETE",
         resource_type="budget",
         resource_id=row.id,
-        details={"name": row.name},
+        details={"name": row.name, "soft_delete": True},
+        ip_address=ctx.ip_address,
+    )
+    db.commit()
+
+
+@router.post("/{budget_id}/restore")
+def restore_budget(
+    budget_id: str,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Restaura um orçamento da lixeira (limpa deleted_at e incrementa versão)."""
+    require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
+    row = db.execute(
+        select(CloudBudget).where(
+            CloudBudget.id == budget_id,
+            CloudBudget.organization_id == ctx.organization.id,
+            CloudBudget.deleted_at.is_not(None),
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Orçamento não encontrado na lixeira.")
+
+    active_count = db.execute(
+        select(func.count(CloudBudget.id)).where(
+            CloudBudget.organization_id == ctx.organization.id,
+            CloudBudget.deleted_at.is_(None),
+        )
+    ).scalar_one()
+    enforce_budget_quota(ctx.organization.plan_key, active_count)
+
+    row.deleted_at = None
+    row.version += 1
+    row.updated_at = utcnow()
+    row.updated_by_user_id = ctx.user.id
+    row.updated_by_email = ctx.user.email
+    sync_budget_normalized_tables(db, row)
+    record_audit(
+        db,
+        organization_id=ctx.organization.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="BUDGET_RESTORE",
+        resource_type="budget",
+        resource_id=row.id,
+        details={"name": row.name, "version": row.version},
+        ip_address=ctx.ip_address,
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_budget(row)
+
+
+@router.delete("/{budget_id}/purge", status_code=status.HTTP_204_NO_CONTENT)
+def purge_budget(
+    budget_id: str,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    """Remove permanentemente um orçamento (da lixeira) e suas tabelas associadas."""
+    require_role_permission(ctx.membership.role, "budget:delete")
+    row = db.execute(
+        select(CloudBudget).where(
+            CloudBudget.id == budget_id,
+            CloudBudget.organization_id == ctx.organization.id,
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
+    if row.deleted_at is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Mova o orçamento para a lixeira antes de realizar a exclusão definitiva.",
+        )
+
+    db.execute(
+        delete(BudgetItem).where(
+            BudgetItem.organization_id == ctx.organization.id,
+            BudgetItem.budget_id == budget_id,
+        )
+    )
+    db.execute(
+        delete(BudgetStage).where(
+            BudgetStage.organization_id == ctx.organization.id,
+            BudgetStage.budget_id == budget_id,
+        )
+    )
+    db.execute(
+        delete(BudgetRevision).where(
+            BudgetRevision.organization_id == ctx.organization.id,
+            BudgetRevision.budget_id == budget_id,
+        )
+    )
+    name = row.name
+    db.delete(row)
+    record_audit(
+        db,
+        organization_id=ctx.organization.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="BUDGET_PURGE",
+        resource_type="budget",
+        resource_id=budget_id,
+        details={"name": name, "permanent": True},
         ip_address=ctx.ip_address,
     )
     db.commit()
@@ -708,6 +1732,26 @@ def list_budget_revisions(
     return [_serialize_revision(r, include_payload=include_payload) for r in revs]
 
 
+@router.get("/{budget_id}/revisions/{revision_id}")
+def get_budget_revision(
+    budget_id: str,
+    revision_id: str,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    require_role_permission(ctx.membership.role, "budget:read")
+    rev = db.execute(
+        select(BudgetRevision).where(
+            BudgetRevision.id == revision_id,
+            BudgetRevision.budget_id == budget_id,
+            BudgetRevision.organization_id == ctx.organization.id,
+        )
+    ).scalar_one_or_none()
+    if rev is None:
+        raise HTTPException(status_code=404, detail="Revisão não encontrada.")
+    return _serialize_revision(rev, include_payload=True)
+
+
 @router.post("/{budget_id}/revisions", status_code=status.HTTP_201_CREATED)
 def create_budget_revision(
     budget_id: str,
@@ -729,14 +1773,15 @@ def create_budget_revision(
     if budget is None:
         raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
 
-    existing_count = db.execute(
+    manual_count = db.execute(
         select(func.count(BudgetRevision.id)).where(
             BudgetRevision.organization_id == ctx.organization.id,
             BudgetRevision.budget_id == budget_id,
+            BudgetRevision.source == "MANUAL",
         )
     ).scalar_one()
 
-    rev_code = (body.revision_code or f"R{int(existing_count):02d}").strip().upper()
+    rev_code = (body.revision_code or f"R{int(manual_count):02d}").strip().upper()
     dup = db.execute(
         select(BudgetRevision.id).where(
             BudgetRevision.organization_id == ctx.organization.id,
@@ -757,19 +1802,30 @@ def create_budget_revision(
         )
     ).one()
 
+    try:
+        payload_dict = json.loads(budget.payload_json)
+    except (ValueError, TypeError):
+        payload_dict = {}
+    t_direct = _to_decimal(stage_totals[0])
+    t_bdi = _to_decimal(stage_totals[1])
+
     rev = BudgetRevision(
         organization_id=ctx.organization.id,
         budget_id=budget.id,
         revision_code=rev_code,
         version=budget.version,
+        source="MANUAL",
         label=body.label.strip() or f"Revisão {rev_code}",
         notes=body.notes.strip(),
-        total_direct=_to_decimal(stage_totals[0]),
-        total_with_bdi=_to_decimal(stage_totals[1]),
+        summary_json=json.dumps(_summarize_payload(payload_dict, t_direct, t_bdi), ensure_ascii=False),
+        total_direct=t_direct,
+        total_with_bdi=t_bdi,
         payload_json=budget.payload_json,
         created_by=ctx.user.id,
     )
     db.add(rev)
+    db.flush()
+    _prune_budget_revisions(db, ctx.organization.id, budget.id)
     record_audit(
         db,
         organization_id=ctx.organization.id,
@@ -798,92 +1854,71 @@ def create_budget_revision(
     return _serialize_revision(rev, include_payload=True)
 
 
-@router.post("/sync")
-def sync_budgets(
-    body: SyncRequest,
+@router.post("/{budget_id}/revisions/{revision_id}/restore")
+def restore_budget_revision(
+    budget_id: str,
+    revision_id: str,
     ctx: AuthContext = Depends(get_current_context),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
-    """Sincronização bidirecional Local <-> Nuvem com detecção de conflitos otimista."""
-    require_role_permission(ctx.membership.role, "budget:read")
-    can_write = ctx.membership.role in ("OWNER", "ADMIN", "ORCAMENTISTA", "ENGENHEIRO")
-    if body.budgets and can_write:
-        require_active_subscription(ctx.organization, settings)
+    """Restaura um orçamento para o estado de uma revisão anterior (salvando snapshot PRE_RESTORE)."""
+    require_role_permission(ctx.membership.role, "budget:write")
+    require_active_subscription(ctx.organization, settings)
 
-    existing_rows = db.execute(
+    budget = db.execute(
         select(CloudBudget).where(
+            CloudBudget.id == budget_id,
             CloudBudget.organization_id == ctx.organization.id,
             CloudBudget.deleted_at.is_(None),
         )
-    ).scalars().all()
-    by_id = {r.id: r for r in existing_rows}
+    ).scalar_one_or_none()
+    if budget is None:
+        raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
 
-    pushed: list[str] = []
-    conflicts: list[dict[str, Any]] = []
-    active_count = len(existing_rows)
+    rev = db.execute(
+        select(BudgetRevision).where(
+            BudgetRevision.id == revision_id,
+            BudgetRevision.budget_id == budget_id,
+            BudgetRevision.organization_id == ctx.organization.id,
+        )
+    ).scalar_one_or_none()
+    if rev is None:
+        raise HTTPException(status_code=404, detail="Revisão não encontrada.")
 
-    for item in body.budgets:
-        existing = by_id.get(item.id)
-        if existing is None:
-            if not can_write:
-                continue
-            enforce_budget_quota(ctx.organization.plan_key, active_count)
-            new_row = CloudBudget(
-                id=item.id,
-                organization_id=ctx.organization.id,
-                name=item.name.strip(),
-                uf=item.uf.strip().upper(),
-                default_source_key=item.default_source_key.strip(),
-                default_regime=item.default_regime.strip(),
-                version=1,
-                payload_json=json.dumps(item.payload, ensure_ascii=False),
-                updated_by_user_id=ctx.user.id,
-            )
-            db.add(new_row)
-            db.flush()
-            sync_budget_normalized_tables(db, new_row)
-            by_id[new_row.id] = new_row
-            active_count += 1
-            pushed.append(new_row.id)
-        else:
-            if item.version == existing.version and can_write:
-                existing.name = item.name.strip()
-                existing.uf = item.uf.strip().upper()
-                existing.default_source_key = item.default_source_key.strip()
-                existing.default_regime = item.default_regime.strip()
-                existing.version += 1
-                existing.payload_json = json.dumps(item.payload, ensure_ascii=False)
-                existing.updated_by_user_id = ctx.user.id
-                existing.updated_at = utcnow()
-                sync_budget_normalized_tables(db, existing)
-                pushed.append(existing.id)
-            elif item.version < existing.version:
-                conflicts.append(
-                    {
-                        "budget_id": existing.id,
-                        "name": existing.name,
-                        "client_version": item.version,
-                        "server_version": existing.version,
-                    }
-                )
+    # Salva estado atual antes de restaurar
+    d_old, b_old = sync_budget_normalized_tables(db, budget)
+    _create_internal_revision(
+        db,
+        budget=budget,
+        user_id=ctx.user.id,
+        source="PRE_RESTORE",
+        label=f"Snapshot pré-restauração (v{budget.version} -> {rev.revision_code})",
+        total_direct=d_old,
+        total_with_bdi=b_old,
+    )
+
+    restored_payload = json.loads(rev.payload_json)
+    budget.payload_json = rev.payload_json
+    if isinstance(restored_payload, dict) and restored_payload.get("name"):
+        budget.name = str(restored_payload["name"]).strip()[:255]
+    budget.version += 1
+    budget.updated_at = utcnow()
+    budget.updated_by_user_id = ctx.user.id
+    budget.updated_by_email = ctx.user.email
+    sync_budget_normalized_tables(db, budget)
 
     record_audit(
         db,
         organization_id=ctx.organization.id,
         user_id=ctx.user.id,
         user_email=ctx.user.email,
-        action="BUDGET_SYNC",
+        action="BUDGET_REVISION_RESTORE",
         resource_type="budget",
-        resource_id=None,
-        details={"pushed": len(pushed), "conflicts": len(conflicts), "total_cloud": len(by_id)},
+        resource_id=budget.id,
+        details={"restored_revision_id": rev.id, "revision_code": rev.revision_code, "new_version": budget.version},
         ip_address=ctx.ip_address,
     )
     db.commit()
-
-    return {
-        "pushed_ids": pushed,
-        "conflicts": conflicts,
-        "synced_at": utcnow().isoformat(),
-        "budgets": [_serialize_budget(r, include_payload=True) for r in by_id.values()],
-    }
+    db.refresh(budget)
+    return _serialize_budget(budget)

@@ -1,6 +1,9 @@
 import React, { useRef, useState } from "react";
 import {
+  Cloud,
+  CloudOff,
   Copy,
+  RefreshCw,
   Download,
   Edit3,
   FolderOpen,
@@ -18,6 +21,7 @@ import { calculateTcuBdi, createDefaultBdiParams, TCU_BDI_PRESETS } from "../lib
 import { createEncargosPreset } from "../lib/encargos";
 import { formatBRL, formatNumber } from "../lib/decimal";
 import { ImportPlanilhaModal } from "./ImportPlanilhaModal";
+import { generateStableUuid } from "../lib/budgetRepository";
 
 const UFS = ["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"];
 
@@ -36,6 +40,12 @@ export const BudgetsView: React.FC = () => {
     setActiveTab,
     can,
     quotaStatus,
+    getBudgetSyncMeta,
+    toggleBudgetSync,
+    trashRecords,
+    pendingSyncCount,
+    conflicts,
+    setSyncCenterOpen,
   } = useApp();
 
   const [query, setQuery] = useState("");
@@ -134,7 +144,7 @@ export const BudgetsView: React.FC = () => {
       const bdiParams = createDefaultBdiParams(form.obraType);
       const bdiDiffParams = createDefaultBdiParams("FORNECIMENTO_MATERIAIS");
       const newBudget: Budget = {
-        id: `orc-${Date.now()}`,
+        id: generateStableUuid(),
         ...form,
         bdiParams,
         bdiDiffParams,
@@ -220,6 +230,18 @@ export const BudgetsView: React.FC = () => {
             className="hidden"
           />
           <button
+            onClick={() => setSyncCenterOpen(true)}
+            className="inline-flex items-center gap-2 rounded-lg border border-brand-300 bg-brand-50 px-3.5 py-2 text-sm font-semibold text-brand-800 hover:bg-brand-100"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Sincronização, Lixeira ({trashRecords.length}) & Backup
+            {(pendingSyncCount > 0 || conflicts.length > 0) && (
+              <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {pendingSyncCount + conflicts.length}
+              </span>
+            )}
+          </button>
+          <button
             onClick={() => setImportExcelOpen(true)}
             className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
           >
@@ -258,6 +280,7 @@ export const BudgetsView: React.FC = () => {
         {filtered.map((b) => {
           const sum = calculateBudget(b);
           const isActive = b.id === activeBudget.id;
+          const meta = getBudgetSyncMeta(b.id);
           return (
             <div
               key={b.id}
@@ -307,8 +330,37 @@ export const BudgetsView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="mt-3 text-[11px] text-slate-500">
-                  RT: {b.responsavelTecnico} ({b.creaCau}) • BDI {b.bdiPadrao}% / Dif. {b.bdiDiferenciado}%
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>RT: {b.responsavelTecnico} ({b.creaCau}) • BDI {b.bdiPadrao}%</span>
+                  {meta && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleBudgetSync(b.id, !meta.syncEnabled)}
+                      title={
+                        meta.syncEnabled
+                          ? "Clique para manter apenas localmente neste dispositivo"
+                          : "Clique para ativar sincronização em nuvem"
+                      }
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                        meta.conflict
+                          ? "border-red-300 bg-red-50 text-red-700"
+                          : !meta.syncEnabled
+                            ? "border-slate-300 bg-slate-100 text-slate-600"
+                            : meta.dirty
+                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                              : "border-emerald-300 bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      {meta.syncEnabled ? <Cloud className="h-3 w-3" /> : <CloudOff className="h-3 w-3" />}
+                      {meta.conflict
+                        ? "Conflito"
+                        : !meta.syncEnabled
+                          ? "Apenas local"
+                          : meta.dirty
+                            ? "Pendente"
+                            : `Nuvem v${meta.baseRevision}`}
+                    </button>
+                  )}
                 </div>
               </div>
 

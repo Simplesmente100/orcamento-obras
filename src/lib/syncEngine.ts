@@ -1,0 +1,466 @@
+/**
+ * Seção 6 — Motor de Sincronização (Outbox com Retry Exponencial, Conflitos 409, Tombstones e Seletiva).
+ */
+import type { Budget } from "../types";
+import { evaluateBudgetEngine } from "./budgetEngine";
+import { fromCloudBudgetPayload } from "./budgetSyncContract";
+import {
+  generateStableUuid,
+  getBudgetRecord,
+  listAllBudgetRecords,
+  listOutboxOps,
+  removeOutboxOp,
+  saveBudgetRecord,
+  saveLocalRevision,
+  setBudgetConflict,
+  softDeleteBudgetLocal,
+  updateOutboxOp,
+  type BudgetConflictRecord,
+  type ConflictDiffSummary,
+  type OutboxOperation,
+} from "./budgetRepository";
+import {
+  deleteCloudBudget,
+  purgeCloudBudget,
+  restoreCloudBudget,
+  syncCloudBudgetsV2,
+  upsertCloudBudget,
+  type CloudConflictPayload,
+} from "./saasApi";
+
+export type GlobalSyncStatus =
+  | "saved_local"
+  | "syncing"
+  | "synced"
+  | "offline"
+  | "error"
+  | "conflict";
+
+export interface SyncTransport {
+  upsert: typeof upsertCloudBudget;
+  deleteBudget: typeof deleteCloudBudget;
+  restoreBudget: typeof restoreCloudBudget;
+  purgeBudget: typeof purgeCloudBudget;
+  syncAll: typeof syncCloudBudgetsV2;
+}
+
+export const defaultSyncTransport: SyncTransport = {
+  upsert: upsertCloudBudget,
+  deleteBudget: deleteCloudBudget,
+  restoreBudget: restoreCloudBudget,
+  purgeBudget: purgeCloudBudget,
+  syncAll: syncCloudBudgetsV2,
+};
+
+export interface SyncContextConfig {
+  baseUrl: string;
+  token: string;
+  isOnline?: () => boolean;
+  now?: () => number;
+  transport?: SyncTransport;
+}
+
+export function computeBackoffMs(attempts: number): number {
+  const exp = Math.min(Math.max(attempts, 0), 6);
+  return Math.min(60_000, 1000 * Math.pow(2, exp));
+}
+
+export function computeConflictDiff(localBudget: Budget, serverBudget: Budget): ConflictDiffSummary {
+  const localEngine = evaluateBudgetEngine(localBudget, [], {
+    includeAbc: false,
+    includeIntegrity: false,
+    includeCompositions: false,
+  });
+  const serverEngine = evaluateBudgetEngine(serverBudget, [], {
+    includeAbc: false,
+    includeIntegrity: false,
+    includeCompositions: false,
+  });
+
+  const stageCountLocal = localBudget.stages?.length ?? 0;
+  const stageCountServer = serverBudget.stages?.length ?? 0;
+  const itemCountLocal = (localBudget.stages ?? []).reduce((a, s) => a + (s.items?.length ?? 0), 0);
+  const itemCountServer = (serverBudget.stages ?? []).reduce((a, s) => a + (s.items?.length ?? 0), 0);
+
+  const totalWithBdiLocal = Number(localEngine.totals.sale.toFixed(2));
+  const totalWithBdiServer = Number(serverEngine.totals.sale.toFixed(2));
+  const totalDelta = Number((totalWithBdiLocal - totalWithBdiServer).toFixed(2));
+
+  const changedFields: string[] = [];
+  if (localBudget.name !== serverBudget.name) changedFields.push("Nome da obra");
+  if ((localBudget.client || "") !== (serverBudget.client || "")) changedFields.push("Cliente");
+  if (localBudget.bdiPadrao !== serverBudget.bdiPadrao) changedFields.push("BDI Padrão");
+  if (localBudget.bdiDiferenciado !== serverBudget.bdiDiferenciado) changedFields.push("BDI Diferenciado");
+  if (stageCountLocal !== stageCountServer) changedFields.push("Etapas");
+  if (itemCountLocal !== itemCountServer) changedFields.push("Itens da planilha");
+  if (Math.abs(totalDelta) >= 0.01) changedFields.push("Valor total com BDI");
+  if ((localBudget.measurements?.length ?? 0) !== (serverBudget.measurements?.length ?? 0)) {
+    changedFields.push("Medições");
+  }
+  if (changedFields.length === 0) {
+    changedFields.push("Conteúdo / parâmetros internos");
+  }
+
+  return {
+    nameChanged: localBudget.name !== serverBudget.name,
+    clientChanged: (localBudget.client || "") !== (serverBudget.client || ""),
+    stageCountLocal,
+    stageCountServer,
+    itemCountLocal,
+    itemCountServer,
+    totalWithBdiLocal,
+    totalWithBdiServer,
+    totalDelta,
+    localUpdatedAt: localBudget.updatedAt,
+    serverUpdatedAt: serverBudget.updatedAt,
+    changedFields,
+  };
+}
+
+function buildConflictRecord(localBudget: Budget, conflict: CloudConflictPayload): BudgetConflictRecord {
+  const serverBudget = fromCloudBudgetPayload(conflict.server_budget, conflict.server_updated_at);
+  return {
+    budgetId: conflict.budget_id,
+    code: conflict.code,
+    baseRevision: conflict.base_revision,
+    serverRevision: conflict.server_revision,
+    serverUpdatedAt: conflict.server_updated_at,
+    serverUpdatedBy: conflict.server_updated_by,
+    serverDeletedAt: conflict.server_deleted_at ?? null,
+    localBudget: structuredClone(localBudget),
+    serverBudget,
+    diff: computeConflictDiff(localBudget, serverBudget),
+    detectedAt: new Date().toISOString(),
+  };
+}
+
+export interface ProcessOutboxResult {
+  processed: number;
+  failed: number;
+  conflicts: BudgetConflictRecord[];
+  offline: boolean;
+  lastError: string | null;
+}
+
+/**
+ * Processa a fila persistente (outbox) com retry exponencial, idempotência e captura de conflito 409.
+ */
+export async function processOutboxQueue(config: SyncContextConfig): Promise<ProcessOutboxResult> {
+  const isOnline = config.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine));
+  const nowFn = config.now ?? (() => Date.now());
+  const transport = config.transport ?? defaultSyncTransport;
+
+  if (!isOnline()) {
+    return { processed: 0, failed: 0, conflicts: [], offline: true, lastError: null };
+  }
+
+  const ops = await listOutboxOps();
+  const now = nowFn();
+  let processed = 0;
+  let failed = 0;
+  let lastError: string | null = null;
+  const conflicts: BudgetConflictRecord[] = [];
+
+  for (const op of ops) {
+    if (op.nextRetryAt > now) {
+      continue;
+    }
+
+    try {
+      if (op.kind === "upsert") {
+        const rec = await getBudgetRecord(op.budgetId);
+        if (!rec || !rec.meta.syncEnabled || rec.meta.deletedAt) {
+          await removeOutboxOp(op.id);
+          continue;
+        }
+        const res = await transport.upsert(config.baseUrl, config.token, rec.budget, {
+          baseRevision: op.baseRevision,
+          idempotencyKey: op.idempotencyKey,
+          force: op.force,
+        });
+        if (res.ok) {
+          const syncedAt = new Date().toISOString();
+          const merged = fromCloudBudgetPayload(res.budget, syncedAt);
+          await saveBudgetRecord(merged, {
+            markDirty: false,
+            baseRevision: res.budget.version,
+            lastSyncedAt: syncedAt,
+            clearConflict: true,
+            lastError: null,
+          });
+          await removeOutboxOp(op.id);
+          processed += 1;
+        } else {
+          const conflictRec = buildConflictRecord(rec.budget, res.conflict);
+          await setBudgetConflict(rec.id, conflictRec);
+          await removeOutboxOp(op.id);
+          conflicts.push(conflictRec);
+        }
+      } else if (op.kind === "delete") {
+        try {
+          await transport.deleteBudget(config.baseUrl, config.token, op.budgetId);
+        } catch (err) {
+          const status = (err as Error & { status?: number }).status;
+          if (status !== 404) throw err;
+        }
+        await removeOutboxOp(op.id);
+        processed += 1;
+      } else if (op.kind === "restore") {
+        const restored = await transport.restoreBudget(config.baseUrl, config.token, op.budgetId);
+        const syncedAt = new Date().toISOString();
+        const merged = fromCloudBudgetPayload(restored, syncedAt);
+        await saveBudgetRecord(merged, {
+          markDirty: false,
+          baseRevision: restored.version,
+          lastSyncedAt: syncedAt,
+          deletedAt: null,
+          clearConflict: true,
+          lastError: null,
+        });
+        await removeOutboxOp(op.id);
+        processed += 1;
+      } else if (op.kind === "purge") {
+        try {
+          await transport.purgeBudget(config.baseUrl, config.token, op.budgetId);
+        } catch (err) {
+          const status = (err as Error & { status?: number }).status;
+          if (status !== 404) throw err;
+        }
+        await removeOutboxOp(op.id);
+        processed += 1;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erro de comunicação com o servidor";
+      const nextAttempts = op.attempts + 1;
+      const updatedOp: OutboxOperation = {
+        ...op,
+        attempts: nextAttempts,
+        nextRetryAt: now + computeBackoffMs(nextAttempts),
+        lastError: msg,
+      };
+      await updateOutboxOp(updatedOp);
+      failed += 1;
+      lastError = msg;
+    }
+  }
+
+  return { processed, failed, conflicts, offline: false, lastError };
+}
+
+export interface FullSyncResult {
+  syncedAt: string;
+  pushedIds: string[];
+  deletedPropagated: string[];
+  tombstonesApplied: string[];
+  conflicts: BudgetConflictRecord[];
+  offline: boolean;
+  error: string | null;
+}
+
+/**
+ * Sincronização bidirecional completa:
+ * 1. Drena a fila outbox;
+ * 2. Envia apenas orçamentos com syncEnabled=true (sincronização seletiva) + tombstones locais;
+ * 3. Aplica tombstones recebidos do servidor;
+ * 4. Atualiza orçamentos novos/atualizados da nuvem sem duplicação e registra conflitos.
+ */
+export async function runFullBidirectionalSync(config: SyncContextConfig): Promise<FullSyncResult> {
+  const isOnline = config.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine));
+  const transport = config.transport ?? defaultSyncTransport;
+
+  if (!isOnline()) {
+    return {
+      syncedAt: new Date().toISOString(),
+      pushedIds: [],
+      deletedPropagated: [],
+      tombstonesApplied: [],
+      conflicts: [],
+      offline: true,
+      error: null,
+    };
+  }
+
+  const outboxRes = await processOutboxQueue(config);
+  const allRecords = await listAllBudgetRecords();
+
+  const syncableActive = allRecords.filter((r) => r.meta.syncEnabled && !r.meta.deletedAt && !r.meta.conflict);
+  const syncableDeleted = allRecords.filter((r) => r.meta.syncEnabled && Boolean(r.meta.deletedAt));
+
+  const res = await transport.syncAll(config.baseUrl, config.token, {
+    budgets: syncableActive.map((r) => ({ budget: r.budget, baseRevision: r.meta.baseRevision })),
+    deletedIds: syncableDeleted.map((r) => ({ id: r.id, deletedAt: r.meta.deletedAt })),
+    idempotencyKey: `sync-${generateStableUuid()}`,
+  });
+
+  const conflicts: BudgetConflictRecord[] = [...outboxRes.conflicts];
+  const tombstonesApplied: string[] = [];
+
+  // Aplica tombstones vindos do servidor (exclusões feitas em outros dispositivos)
+  if (Array.isArray(res.deleted_budgets)) {
+    for (const tomb of res.deleted_budgets) {
+      const localRec = allRecords.find((r) => r.id === tomb.id);
+      if (localRec && localRec.meta.syncEnabled && !localRec.meta.deletedAt) {
+        await softDeleteBudgetLocal(tomb.id, tomb.deleted_at ?? res.synced_at);
+        tombstonesApplied.push(tomb.id);
+      }
+    }
+  }
+
+  // Registra conflitos devolvidos pelo /sync
+  const conflictIds = new Set<string>(conflicts.map((c) => c.budgetId));
+  for (const c of res.conflicts ?? []) {
+    const localRec = allRecords.find((r) => r.id === c.budget_id);
+    if (localRec && c.server_budget) {
+      const conflictRec = buildConflictRecord(localRec.budget, {
+        detail: "Conflito de versão detectado durante sincronização.",
+        code: c.code ?? "VERSION_CONFLICT",
+        budget_id: c.budget_id,
+        base_revision: c.client_version,
+        server_revision: c.server_version,
+        server_updated_at: c.server_updated_at ?? res.synced_at,
+        server_updated_by: c.server_updated_by ?? null,
+        server_deleted_at: c.server_deleted_at ?? null,
+        server_budget: c.server_budget,
+      });
+      await setBudgetConflict(localRec.id, conflictRec);
+      conflicts.push(conflictRec);
+      conflictIds.add(localRec.id);
+    }
+  }
+
+  // Atualiza/mescla orçamentos ativos retornados pelo servidor (sem sobrescrever "Apenas local" nem conflitos abertos)
+  for (const cloudRow of res.budgets ?? []) {
+    if (conflictIds.has(cloudRow.id)) continue;
+    const localRec = allRecords.find((r) => r.id === cloudRow.id);
+    if (localRec && !localRec.meta.syncEnabled) continue;
+    const merged = fromCloudBudgetPayload(cloudRow, res.synced_at);
+    await saveBudgetRecord(merged, {
+      markDirty: false,
+      syncEnabled: true,
+      baseRevision: cloudRow.version,
+      lastSyncedAt: res.synced_at,
+      deletedAt: null,
+      clearConflict: true,
+      lastError: null,
+    });
+  }
+
+  return {
+    syncedAt: res.synced_at,
+    pushedIds: res.pushed_ids ?? [],
+    deletedPropagated: res.deleted_ids ?? [],
+    tombstonesApplied,
+    conflicts,
+    offline: false,
+    error: outboxRes.lastError,
+  };
+}
+
+export type ConflictResolutionChoice = "keep_local" | "keep_server" | "duplicate_local";
+
+/**
+ * Resolve conflito entre dispositivo local e servidor:
+ * - keep_local: envia versão local com force=true (servidor arquiva cópia CONFLICT_BACKUP).
+ * - keep_server: arquiva cópia local nas revisões locais e aceita versão do servidor.
+ * - duplicate_local: cria cópia local com novo UUID e aceita versão do servidor no ID original.
+ */
+export async function resolveBudgetConflict(
+  config: SyncContextConfig,
+  budgetId: string,
+  choice: ConflictResolutionChoice
+): Promise<{ resolvedBudget: Budget; duplicatedBudget?: Budget }> {
+  const transport = config.transport ?? defaultSyncTransport;
+  const rec = await getBudgetRecord(budgetId);
+  if (!rec || !rec.meta.conflict) {
+    throw new Error("Nenhum conflito ativo encontrado para este orçamento.");
+  }
+
+  const conflict = rec.meta.conflict;
+
+  if (choice === "keep_local") {
+    const res = await transport.upsert(config.baseUrl, config.token, conflict.localBudget, {
+      baseRevision: conflict.serverRevision,
+      idempotencyKey: `resolve-local-${generateStableUuid()}`,
+      force: true,
+    });
+    if (!res.ok) {
+      throw new Error("Não foi possível forçar a versão local no servidor.");
+    }
+    const syncedAt = new Date().toISOString();
+    const merged = fromCloudBudgetPayload(res.budget, syncedAt);
+    await saveBudgetRecord(merged, {
+      markDirty: false,
+      baseRevision: res.budget.version,
+      lastSyncedAt: syncedAt,
+      deletedAt: null,
+      clearConflict: true,
+      lastError: null,
+    });
+    return { resolvedBudget: merged };
+  }
+
+  if (choice === "keep_server") {
+    await saveLocalRevision(conflict.localBudget, {
+      source: "CONFLICT_BACKUP",
+      label: `Cópia local antes de aceitar servidor (v${conflict.serverRevision})`,
+    });
+    await saveBudgetRecord(conflict.serverBudget, {
+      markDirty: false,
+      baseRevision: conflict.serverRevision,
+      lastSyncedAt: conflict.serverUpdatedAt,
+      deletedAt: conflict.serverDeletedAt ?? null,
+      clearConflict: true,
+      lastError: null,
+    });
+    return { resolvedBudget: conflict.serverBudget };
+  }
+
+  // duplicate_local
+  const now = new Date().toISOString();
+  const copyBudget: Budget = {
+    ...structuredClone(conflict.localBudget),
+    id: generateStableUuid(),
+    name: `${conflict.localBudget.name} (Cópia de Conflito)`,
+    cloudVersion: undefined,
+    cloudSyncedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await saveBudgetRecord(copyBudget, {
+    markDirty: true,
+    syncEnabled: true,
+    baseRevision: 0,
+    lastSyncedAt: null,
+    deletedAt: null,
+    clearConflict: true,
+  });
+
+  await saveBudgetRecord(conflict.serverBudget, {
+    markDirty: false,
+    baseRevision: conflict.serverRevision,
+    lastSyncedAt: conflict.serverUpdatedAt,
+    deletedAt: conflict.serverDeletedAt ?? null,
+    clearConflict: true,
+    lastError: null,
+  });
+
+  return { resolvedBudget: conflict.serverBudget, duplicatedBudget: copyBudget };
+}
+
+export function deriveGlobalSyncStatus(input: {
+  isOnline: boolean;
+  isSyncing: boolean;
+  hasCloudSession: boolean;
+  conflictsCount: number;
+  pendingCount: number;
+  lastError: string | null;
+  hasSyncedAtLeastOnce: boolean;
+}): GlobalSyncStatus {
+  if (input.isSyncing) return "syncing";
+  if (input.conflictsCount > 0) return "conflict";
+  if (!input.isOnline) return "offline";
+  if (input.lastError) return "error";
+  if (!input.hasCloudSession) return "saved_local";
+  if (input.pendingCount > 0) return "saved_local";
+  return input.hasSyncedAtLeastOnce ? "synced" : "saved_local";
+}

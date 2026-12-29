@@ -345,3 +345,346 @@ export async function fetchCloudAuditLogs(
     origin: "CLOUD",
   }));
 }
+
+// ---------------------------------------------------------------------------
+// Seção 6 — Upsert Idempotente, Conflito 409, Tombstones/Lixeira, Revisões e Backup
+// ---------------------------------------------------------------------------
+
+export interface CloudConflictPayload {
+  detail: string;
+  code: "VERSION_CONFLICT" | "DELETED_ON_SERVER";
+  budget_id: string;
+  base_revision: number;
+  server_revision: number;
+  server_updated_at: string;
+  server_updated_by: string | null;
+  server_deleted_at?: string | null;
+  server_budget: CloudBudgetRecord & {
+    uf?: string;
+    default_source_key?: string;
+    default_regime?: string;
+    deleted_at?: string | null;
+  };
+}
+
+export type UpsertBudgetResult =
+  | {
+      ok: true;
+      budget: CloudBudgetRecord & {
+        uf?: string;
+        default_source_key?: string;
+        default_regime?: string;
+        deleted_at?: string | null;
+      };
+    }
+  | {
+      ok: false;
+      status: 409;
+      conflict: CloudConflictPayload;
+    };
+
+export async function upsertCloudBudget(
+  baseUrl: string,
+  token: string,
+  budget: Budget,
+  options: {
+    baseRevision: number;
+    idempotencyKey?: string;
+    force?: boolean;
+  }
+): Promise<UpsertBudgetResult> {
+  const payload = toCloudBudgetPayload(budget);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+  };
+  if (options.idempotencyKey) {
+    headers["Idempotency-Key"] = options.idempotencyKey;
+  }
+  const resp = await fetch(`${cleanBaseUrl(baseUrl)}/api/v1/budgets/${encodeURIComponent(budget.id)}/upsert`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      name: payload.name,
+      uf: payload.uf,
+      default_source_key: payload.default_source_key,
+      default_regime: payload.default_regime,
+      base_revision: options.baseRevision,
+      force: Boolean(options.force),
+      payload: payload.payload,
+      idempotency_key: options.idempotencyKey ?? null,
+    }),
+  });
+  if (resp.status === 409) {
+    const conflict = (await resp.json()) as CloudConflictPayload;
+    return { ok: false, status: 409, conflict };
+  }
+  if (!resp.ok) {
+    let detail = `Erro HTTP ${resp.status}`;
+    try {
+      const err = await resp.json();
+      if (err?.detail) detail = typeof err.detail === "string" ? err.detail : String(err.detail.message || detail);
+    } catch {
+      // ignore
+    }
+    const apiErr = new Error(detail) as Error & { status?: number };
+    apiErr.status = resp.status;
+    throw apiErr;
+  }
+  const data = (await resp.json()) as CloudBudgetRecord & {
+    uf?: string;
+    default_source_key?: string;
+    default_regime?: string;
+    deleted_at?: string | null;
+  };
+  return { ok: true, budget: data };
+}
+
+export function deleteCloudBudget(baseUrl: string, token: string, budgetId: string): Promise<void> {
+  return apiFetch<void>(baseUrl, `/api/v1/budgets/${encodeURIComponent(budgetId)}`, { method: "DELETE" }, token);
+}
+
+export function restoreCloudBudget(
+  baseUrl: string,
+  token: string,
+  budgetId: string
+): Promise<CloudBudgetRecord & { uf?: string; default_source_key?: string; default_regime?: string }> {
+  return apiFetch(baseUrl, `/api/v1/budgets/${encodeURIComponent(budgetId)}/restore`, { method: "POST" }, token);
+}
+
+export function purgeCloudBudget(baseUrl: string, token: string, budgetId: string): Promise<void> {
+  return apiFetch<void>(baseUrl, `/api/v1/budgets/${encodeURIComponent(budgetId)}/purge`, { method: "DELETE" }, token);
+}
+
+export interface CloudTrashItem {
+  id: string;
+  name: string;
+  version: number;
+  deleted_at: string | null;
+  updated_at: string;
+}
+
+export function fetchCloudTrash(
+  baseUrl: string,
+  token: string
+): Promise<{ items: CloudTrashItem[]; total: number }> {
+  return apiFetch(baseUrl, "/api/v1/budgets/trash", {}, token);
+}
+
+export interface CloudSyncV2Response {
+  pushed_ids: string[];
+  deleted_ids: string[];
+  conflicts: Array<{
+    budget_id: string;
+    name: string;
+    code?: "VERSION_CONFLICT" | "DELETED_ON_SERVER";
+    client_version: number;
+    server_version: number;
+    server_updated_at?: string;
+    server_updated_by?: string | null;
+    server_deleted_at?: string | null;
+    server_budget?: CloudBudgetRecord & {
+      uf?: string;
+      default_source_key?: string;
+      default_regime?: string;
+      deleted_at?: string | null;
+    };
+  }>;
+  synced_at: string;
+  budgets: Array<
+    CloudBudgetRecord & {
+      uf?: string;
+      default_source_key?: string;
+      default_regime?: string;
+      deleted_at?: string | null;
+    }
+  >;
+  deleted_budgets?: CloudTrashItem[];
+}
+
+export function syncCloudBudgetsV2(
+  baseUrl: string,
+  token: string,
+  input: {
+    budgets: Array<{ budget: Budget; baseRevision: number }>;
+    deletedIds: Array<{ id: string; deletedAt?: string | null }>;
+    idempotencyKey?: string;
+  }
+): Promise<CloudSyncV2Response> {
+  const headers: Record<string, string> = {};
+  if (input.idempotencyKey) {
+    headers["Idempotency-Key"] = input.idempotencyKey;
+  }
+  return apiFetch<CloudSyncV2Response>(
+    baseUrl,
+    "/api/v1/budgets/sync",
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        budgets: input.budgets.map(({ budget, baseRevision }) => ({
+          ...toCloudBudgetPayload(budget),
+          version: baseRevision,
+          base_revision: baseRevision,
+        })),
+        deleted_ids: input.deletedIds.map((d) => ({ id: d.id, deleted_at: d.deletedAt ?? null })),
+        include_deleted: true,
+        idempotency_key: input.idempotencyKey ?? null,
+      }),
+    },
+    token
+  );
+}
+
+export interface CloudRevisionItem {
+  id: string;
+  organization_id: string;
+  budget_id: string;
+  revision_code: string;
+  version: number;
+  source: string;
+  label: string;
+  notes: string;
+  summary?: {
+    stage_count?: number;
+    item_count?: number;
+    total_direct?: number;
+    total_with_bdi?: number;
+  };
+  total_direct: number;
+  total_with_bdi: number;
+  created_by: string | null;
+  created_at: string;
+  payload?: Budget;
+}
+
+export function fetchCloudRevisions(
+  baseUrl: string,
+  token: string,
+  budgetId: string
+): Promise<CloudRevisionItem[]> {
+  return apiFetch<CloudRevisionItem[]>(
+    baseUrl,
+    `/api/v1/budgets/${encodeURIComponent(budgetId)}/revisions`,
+    {},
+    token
+  );
+}
+
+export function createCloudRevision(
+  baseUrl: string,
+  token: string,
+  budgetId: string,
+  input: { label: string; notes?: string; revisionCode?: string }
+): Promise<CloudRevisionItem> {
+  return apiFetch<CloudRevisionItem>(
+    baseUrl,
+    `/api/v1/budgets/${encodeURIComponent(budgetId)}/revisions`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        revision_code: input.revisionCode ?? null,
+        label: input.label,
+        notes: input.notes ?? "",
+      }),
+    },
+    token
+  );
+}
+
+export function restoreCloudRevision(
+  baseUrl: string,
+  token: string,
+  budgetId: string,
+  revisionId: string
+): Promise<CloudBudgetRecord & { uf?: string; default_source_key?: string; default_regime?: string }> {
+  return apiFetch(
+    baseUrl,
+    `/api/v1/budgets/${encodeURIComponent(budgetId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+    { method: "POST" },
+    token
+  );
+}
+
+export interface ServerBackupMetadata {
+  id: string;
+  organization_id: string;
+  created_by: string | null;
+  schema_version: string;
+  label: string;
+  budget_count: number;
+  sha256_checksum: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export function listServerBackups(
+  baseUrl: string,
+  token: string
+): Promise<{ items: ServerBackupMetadata[]; total: number }> {
+  return apiFetch(baseUrl, "/api/v1/budgets/backups", {}, token);
+}
+
+export function createServerBackup(
+  baseUrl: string,
+  token: string,
+  input?: { label?: string; includeTrash?: boolean }
+): Promise<ServerBackupMetadata> {
+  return apiFetch<ServerBackupMetadata>(
+    baseUrl,
+    "/api/v1/budgets/backups",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        label: input?.label ?? "",
+        include_trash: input?.includeTrash ?? true,
+      }),
+    },
+    token
+  );
+}
+
+export function downloadServerBackup(
+  baseUrl: string,
+  token: string,
+  backupId: string
+): Promise<Record<string, unknown>> {
+  return apiFetch(baseUrl, `/api/v1/budgets/backups/${encodeURIComponent(backupId)}/download`, {}, token);
+}
+
+export function restoreServerBackup(
+  baseUrl: string,
+  token: string,
+  input: {
+    backupId?: string;
+    envelope?: Record<string, unknown>;
+    mode: "merge" | "replace";
+    confirmOverwrite: boolean;
+  }
+): Promise<{
+  status: string;
+  mode: string;
+  restored: number;
+  updated: number;
+  skipped: number;
+  sha256_verified: boolean;
+}> {
+  return apiFetch(
+    baseUrl,
+    "/api/v1/budgets/backups/restore",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        backup_id: input.backupId ?? null,
+        envelope: input.envelope ?? null,
+        mode: input.mode,
+        confirm_overwrite: input.confirmOverwrite,
+      }),
+    },
+    token
+  );
+}
+
+export function deleteServerBackup(baseUrl: string, token: string, backupId: string): Promise<void> {
+  return apiFetch<void>(baseUrl, `/api/v1/budgets/backups/${encodeURIComponent(backupId)}`, { method: "DELETE" }, token);
+}
