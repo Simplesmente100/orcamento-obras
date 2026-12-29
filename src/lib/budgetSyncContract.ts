@@ -8,6 +8,7 @@ import type { CloudBudgetRecord } from "./saasEngine";
 import { evaluateBudgetEngine } from "./budgetEngine";
 import { normalizeMeasurementsList } from "./measurements";
 import { normalizePriceHistory } from "./priceHistory";
+import { MAX_CLOUD_THUMBNAIL_CHARS } from "./rdoPhotoStore";
 
 export interface CloudBudgetSyncItemPayload {
   id: string;
@@ -54,6 +55,23 @@ function normalizeStageForCloud(stage: BudgetStage): BudgetStage {
   };
 }
 
+function sanitizeRdoForCloud(entries: Budget["rdoEntries"]): Budget["rdoEntries"] {
+  if (!Array.isArray(entries)) return entries;
+  return entries.map((rdo) => ({
+    ...rdo,
+    photos: (rdo.photos ?? []).map((p) => ({
+      ...p,
+      // Full compressed photos stay in local IndexedDB (orcaobras_media_v1) to fit Neon Free
+      dataUrl: p.cloudUrl ? "" : p.storedInIdb ? "" : p.dataUrl.length > MAX_CLOUD_THUMBNAIL_CHARS ? "" : p.dataUrl,
+      thumbnailDataUrl:
+        p.thumbnailDataUrl && p.thumbnailDataUrl.length <= MAX_CLOUD_THUMBNAIL_CHARS
+          ? p.thumbnailDataUrl
+          : undefined,
+      storedInIdb: p.storedInIdb ?? (p.dataUrl.length > MAX_CLOUD_THUMBNAIL_CHARS ? true : undefined),
+    })),
+  }));
+}
+
 function normalizeCompletionStatus(
   value: unknown
 ): BudgetCompletionStatus | undefined {
@@ -73,6 +91,7 @@ export function toCloudBudgetPayload(budget: Budget): CloudBudgetSyncItemPayload
   const normalizedBudget: Budget = {
     ...budget,
     stages: normalizedStages,
+    rdoEntries: sanitizeRdoForCloud(budget.rdoEntries),
     completionStatus: normalizeCompletionStatus(budget.completionStatus) ?? "DRAFT",
     finalizedAt: budget.finalizedAt ?? null,
     finalizedBy: budget.finalizedBy ?? null,

@@ -1,53 +1,92 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
+  CalendarClock,
   Camera,
   CheckCircle2,
   ClipboardList,
   Cloud,
   CloudLightning,
   CloudRain,
-  FileDown,
+  Download,
   Plus,
   Sun,
   Trash2,
-  Users,
-  Wrench,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import type { RdoEntry, WeatherCondition } from "../types";
-import { exportRdoToPdf } from "../lib/exportRdoPdf";
+import { canPerform } from "../lib/saasEngine";
+import { calculateBudget } from "../lib/budgetCalc";
 import { compressRdoImage, formatFileSize } from "../lib/imageCompression";
-import { deleteMedia, uploadMedia } from "../lib/cloudApi";
+import { exportRdoToPdf } from "../lib/exportRdoPdf";
+import {
+  createSmallThumbnail,
+  deleteRdoPhotoFromIdb,
+  loadRdoPhotoFromIdb,
+  saveRdoPhotoToIdb,
+} from "../lib/rdoPhotoStore";
+import { applyRdoProgressToSchedule } from "../lib/rdoScheduleSync";
+import { RdoMapPicker } from "./RdoMapPicker";
+import type {
+  RdoEntry,
+  RdoOccurrenceSeverity,
+  RdoOccurrenceType,
+  WeatherCondition,
+} from "../types";
 
-const WEATHER_OPTIONS: Array<{
-  value: WeatherCondition;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  activeClass: string;
-}> = [
-  { value: "SOL", label: "Sol", icon: Sun, activeClass: "bg-amber-100 text-amber-800 border-amber-300" },
-  { value: "NUBLADO", label: "Nublado", icon: Cloud, activeClass: "bg-slate-200 text-slate-800 border-slate-400" },
-  { value: "CHUVA", label: "Chuva", icon: CloudRain, activeClass: "bg-blue-100 text-blue-800 border-blue-300" },
-  { value: "IMPRATICAVEL", label: "Impratic.", icon: CloudLightning, activeClass: "bg-red-100 text-red-800 border-red-300" },
+const WEATHER_OPTIONS: Array<{ value: WeatherCondition; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { value: "SOL", label: "Sol", icon: Sun },
+  { value: "NUBLADO", label: "Nublado", icon: Cloud },
+  { value: "CHUVA", label: "Chuva", icon: CloudRain },
+  { value: "IMPRATICAVEL", label: "Impratic.", icon: CloudLightning },
 ];
 
-
 export const RdoView: React.FC = () => {
-  const { activeBudget, updateActiveBudget, company, saas, apiConfig } = useApp();
+  const { activeBudget, updateActiveBudget, updateBudget, company, currentRole } = useApp();
+  const canWrite = canPerform(currentRole, "rdo:write");
   const [photoStatus, setPhotoStatus] = useState<string | null>(null);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [hydratedPhotos, setHydratedPhotos] = useState<Record<string, string>>({});
+
   const entries = useMemo(
     () => [...(activeBudget?.rdoEntries ?? [])].sort((a, b) => b.date.localeCompare(a.date)),
     [activeBudget]
   );
-
   const [selectedId, setSelectedId] = useState<string | null>(() => entries[0]?.id ?? null);
   const selected = entries.find((e) => e.id === selectedId) ?? entries[0] ?? null;
 
-  if (!activeBudget) {
-    return <div className="p-8 text-slate-500">Selecione um orçamento primeiro.</div>;
-  }
+  const summary = useMemo(() => calculateBudget(activeBudget), [activeBudget]);
+  const budgetItems = useMemo(() => {
+    const out: Array<{ id: string; label: string }> = [];
+    for (const st of summary.flatStages) {
+      for (const ci of st.items) {
+        out.push({ id: ci.item.id, label: ci.item.code + " — " + ci.item.description.slice(0, 44) });
+      }
+    }
+    return out;
+  }, [summary]);
+
+  const scheduleTasks = useMemo(
+    () => (activeBudget.msProjectSchedule?.tasks ?? []).filter((t) => !t.isSummary),
+    [activeBudget.msProjectSchedule]
+  );
+
+  useEffect(() => {
+    if (!selected) return;
+    let active = true;
+    (async () => {
+      for (const p of selected.photos) {
+        if (p.dataUrl || hydratedPhotos[p.id]) continue;
+        const loaded = await loadRdoPhotoFromIdb(p.id);
+        if (active && loaded) {
+          setHydratedPhotos((prev) => ({ ...prev, [p.id]: loaded }));
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [selected?.id, selected?.photos.length]);
 
   const updateRdo = (rdoId: string, updater: (r: RdoEntry) => RdoEntry) => {
+    if (!canWrite) return;
     updateActiveBudget((b) => ({
       ...b,
       rdoEntries: (b.rdoEntries ?? []).map((r) => (r.id === rdoId ? updater(r) : r)),
@@ -55,619 +94,451 @@ export const RdoView: React.FC = () => {
   };
 
   const handleCreateRdo = () => {
+    if (!canWrite) return;
     const nextNum = (activeBudget.rdoEntries ?? []).reduce((m, r) => Math.max(m, r.number), 0) + 1;
     const today = new Date().toISOString().slice(0, 10);
     const newRdo: RdoEntry = {
-      id: `rdo-${Date.now()}`,
+      id: "rdo-" + Date.now(),
       number: nextNum,
       date: today,
       weatherMorning: "SOL",
       weatherAfternoon: "SOL",
-      weatherNight: "NUBLADO",
-      workforce: [
-        { id: `wf-${Date.now()}-1`, role: "Mestre de Obras", ownCount: 1, outsourcedCount: 0 },
-        { id: `wf-${Date.now()}-2`, role: "Pedreiro", ownCount: 2, outsourcedCount: 0 },
-        { id: `wf-${Date.now()}-3`, role: "Servente", ownCount: 3, outsourcedCount: 0 },
-      ],
+      weatherNight: "SOL",
+      workCondition: "NORMAL",
+      workforce: [{ id: "wf-" + Date.now(), role: "Pedreiro", ownCount: 2, outsourcedCount: 0, hours: 8 }],
       equipment: [],
       activities: [],
+      structuredOccurrences: [],
       occurrences: "",
       inspectionNotes: "",
       photos: [],
       status: "RASCUNHO",
       createdAt: new Date().toISOString(),
     };
-    updateActiveBudget((b) => ({ ...b, rdoEntries: [...(b.rdoEntries ?? []), newRdo] }));
+    updateActiveBudget((b) => ({ ...b, rdoEntries: [newRdo, ...(b.rdoEntries ?? [])] }));
     setSelectedId(newRdo.id);
   };
 
-  const handleDeleteRdo = (rdoId: string) => {
-    const remaining = (activeBudget.rdoEntries ?? []).filter((r) => r.id !== rdoId);
-    updateActiveBudget((b) => ({ ...b, rdoEntries: remaining }));
-    setSelectedId(remaining[0]?.id ?? null);
-  };
-
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!selected || !e.target.files?.length) return;
-    const files = Array.from(e.target.files);
-    setPhotoStatus(`Compactando ${files.length} foto(s)...`);
-    const added: RdoEntry["photos"] = [];
-    let uploadedCloudCount = 0;
-    const canUploadCloud = Boolean(apiConfig.enabled && apiConfig.baseUrl && saas.cloudSession?.accessToken);
-
-    for (const f of files) {
-      const compressed = await compressRdoImage(f, { maxDimension: 1280, quality: 0.78 });
-      let cloudAssetId: string | undefined;
-      let cloudUrl: string | undefined;
-
-      if (canUploadCloud && saas.cloudSession) {
-        try {
-          const uploaded = await uploadMedia(apiConfig.baseUrl, saas.cloudSession.accessToken, {
-            dataUrl: compressed.dataUrl,
-            filename: compressed.filename,
-            budgetId: activeBudget.id,
-            rdoId: selected.id,
-          });
-          cloudAssetId = uploaded.id;
-          cloudUrl = uploaded.url;
-          uploadedCloudCount += 1;
-        } catch {
-          // Mantém cópia compactada em IndexedDB se o upload falhar ou ficar offline
-        }
+    if (!selected || !canWrite) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    setPhotoStatus("Comprimindo e salvando foto(s) no IndexedDB...");
+    try {
+      for (const file of files) {
+        const compressed = await compressRdoImage(file);
+        const photoId = "rdo-photo-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+        await saveRdoPhotoToIdb(photoId, compressed.dataUrl);
+        const thumb = await createSmallThumbnail(compressed.dataUrl);
+        setHydratedPhotos((prev) => ({ ...prev, [photoId]: compressed.dataUrl }));
+        updateRdo(selected.id, (r) => ({
+          ...r,
+          photos: [
+            ...r.photos,
+            {
+              id: photoId,
+              caption: file.name.replace(/\.[^.]+$/, ""),
+              dataUrl: compressed.dataUrl,
+              thumbnailDataUrl: thumb,
+              storedInIdb: true,
+              takenAt: new Date().toISOString(),
+              sizeBytes: compressed.compressedBytes,
+              originalBytes: compressed.originalBytes,
+              reductionPercent: compressed.reductionPercent,
+            },
+          ],
+        }));
       }
-
-      added.push({
-        id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        caption: f.name.replace(/\.[^.]+$/, ""),
-        dataUrl: compressed.dataUrl,
-        takenAt: new Date().toISOString(),
-        sizeBytes: compressed.compressedBytes,
-        originalBytes: compressed.originalBytes,
-        reductionPercent: compressed.reductionPercent,
-        cloudAssetId,
-        cloudUrl,
-      });
+      setPhotoStatus("Foto(s) comprimidas e guardadas localmente no IndexedDB (nuvem recebe apenas metadados/miniatura).");
+    } catch (err) {
+      setPhotoStatus("Erro ao processar foto: " + (err instanceof Error ? err.message : String(err)));
     }
-
-    updateRdo(selected.id, (r) => ({ ...r, photos: [...r.photos, ...added] }));
-    const totalKb = formatFileSize(added.reduce((sum, p) => sum + (p.sizeBytes ?? 0), 0));
-    setPhotoStatus(
-      uploadedCloudCount > 0
-        ? `${added.length} foto(s) compactada(s) (${totalKb}) e enviada(s) para o storage na nuvem.`
-        : `${added.length} foto(s) compactada(s) (${totalKb}) e salva(s) offline no IndexedDB.`
-    );
     e.target.value = "";
   };
 
-  const totalOwn = selected ? selected.workforce.reduce((s, w) => s + w.ownCount, 0) : 0;
-  const totalOut = selected ? selected.workforce.reduce((s, w) => s + w.outsourcedCount, 0) : 0;
+  const handleDeletePhoto = async (photoId: string) => {
+    if (!selected || !canWrite) return;
+    await deleteRdoPhotoFromIdb(photoId);
+    updateRdo(selected.id, (r) => ({ ...r, photos: r.photos.filter((p) => p.id !== photoId) }));
+  };
+
+  const handleApplyToSchedule = () => {
+    if (!selected || !canWrite) return;
+    const res = applyRdoProgressToSchedule(activeBudget, selected);
+    if (res.updatedTasks === 0) {
+      setSyncMsg("Nenhuma atividade deste RDO possui tarefa do cronograma vinculada com % do dia > 0.");
+      return;
+    }
+    updateBudget(res.budget);
+    setSyncMsg("Cronograma atualizado explicitamente: " + res.updatedTasks + " tarefa(s) receberam o % executado do RDO #" + selected.number + ".");
+  };
+
+  const isLocked = !canWrite || selected?.status === "ASSINADO";
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <ClipboardList className="w-5 h-5 text-blue-600" />
-            Diário de Obra (RDO)
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Registro diário de clima, efetivo, equipamentos, atividades da EAP, fiscalização e relatório fotográfico em PDF.
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-slate-900 dark:text-white">
+            <ClipboardList className="h-6 w-6 text-blue-600" />
+            Diário de Obras Digital (RDO)
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            PWA offline, clima, equipes/horas, equipamentos, fotos no IndexedDB, mapa OpenStreetMap/GPS, ocorrências e PDF.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {entries.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {canWrite && (
             <button
-              onClick={() => exportRdoToPdf(activeBudget, company, [...entries].reverse(), "consolidado")}
-              className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 flex items-center gap-1.5"
+              type="button"
+              onClick={handleCreateRdo}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-blue-700"
             >
-              <FileDown className="w-3.5 h-3.5 text-red-600" />
-              Exportar PDF Consolidado ({entries.length})
+              <Plus className="h-4 w-4" /> Novo RDO
             </button>
           )}
           {selected && (
             <button
-              onClick={() => exportRdoToPdf(activeBudget, company, [selected], `rdo-${selected.number}`)}
-              className="px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-1.5"
+              type="button"
+              onClick={() => exportRdoToPdf(activeBudget, selected, company)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
             >
-              <FileDown className="w-3.5 h-3.5" />
-              Exportar RDO #{String(selected.number).padStart(3, "0")} (PDF)
+              <Download className="h-4 w-4" /> Baixar RDO (PDF)
             </button>
           )}
-          <button
-            onClick={handleCreateRdo}
-            className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 flex items-center gap-1.5"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Novo RDO
-          </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Sidebar list */}
-        <div className="lg:col-span-3 space-y-2">
-          <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider px-1">
-            Registros ({entries.length})
-          </div>
-          {entries.length === 0 ? (
-            <div className="bg-white rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
-              Nenhum RDO registrado. Clique em <strong>Novo RDO</strong> para iniciar.
-            </div>
-          ) : (
-            entries.map((r) => {
-              const eff = r.workforce.reduce((s, w) => s + w.ownCount + w.outsourcedCount, 0);
-              const isSel = selected?.id === r.id;
-              return (
-                <button
-                  key={r.id}
-                  onClick={() => setSelectedId(r.id)}
-                  className={`w-full text-left p-3 rounded-xl border transition-all ${
-                    isSel
-                      ? "bg-blue-50 border-blue-400 shadow-sm"
-                      : "bg-white border-slate-200 hover:border-slate-300"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-slate-900">
-                      RDO #{String(r.number).padStart(3, "0")}
-                    </span>
-                    <span
-                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                        r.status === "ASSINADO"
-                          ? "bg-emerald-100 text-emerald-700"
-                          : "bg-amber-100 text-amber-700"
-                      }`}
-                    >
+      {syncMsg && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-800 dark:border-blue-800 dark:bg-blue-950/30 dark:text-blue-200">
+          {syncMsg}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="space-y-2 lg:col-span-3">
+          <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-2 text-xs font-bold uppercase text-slate-500">Registros ({entries.length})</div>
+            {entries.length === 0 ? (
+              <p className="text-xs text-slate-400">Nenhum RDO criado ainda.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {entries.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setSelectedId(r.id)}
+                    className={"flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs " + (selected?.id === r.id ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : "border-slate-200 hover:bg-slate-50 dark:border-slate-800")}
+                  >
+                    <div>
+                      <div className="font-bold">RDO #{r.number}</div>
+                      <div className="text-slate-500">{r.date}</div>
+                    </div>
+                    <span className={"rounded-full px-2 py-0.5 text-[10px] font-semibold " + (r.status === "ASSINADO" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800")}>
                       {r.status}
                     </span>
-                  </div>
-                  <div className="text-xs text-slate-600 mt-1">
-                    {r.date.split("-").reverse().join("/")}
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-3">
-                    <span>{eff} operários</span>
-                    <span>{r.activities.length} ativ.</span>
-                    <span>{r.photos.length} fotos</span>
-                  </div>
-                </button>
-              );
-            })
-          )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Editor */}
-        {selected ? (
-          <div className="lg:col-span-9 space-y-4">
-            {/* Top Bar */}
-            <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="text-sm font-bold text-slate-900">
-                  RDO Nº {String(selected.number).padStart(3, "0")}
-                </div>
+        {selected && (
+          <div className="space-y-4 lg:col-span-9">
+            {/* Cabeçalho, Clima e Condição */}
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-4 dark:border-slate-800 dark:bg-slate-900">
+              <div>
+                <label className="text-xs font-semibold text-slate-500">Data</label>
                 <input
                   type="date"
+                  disabled={isLocked}
                   value={selected.date}
                   onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, date: e.target.value }))}
-                  className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                 />
-                <button
-                  onClick={() =>
-                    updateRdo(selected.id, (r) => ({
-                      ...r,
-                      status: r.status === "ASSINADO" ? "RASCUNHO" : "ASSINADO",
-                    }))
-                  }
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${
-                    selected.status === "ASSINADO"
-                      ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-                      : "bg-amber-50 text-amber-700 border-amber-300"
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  {selected.status === "ASSINADO" ? "Assinado" : "Marcar como Assinado"}
-                </button>
               </div>
-              <button
-                onClick={() => handleDeleteRdo(selected.id)}
-                className="text-xs text-red-600 hover:text-red-700 flex items-center gap-1"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Excluir RDO
-              </button>
+              <div>
+                <label className="text-xs font-semibold text-slate-500">Clima Manhã</label>
+                <select
+                  disabled={isLocked}
+                  value={selected.weatherMorning}
+                  onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, weatherMorning: e.target.value as WeatherCondition }))}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                >
+                  {WEATHER_OPTIONS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-500">Clima Tarde</label>
+                <select
+                  disabled={isLocked}
+                  value={selected.weatherAfternoon}
+                  onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, weatherAfternoon: e.target.value as WeatherCondition }))}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                >
+                  {WEATHER_OPTIONS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-500">Condição de Trabalho</label>
+                <select
+                  disabled={isLocked}
+                  value={selected.workCondition || "NORMAL"}
+                  onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, workCondition: e.target.value as "NORMAL" | "PARCIAL" | "PARALISADA" }))}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="NORMAL">Normal</option>
+                  <option value="PARCIAL">Parcial</option>
+                  <option value="PARALISADA">Paralisada</option>
+                </select>
+              </div>
             </div>
 
-            {/* Weather */}
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">
-                Condições Climáticas por Turno
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {(
-                  [
-                    ["weatherMorning", "Manhã"],
-                    ["weatherAfternoon", "Tarde"],
-                    ["weatherNight", "Noite"],
-                  ] as const
-                ).map(([field, label]) => (
-                  <div key={field}>
-                    <div className="text-xs font-semibold text-slate-600 mb-1.5">{label}</div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {WEATHER_OPTIONS.map((opt) => {
-                        const Icon = opt.icon;
-                        const active = selected[field] === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            onClick={() => updateRdo(selected.id, (r) => ({ ...r, [field]: opt.value }))}
-                            className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                              active ? opt.activeClass : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
-                            }`}
-                          >
-                            <Icon className="w-3.5 h-3.5" />
-                            {opt.label}
-                          </button>
-                        );
-                      })}
+            {/* Serviços Executados ligados ao Orçamento e Cronograma */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold">Serviços Executados ({selected.activities.length})</h2>
+                <div className="flex items-center gap-2">
+                  {canWrite && scheduleTasks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleApplyToSchedule}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+                    >
+                      <CalendarClock className="h-3.5 w-3.5" /> Aplicar % ao Cronograma
+                    </button>
+                  )}
+                  {!isLocked && (
+                    <button
+                      type="button"
+                      onClick={() => updateRdo(selected.id, (r) => ({
+                        ...r,
+                        activities: [...r.activities, { id: "act-" + Date.now(), description: "", progressNote: "", percentDay: 0 }],
+                      }))}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold hover:bg-slate-200 dark:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Adicionar Serviço
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="space-y-2">
+                {selected.activities.map((a) => (
+                  <div key={a.id} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5 md:grid-cols-12 dark:border-slate-800 dark:bg-slate-800/40">
+                    <input
+                      disabled={isLocked}
+                      placeholder="Descrição do serviço executado..."
+                      value={a.description}
+                      onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, activities: r.activities.map((x) => x.id === a.id ? { ...x, description: e.target.value } : x) }))}
+                      className="rounded border border-slate-300 px-2 py-1 text-xs md:col-span-4 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <select
+                      disabled={isLocked}
+                      value={a.budgetItemId || ""}
+                      onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, activities: r.activities.map((x) => x.id === a.id ? { ...x, budgetItemId: e.target.value || null } : x) }))}
+                      className="rounded border border-slate-300 px-2 py-1 text-xs md:col-span-3 dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <option value="">Item do orçamento (opcional)</option>
+                      {budgetItems.map((bi) => <option key={bi.id} value={bi.id}>{bi.label}</option>)}
+                    </select>
+                    <select
+                      disabled={isLocked}
+                      value={a.scheduleTaskId || ""}
+                      onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, activities: r.activities.map((x) => x.id === a.id ? { ...x, scheduleTaskId: e.target.value || null } : x) }))}
+                      className="rounded border border-slate-300 px-2 py-1 text-xs md:col-span-3 dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <option value="">Tarefa cronograma (opcional)</option>
+                      {scheduleTasks.map((t) => <option key={t.id} value={t.id}>{t.wbs} {t.name}</option>)}
+                    </select>
+                    <div className="flex items-center gap-1 md:col-span-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        disabled={isLocked}
+                        value={a.percentDay ?? 0}
+                        onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, activities: r.activities.map((x) => x.id === a.id ? { ...x, percentDay: Number(e.target.value) || 0 } : x) }))}
+                        title="% executado no dia"
+                        className="w-16 rounded border border-slate-300 px-2 py-1 text-right text-xs font-mono dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <span className="text-xs text-slate-400">%</span>
+                      {!isLocked && (
+                        <button type="button" onClick={() => updateRdo(selected.id, (r) => ({ ...r, activities: r.activities.filter((x) => x.id !== a.id) }))} className="ml-auto text-red-500">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            {/* Workforce & Equipment */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Workforce */}
-              <div className="bg-white rounded-xl border border-slate-200 p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                    <Users className="w-4 h-4 text-blue-600" />
-                    Efetivo ({totalOwn + totalOut} — {totalOwn} próp. / {totalOut} terc.)
-                  </h3>
-                  <button
-                    onClick={() =>
-                      updateRdo(selected.id, (r) => ({
-                        ...r,
-                        workforce: [
-                          ...r.workforce,
-                          { id: `wf-${Date.now()}`, role: "Nova Função", ownCount: 1, outsourcedCount: 0 },
-                        ],
-                      }))
-                    }
-                    className="text-xs text-blue-600 font-semibold hover:underline flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Função
-                  </button>
+            {/* Equipes e Equipamentos */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-sm font-bold">Equipes & Horas</h2>
+                  {!isLocked && (
+                    <button
+                      type="button"
+                      onClick={() => updateRdo(selected.id, (r) => ({ ...r, workforce: [...r.workforce, { id: "wf-" + Date.now(), role: "Servente", ownCount: 1, outsourcedCount: 0, hours: 8 }] }))}
+                      className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold dark:bg-slate-800"
+                    >+ Função</button>
+                  )}
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   {selected.workforce.map((w) => (
-                    <div key={w.id} className="grid grid-cols-[1fr_56px_56px_24px] gap-1.5 items-center text-xs">
-                      <input
-                        value={w.role}
-                        onChange={(e) =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            workforce: r.workforce.map((x) => (x.id === w.id ? { ...x, role: e.target.value } : x)),
-                          }))
-                        }
-                        className="border border-slate-200 rounded px-2 py-1"
-                        placeholder="Função"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={w.ownCount}
-                        onChange={(e) =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            workforce: r.workforce.map((x) =>
-                              x.id === w.id ? { ...x, ownCount: Math.max(0, parseInt(e.target.value, 10) || 0) } : x
-                            ),
-                          }))
-                        }
-                        className="border border-slate-200 rounded px-1.5 py-1 text-center"
-                        title="Própria"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={w.outsourcedCount}
-                        onChange={(e) =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            workforce: r.workforce.map((x) =>
-                              x.id === w.id ? { ...x, outsourcedCount: Math.max(0, parseInt(e.target.value, 10) || 0) } : x
-                            ),
-                          }))
-                        }
-                        className="border border-slate-200 rounded px-1.5 py-1 text-center"
-                        title="Terceirizada"
-                      />
-                      <button
-                        onClick={() =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            workforce: r.workforce.filter((x) => x.id !== w.id),
-                          }))
-                        }
-                        className="text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    <div key={w.id} className="flex items-center gap-1.5 text-xs">
+                      <input disabled={isLocked} value={w.role} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, workforce: r.workforce.map((x) => x.id === w.id ? { ...x, role: e.target.value } : x) }))} className="flex-1 rounded border border-slate-300 px-2 py-1 dark:border-slate-700 dark:bg-slate-800" />
+                      <input type="number" min={0} disabled={isLocked} value={w.ownCount} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, workforce: r.workforce.map((x) => x.id === w.id ? { ...x, ownCount: Number(e.target.value) || 0 } : x) }))} title="Qtd." className="w-14 rounded border border-slate-300 px-1.5 py-1 text-right dark:border-slate-700 dark:bg-slate-800" />
+                      <input type="number" min={0} max={24} disabled={isLocked} value={w.hours ?? 8} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, workforce: r.workforce.map((x) => x.id === w.id ? { ...x, hours: Number(e.target.value) || 0 } : x) }))} title="Horas" className="w-14 rounded border border-slate-300 px-1.5 py-1 text-right dark:border-slate-700 dark:bg-slate-800" />
+                      <span className="text-slate-400">h</span>
+                      {!isLocked && <button type="button" onClick={() => updateRdo(selected.id, (r) => ({ ...r, workforce: r.workforce.filter((x) => x.id !== w.id) }))} className="text-red-500"><Trash2 className="h-3.5 w-3.5" /></button>}
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Equipment */}
-              <div className="bg-white rounded-xl border border-slate-200 p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                    <Wrench className="w-4 h-4 text-slate-600" />
-                    Equipamentos em Obra ({selected.equipment.length})
-                  </h3>
-                  <button
-                    onClick={() =>
-                      updateRdo(selected.id, (r) => ({
-                        ...r,
-                        equipment: [
-                          ...r.equipment,
-                          { id: `eq-${Date.now()}`, name: "Equipamento", quantity: 1, status: "OPERANDO" },
-                        ],
-                      }))
-                    }
-                    className="text-xs text-blue-600 font-semibold hover:underline flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Equip.
-                  </button>
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-sm font-bold">Equipamentos</h2>
+                  {!isLocked && (
+                    <button
+                      type="button"
+                      onClick={() => updateRdo(selected.id, (r) => ({ ...r, equipment: [...r.equipment, { id: "eq-" + Date.now(), name: "Betoneira", quantity: 1, status: "OPERANDO" }] }))}
+                      className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold dark:bg-slate-800"
+                    >+ Equip.</button>
+                  )}
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   {selected.equipment.map((eq) => (
-                    <div key={eq.id} className="grid grid-cols-[1fr_48px_96px_24px] gap-1.5 items-center text-xs">
-                      <input
-                        value={eq.name}
-                        onChange={(e) =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            equipment: r.equipment.map((x) => (x.id === eq.id ? { ...x, name: e.target.value } : x)),
-                          }))
-                        }
-                        className="border border-slate-200 rounded px-2 py-1"
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        value={eq.quantity}
-                        onChange={(e) =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            equipment: r.equipment.map((x) =>
-                              x.id === eq.id ? { ...x, quantity: Math.max(1, parseInt(e.target.value, 10) || 1) } : x
-                            ),
-                          }))
-                        }
-                        className="border border-slate-200 rounded px-1.5 py-1 text-center"
-                      />
-                      <select
-                        value={eq.status}
-                        onChange={(e) =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            equipment: r.equipment.map((x) =>
-                              x.id === eq.id ? { ...x, status: e.target.value as typeof eq.status } : x
-                            ),
-                          }))
-                        }
-                        className="border border-slate-200 rounded px-1 py-1 bg-white text-[11px]"
-                      >
+                    <div key={eq.id} className="flex items-center gap-1.5 text-xs">
+                      <input disabled={isLocked} value={eq.name} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, equipment: r.equipment.map((x) => x.id === eq.id ? { ...x, name: e.target.value } : x) }))} className="flex-1 rounded border border-slate-300 px-2 py-1 dark:border-slate-700 dark:bg-slate-800" />
+                      <input type="number" min={1} disabled={isLocked} value={eq.quantity} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, equipment: r.equipment.map((x) => x.id === eq.id ? { ...x, quantity: Number(e.target.value) || 1 } : x) }))} className="w-14 rounded border border-slate-300 px-1.5 py-1 text-right dark:border-slate-700 dark:bg-slate-800" />
+                      <select disabled={isLocked} value={eq.status} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, equipment: r.equipment.map((x) => x.id === eq.id ? { ...x, status: e.target.value as "OPERANDO" | "PARADO" | "MANUTENCAO" } : x) }))} className="rounded border border-slate-300 px-1.5 py-1 dark:border-slate-700 dark:bg-slate-800">
                         <option value="OPERANDO">Operando</option>
                         <option value="PARADO">Parado</option>
                         <option value="MANUTENCAO">Manutenção</option>
                       </select>
-                      <button
-                        onClick={() =>
-                          updateRdo(selected.id, (r) => ({
-                            ...r,
-                            equipment: r.equipment.filter((x) => x.id !== eq.id),
-                          }))
-                        }
-                        className="text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {!isLocked && <button type="button" onClick={() => updateRdo(selected.id, (r) => ({ ...r, equipment: r.equipment.filter((x) => x.id !== eq.id) }))} className="text-red-500"><Trash2 className="h-3.5 w-3.5" /></button>}
                     </div>
                   ))}
-                  {selected.equipment.length === 0 && (
-                    <div className="text-xs text-slate-400 py-2">Nenhum equipamento listado.</div>
-                  )}
                 </div>
               </div>
             </div>
 
-            {/* Activities linked to EAP */}
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                  Atividades Executadas (Vinculadas à EAP)
-                </h3>
-                <button
-                  onClick={() =>
-                    updateRdo(selected.id, (r) => ({
+            {/* Localização (Leaflet + OpenStreetMap) */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <RdoMapPicker
+                location={selected.location}
+                disabled={isLocked}
+                onChange={(loc) => updateRdo(selected.id, (r) => ({ ...r, location: loc }))}
+              />
+            </div>
+
+            {/* Ocorrências Estruturadas & Observações */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-1.5 text-sm font-bold"><AlertTriangle className="h-4 w-4 text-amber-500" /> Ocorrências</h2>
+                {!isLocked && (
+                  <button
+                    type="button"
+                    onClick={() => updateRdo(selected.id, (r) => ({
                       ...r,
-                      activities: [
-                        ...r.activities,
-                        { id: `act-${Date.now()}`, stageId: activeBudget.stages[0]?.id ?? null, description: "", progressNote: "" },
-                      ],
-                    }))
-                  }
-                  className="text-xs text-blue-600 font-semibold hover:underline flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Atividade
-                </button>
+                      structuredOccurrences: [...(r.structuredOccurrences ?? []), { id: "occ-" + Date.now(), type: "OUTRO", severity: "MEDIA", description: "" }],
+                    }))}
+                    className="rounded bg-slate-100 px-2.5 py-1 text-xs font-semibold dark:bg-slate-800"
+                  >+ Ocorrência</button>
+                )}
               </div>
-              <div className="space-y-2">
-                {selected.activities.map((a) => (
-                  <div key={a.id} className="grid grid-cols-1 md:grid-cols-[200px_1fr_140px_24px] gap-2 items-center text-xs">
-                    <select
-                      value={a.stageId ?? ""}
-                      onChange={(e) =>
-                        updateRdo(selected.id, (r) => ({
-                          ...r,
-                          activities: r.activities.map((x) =>
-                            x.id === a.id ? { ...x, stageId: e.target.value || null } : x
-                          ),
-                        }))
-                      }
-                      className="border border-slate-200 rounded px-2 py-1.5 bg-white"
-                    >
-                      <option value="">Geral / Canteiro</option>
-                      {activeBudget.stages.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.name}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={a.description}
-                      onChange={(e) =>
-                        updateRdo(selected.id, (r) => ({
-                          ...r,
-                          activities: r.activities.map((x) => (x.id === a.id ? { ...x, description: e.target.value } : x)),
-                        }))
-                      }
-                      placeholder="Descrição da atividade executada no dia..."
-                      className="border border-slate-200 rounded px-2.5 py-1.5"
-                    />
-                    <input
-                      value={a.progressNote ?? ""}
-                      onChange={(e) =>
-                        updateRdo(selected.id, (r) => ({
-                          ...r,
-                          activities: r.activities.map((x) => (x.id === a.id ? { ...x, progressNote: e.target.value } : x)),
-                        }))
-                      }
-                      placeholder="Avanço (ex: 60%)"
-                      className="border border-slate-200 rounded px-2 py-1.5"
-                    />
-                    <button
-                      onClick={() =>
-                        updateRdo(selected.id, (r) => ({
-                          ...r,
-                          activities: r.activities.filter((x) => x.id !== a.id),
-                        }))
-                      }
-                      className="text-slate-400 hover:text-red-600"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Occurrences & Inspection */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-white rounded-xl border border-slate-200 p-4">
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Ocorrências / Impedimentos
-                </label>
-                <textarea
-                  rows={3}
-                  value={selected.occurrences}
-                  onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, occurrences: e.target.value }))}
-                  placeholder="Chuvas, atrasos de entrega, acidentes, DDS..."
-                  className="w-full text-xs border border-slate-200 rounded-lg p-2.5 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-4">
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Observações da Fiscalização
-                </label>
-                <textarea
-                  rows={3}
-                  value={selected.inspectionNotes}
-                  onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, inspectionNotes: e.target.value }))}
-                  placeholder="Anotações da fiscalização / contratante..."
-                  className="w-full text-xs border border-slate-200 rounded-lg p-2.5 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
-            </div>
-
-            {/* Photos */}
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <Camera className="w-4 h-4 text-blue-600" />
-                  Registro Fotográfico ({selected.photos.length})
-                </h3>
-                <label className="px-3 py-1.5 text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer flex items-center gap-1.5">
-                  <Plus className="w-3.5 h-3.5" />
-                  Anexar Fotos
-                  <input type="file" accept="image/*" multiple onChange={handlePhotoUpload} className="hidden" />
-                </label>
-              </div>
-              {photoStatus && (
-                <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs text-blue-800">{photoStatus}</div>
-              )}
-              {selected.photos.length === 0 ? (
-                <div className="text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg p-5 text-center">
-                  Nenhuma foto anexada neste RDO. As imagens anexadas são compactadas e incluídas automaticamente no PDF.
+              {(selected.structuredOccurrences ?? []).map((o) => (
+                <div key={o.id} className="flex flex-wrap items-center gap-2 text-xs">
+                  <select disabled={isLocked} value={o.type} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, structuredOccurrences: (r.structuredOccurrences ?? []).map((x) => x.id === o.id ? { ...x, type: e.target.value as RdoOccurrenceType } : x) }))} className="rounded border border-slate-300 px-2 py-1 dark:border-slate-700 dark:bg-slate-800">
+                    <option value="SEGURANCA">Segurança</option>
+                    <option value="CLIMA">Clima</option>
+                    <option value="MATERIAL">Material</option>
+                    <option value="EQUIPAMENTO">Equipamento</option>
+                    <option value="QUALIDADE">Qualidade</option>
+                    <option value="OUTRO">Outro</option>
+                  </select>
+                  <select disabled={isLocked} value={o.severity} onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, structuredOccurrences: (r.structuredOccurrences ?? []).map((x) => x.id === o.id ? { ...x, severity: e.target.value as RdoOccurrenceSeverity } : x) }))} className="rounded border border-slate-300 px-2 py-1 dark:border-slate-700 dark:bg-slate-800">
+                    <option value="BAIXA">Baixa</option>
+                    <option value="MEDIA">Média</option>
+                    <option value="ALTA">Alta</option>
+                  </select>
+                  <input disabled={isLocked} value={o.description} placeholder="Descreva a ocorrência..." onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, structuredOccurrences: (r.structuredOccurrences ?? []).map((x) => x.id === o.id ? { ...x, description: e.target.value } : x) }))} className="flex-1 min-w-[200px] rounded border border-slate-300 px-2 py-1 dark:border-slate-700 dark:bg-slate-800" />
+                  {!isLocked && <button type="button" onClick={() => updateRdo(selected.id, (r) => ({ ...r, structuredOccurrences: (r.structuredOccurrences ?? []).filter((x) => x.id !== o.id) }))} className="text-red-500"><Trash2 className="h-3.5 w-3.5" /></button>}
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                  {selected.photos.map((ph) => (
-                    <div key={ph.id} className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
-                      <div className="relative">
-                        <img src={ph.dataUrl} alt={ph.caption} className="w-full h-36 object-cover" />
-                        <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1">
-                          {ph.sizeBytes ? (
-                            <span className="rounded bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-white">
-                              {formatFileSize(ph.sizeBytes)}
-                              {ph.reductionPercent && ph.reductionPercent > 0 ? ` (-${ph.reductionPercent}%)` : ""}
-                            </span>
-                          ) : null}
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              ph.cloudAssetId ? "bg-emerald-600/90 text-white" : "bg-slate-800/75 text-slate-100"
-                            }`}
-                          >
-                            {ph.cloudAssetId ? "Nuvem" : "Local"}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="p-2 flex items-center gap-1.5">
-                        <input
-                          value={ph.caption}
-                          onChange={(e) =>
-                            updateRdo(selected.id, (r) => ({
-                              ...r,
-                              photos: r.photos.map((x) => (x.id === ph.id ? { ...x, caption: e.target.value } : x)),
-                            }))
-                          }
-                          placeholder="Legenda da foto..."
-                          className="flex-1 text-xs border border-slate-200 rounded px-2 py-1 bg-white"
-                        />
-                        <button
-                          onClick={() => {
-                            if (ph.cloudAssetId && apiConfig.baseUrl && saas.cloudSession?.accessToken) {
-                              void deleteMedia(apiConfig.baseUrl, saas.cloudSession.accessToken, ph.cloudAssetId).catch(() => {});
-                            }
-                            updateRdo(selected.id, (r) => ({
-                              ...r,
-                              photos: r.photos.filter((x) => x.id !== ph.id),
-                            }));
-                          }}
-                          className="text-slate-400 hover:text-red-600 p-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+              ))}
+              <textarea
+                disabled={isLocked}
+                rows={2}
+                placeholder="Observações gerais e notas de fiscalização..."
+                value={selected.inspectionNotes}
+                onChange={(e) => updateRdo(selected.id, (r) => ({ ...r, inspectionNotes: e.target.value }))}
+                className="w-full rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            {/* Fotos */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-1.5 text-sm font-bold"><Camera className="h-4 w-4 text-blue-600" /> Fotos da Obra ({selected.photos.length})</h2>
+                {!isLocked && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700">
+                    <Camera className="h-3.5 w-3.5" /> Adicionar Fotos
+                    <input type="file" accept="image/*" multiple className="hidden" onChange={handlePhotoUpload} />
+                  </label>
+                )}
+              </div>
+              {photoStatus && <p className="mb-2 text-xs text-blue-600">{photoStatus}</p>}
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {selected.photos.map((p) => {
+                  const src = p.dataUrl || hydratedPhotos[p.id] || p.thumbnailDataUrl || "";
+                  return (
+                    <div key={p.id} className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+                      {src ? (
+                        <img src={src} alt={p.caption} className="h-28 w-full object-cover" />
+                      ) : (
+                        <div className="flex h-28 items-center justify-center bg-slate-100 text-[11px] text-slate-400 dark:bg-slate-800">Foto local (outro dispositivo)</div>
+                      )}
+                      <div className="flex items-center justify-between p-1.5 text-[11px]">
+                        <span className="truncate">{p.caption} {p.sizeBytes ? "(" + formatFileSize(p.sizeBytes) + ")" : ""}</span>
+                        {!isLocked && <button type="button" onClick={() => handleDeletePhoto(p.id)} className="text-red-500"><Trash2 className="h-3 w-3" /></button>}
                       </div>
                     </div>
-                  ))}
-                </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Assinatura / Aprovação Simples */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="text-xs">
+                {selected.status === "ASSINADO" ? (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                    <CheckCircle2 className="h-4 w-4" /> Assinado por {selected.approvedBy || activeBudget.responsavelTecnico || "Responsável"} em {(selected.approvedAt || selected.createdAt).slice(0, 10)}
+                  </span>
+                ) : (
+                  <span className="text-slate-500">RDO em rascunho. Ao assinar, o registro fica bloqueado contra edições.</span>
+                )}
+              </div>
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => updateRdo(selected.id, (r) => r.status === "ASSINADO"
+                    ? { ...r, status: "RASCUNHO" }
+                    : { ...r, status: "ASSINADO", approvedBy: activeBudget.responsavelTecnico || "Responsável Técnico", approvedAt: new Date().toISOString() }
+                  )}
+                  className={"rounded-lg px-3 py-1.5 text-xs font-semibold " + (selected.status === "ASSINADO" ? "border border-slate-300 text-slate-600" : "bg-emerald-600 text-white hover:bg-emerald-700")}
+                >
+                  {selected.status === "ASSINADO" ? "Reabrir Rascunho" : "Assinar / Aprovar RDO"}
+                </button>
               )}
             </div>
           </div>
-        ) : null}
+        )}
       </div>
     </div>
   );

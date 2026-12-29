@@ -34,6 +34,7 @@ interface MsProjectGanttTabProps {
   zoom: GanttZoom;
   showCriticalPath: boolean;
   showBaseline: boolean;
+  rdoDatesByTask?: Record<string, string[]>;
   onUpdateTask: (taskId: string, updater: (t: MsProjectTask) => MsProjectTask) => void;
   onMoveTask: (taskId: string, direction: "up" | "down") => void;
   onDeleteTask: (taskId: string) => void;
@@ -58,6 +59,7 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
   zoom,
   showCriticalPath,
   showBaseline,
+  rdoDatesByTask,
   onUpdateTask,
   onMoveTask,
   onDeleteTask,
@@ -505,6 +507,14 @@ export const MsProjectGanttTab: React.FC<MsProjectGanttTabProps> = ({
                             <Diamond className="h-3 w-3 shrink-0 fill-amber-500 text-amber-600" />
                           ) : null}
 
+                          {rdoDatesByTask?.[ct.task.id]?.length ? (
+                            <span
+                              title={"Dias com RDO: " + rdoDatesByTask[ct.task.id].join(", ")}
+                              className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-bold text-emerald-700"
+                            >
+                              RDO {rdoDatesByTask[ct.task.id].length}d
+                            </span>
+                          ) : null}
                           <input
                             type="text"
                             value={ct.task.name}

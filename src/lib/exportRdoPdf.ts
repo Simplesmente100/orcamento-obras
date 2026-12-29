@@ -1,249 +1,175 @@
-import { jsPDF } from "jspdf";
+import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import type { Budget, CompanySettings, RdoEntry, WeatherCondition } from "../types";
+import type { Budget, CompanySettings, RdoEntry } from "../types";
+import { loadRdoPhotoFromIdb } from "./rdoPhotoStore";
 
-const BRAND_RGB: [number, number, number] = [15, 23, 42];
-const ACCENT_RGB: [number, number, number] = [37, 99, 235];
-const LIGHT_BG: [number, number, number] = [241, 245, 249];
-
-const WEATHER_LABELS: Record<WeatherCondition, string> = {
+const WEATHER_LABEL: Record<string, string> = {
   SOL: "Sol / Bom",
   NUBLADO: "Nublado",
   CHUVA: "Chuva",
   IMPRATICAVEL: "Impraticável",
 };
 
-function drawRdoHeader(
-  doc: jsPDF,
-  budget: Budget,
-  company: CompanySettings,
-  subtitle: string
-): number {
-  const pageW = doc.internal.pageSize.getWidth();
-  const margin = 12;
-  let textStartX = margin;
+const WORK_COND_LABEL: Record<string, string> = {
+  NORMAL: "Normal",
+  PARCIAL: "Parcial",
+  PARALISADA: "Paralisada",
+};
 
-  if (company.logoDataUrl && company.logoDataUrl.startsWith("data:image/")) {
-    try {
-      const imgType = company.logoDataUrl.includes("image/png") ? "PNG" : "JPEG";
-      doc.addImage(company.logoDataUrl, imgType, margin, 9, 18, 12);
-      textStartX = margin + 21;
-    } catch {
-      // ignore invalid image
+export async function buildRdoPdfDoc(
+  budget: Budget,
+  rdo: RdoEntry,
+  company?: CompanySettings
+): Promise<jsPDF> {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  doc.setFillColor(29, 78, 216);
+  doc.rect(0, 0, pageWidth, 24, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text("RELATÓRIO DIÁRIO DE OBRA (RDO) Nº " + rdo.number, 14, 11);
+  doc.setFontSize(9);
+  doc.text((company?.razaoSocial || "OrçaObras Pro") + " • Data: " + rdo.date + " • Status: " + rdo.status, 14, 18);
+
+  doc.setTextColor(15, 23, 42);
+  let y = 31;
+  doc.setFontSize(9.5);
+  doc.text("Obra: " + budget.name + " (" + budget.city + "/" + budget.uf + ")", 14, y); y += 5;
+  doc.text("Cliente: " + (budget.client || "-") + " | RT: " + (budget.responsavelTecnico || "-") + " (" + (budget.creaCau || "-") + ")", 14, y); y += 5;
+  doc.text(
+    "Clima — Manhã: " + (WEATHER_LABEL[rdo.weatherMorning] || rdo.weatherMorning) +
+      " | Tarde: " + (WEATHER_LABEL[rdo.weatherAfternoon] || rdo.weatherAfternoon) +
+      " | Condição de Trabalho: " + (WORK_COND_LABEL[rdo.workCondition || "NORMAL"] || "Normal"),
+    14, y
+  );
+  y += 5;
+
+  if (rdo.location) {
+    doc.setDrawColor(148, 163, 184);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(14, y, pageWidth - 28, 11, 2, 2, "FD");
+    doc.setFontSize(8.5);
+    doc.text(
+      "Localização (" + (rdo.location.source || "GPS") + "): Lat " + rdo.location.lat.toFixed(6) +
+        ", Lng " + rdo.location.lng.toFixed(6) +
+        (rdo.location.address ? " — " + rdo.location.address : ""),
+      17, y + 6.5
+    );
+    y += 15;
+  } else {
+    y += 2;
+  }
+
+  // Equipes
+  if (rdo.workforce.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      head: [["Função / Equipe", "Próprios", "Terceirizados", "Horas", "Total Pessoas"]],
+      body: rdo.workforce.map((w) => [
+        w.role, String(w.ownCount), String(w.outsourcedCount), String(w.hours ?? 8) + "h", String(w.ownCount + w.outsourcedCount),
+      ]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [30, 64, 175] },
+    });
+    y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y) + 5;
+  }
+
+  // Equipamentos
+  if (rdo.equipment.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      head: [["Equipamento", "Quantidade", "Status"]],
+      body: rdo.equipment.map((eq) => [eq.name, String(eq.quantity), eq.status]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [51, 65, 85] },
+    });
+    y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y) + 5;
+  }
+
+  // Serviços Executados
+  if (rdo.activities.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      head: [["Serviço Executado", "% do Dia", "Observação / Avanço"]],
+      body: rdo.activities.map((a) => [
+        a.description,
+        a.percentDay ? a.percentDay + "%" : "-",
+        a.progressNote || "-",
+      ]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [15, 118, 110] },
+    });
+    y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y) + 5;
+  }
+
+  // Ocorrências estruturadas + texto
+  if ((rdo.structuredOccurrences ?? []).length > 0) {
+    autoTable(doc, {
+      startY: y,
+      head: [["Tipo", "Gravidade", "Descrição da Ocorrência"]],
+      body: (rdo.structuredOccurrences ?? []).map((o) => [o.type, o.severity, o.description]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [180, 83, 9] },
+    });
+    y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y) + 5;
+  }
+
+  if (rdo.occurrences || rdo.inspectionNotes) {
+    doc.setFontSize(8.5);
+    if (rdo.occurrences) {
+      doc.text("Ocorrências Gerais: " + rdo.occurrences.slice(0, 220), 14, y);
+      y += 6;
+    }
+    if (rdo.inspectionNotes) {
+      doc.text("Observações / Fiscalização: " + rdo.inspectionNotes.slice(0, 220), 14, y);
+      y += 6;
     }
   }
 
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(10);
-  doc.setTextColor(...BRAND_RGB);
-  doc.text(company.razaoSocial || "OrçaObras Pro Engenharia", textStartX, 13);
+  // Fotos (carregando do IndexedDB quando necessário)
+  if (rdo.photos.length > 0) {
+    if (y > 220) { doc.addPage(); y = 18; }
+    doc.setFontSize(10);
+    doc.text("Registro Fotográfico (" + rdo.photos.length + ")", 14, y);
+    y += 4;
+    let col = 0;
+    for (const photo of rdo.photos) {
+      const src = photo.dataUrl || (await loadRdoPhotoFromIdb(photo.id)) || photo.thumbnailDataUrl || "";
+      if (!src || !src.startsWith("data:image/")) continue;
+      const x = col === 0 ? 14 : 108;
+      if (y > 235) { doc.addPage(); y = 18; col = 0; }
+      try {
+        const fmt = src.includes("image/png") ? "PNG" : "JPEG";
+        doc.addImage(src, fmt, x, y, 86, 52);
+      } catch {
+        // ignore malformed image data in tests
+      }
+      doc.setFontSize(7.5);
+      doc.text((photo.caption || "Foto").slice(0, 48), x, y + 56);
+      if (col === 1) { col = 0; y += 62; } else { col = 1; }
+    }
+    if (col === 1) y += 62;
+  }
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(71, 85, 105);
-  doc.text(
-    `CNPJ: ${company.cnpj || "—"}  |  RT: ${company.responsavelTecnico || budget.responsavelTecnico || "—"} (${company.creaCau || budget.creaCau || "—"})`,
-    textStartX,
-    17.5
-  );
-  doc.text(`Obra: ${budget.name}  |  Cliente: ${budget.client || "—"}`, textStartX, 21.5);
+  // Assinatura / Aprovação
+  if (y > 255) { doc.addPage(); y = 20; }
+  y += 6;
+  doc.setDrawColor(100, 116, 139);
+  doc.line(14, y + 10, 95, y + 10);
+  doc.line(115, y + 10, 196, y + 10);
+  doc.setFontSize(8);
+  doc.text("Responsável Técnico: " + (rdo.approvedBy || budget.responsavelTecnico || "__________________"), 14, y + 15);
+  doc.text("Fiscalização / Contratante" + (rdo.approvedAt ? " • Aprovado em " + rdo.approvedAt.slice(0, 10) : ""), 115, y + 15);
 
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.setTextColor(...ACCENT_RGB);
-  doc.text(subtitle, pageW - margin, 13, { align: "right" });
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(`Emissão: ${new Date().toLocaleDateString("pt-BR")}`, pageW - margin, 18, { align: "right" });
-
-  doc.setDrawColor(203, 213, 225);
-  doc.setLineWidth(0.35);
-  doc.line(margin, 24.5, pageW - margin, 24.5);
-
-  return 29;
+  return doc;
 }
 
-export function exportRdoToPdf(
+export async function exportRdoToPdf(
   budget: Budget,
-  company: CompanySettings,
-  entries: RdoEntry[],
-  fileLabel?: string
-): void {
-  if (entries.length === 0) return;
-
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const stageMap = new Map(budget.stages.map((s) => [s.id, s.name]));
-  const margin = 12;
-  const pageW = doc.internal.pageSize.getWidth();
-  const pageH = doc.internal.pageSize.getHeight();
-
-  entries.forEach((rdo, idx) => {
-    if (idx > 0) doc.addPage();
-    let y = drawRdoHeader(
-      doc,
-      budget,
-      company,
-      `RDO Nº ${String(rdo.number).padStart(3, "0")} — ${rdo.date.split("-").reverse().join("/")}`
-    );
-
-    // Weather & Status bar
-    autoTable(doc, {
-      startY: y,
-      margin: { left: margin, right: margin },
-      theme: "grid",
-      headStyles: { fillColor: BRAND_RGB, fontSize: 8 },
-      bodyStyles: { fontSize: 8 },
-      head: [["Clima Manhã", "Clima Tarde", "Clima Noite", "Status RDO"]],
-      body: [[
-        WEATHER_LABELS[rdo.weatherMorning],
-        WEATHER_LABELS[rdo.weatherAfternoon],
-        WEATHER_LABELS[rdo.weatherNight],
-        rdo.status === "ASSINADO" ? "ASSINADO" : "RASCUNHO",
-      ]],
-    });
-    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
-
-    // Workforce
-    const totalOwn = rdo.workforce.reduce((s, w) => s + w.ownCount, 0);
-    const totalOut = rdo.workforce.reduce((s, w) => s + w.outsourcedCount, 0);
-    autoTable(doc, {
-      startY: y,
-      margin: { left: margin, right: margin },
-      theme: "striped",
-      headStyles: { fillColor: ACCENT_RGB, fontSize: 8 },
-      bodyStyles: { fontSize: 8 },
-      head: [["Efetivo de Mão de Obra (Função)", "Própria", "Terceirizada", "Total"]],
-      body: [
-        ...rdo.workforce.map((w) => [
-          w.role,
-          String(w.ownCount),
-          String(w.outsourcedCount),
-          String(w.ownCount + w.outsourcedCount),
-        ]),
-        ["TOTAL EFETIVO EM OBRA", String(totalOwn), String(totalOut), String(totalOwn + totalOut)],
-      ],
-    });
-    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
-
-    // Equipment
-    if (rdo.equipment.length > 0) {
-      autoTable(doc, {
-        startY: y,
-        margin: { left: margin, right: margin },
-        theme: "striped",
-        headStyles: { fillColor: [51, 65, 85], fontSize: 8 },
-        bodyStyles: { fontSize: 8 },
-        head: [["Equipamento / Maquinário", "Quantidade", "Situação"]],
-        body: rdo.equipment.map((e) => [e.name, String(e.quantity), e.status]),
-      });
-      y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
-    }
-
-    // Activities
-    autoTable(doc, {
-      startY: y,
-      margin: { left: margin, right: margin },
-      theme: "grid",
-      headStyles: { fillColor: BRAND_RGB, fontSize: 8 },
-      bodyStyles: { fontSize: 8 },
-      head: [["Etapa EAP", "Atividades Executadas", "Avanço / Observação"]],
-      body:
-        rdo.activities.length > 0
-          ? rdo.activities.map((a) => [
-              a.stageId ? stageMap.get(a.stageId) ?? "—" : "Geral",
-              a.description,
-              a.progressNote || "—",
-            ])
-          : [["—", "Nenhuma atividade registrada.", "—"]],
-    });
-    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
-
-    // Occurrences & Inspection
-    autoTable(doc, {
-      startY: y,
-      margin: { left: margin, right: margin },
-      theme: "grid",
-      headStyles: { fillColor: LIGHT_BG, textColor: BRAND_RGB, fontSize: 8 },
-      bodyStyles: { fontSize: 8 },
-      head: [["Ocorrências / Impedimentos", "Observações da Fiscalização"]],
-      body: [[
-        rdo.occurrences || "Sem ocorrências registradas.",
-        rdo.inspectionNotes || "Sem anotações da fiscalização.",
-      ]],
-    });
-    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
-
-    // Photos (2 per row)
-    const validPhotos = rdo.photos.filter(
-      (p) => p.dataUrl.startsWith("data:image/jpeg") || p.dataUrl.startsWith("data:image/png")
-    );
-    if (validPhotos.length > 0) {
-      if (y > pageH - 60) {
-        doc.addPage();
-        y = drawRdoHeader(doc, budget, company, `RDO Nº ${String(rdo.number).padStart(3, "0")} — Registro Fotográfico`);
-      }
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(9);
-      doc.setTextColor(...BRAND_RGB);
-      doc.text("Registro Fotográfico", margin, y);
-      y += 4;
-
-      const boxW = (pageW - margin * 2 - 6) / 2;
-      const boxH = 44;
-      validPhotos.forEach((p, pIdx) => {
-        const col = pIdx % 2;
-        if (col === 0 && pIdx > 0) {
-          y += boxH + 10;
-          if (y + boxH > pageH - 22) {
-            doc.addPage();
-            y = drawRdoHeader(doc, budget, company, `RDO Nº ${String(rdo.number).padStart(3, "0")} — Registro Fotográfico`);
-          }
-        }
-        const x = margin + col * (boxW + 6);
-        try {
-          const imgType = p.dataUrl.includes("image/png") ? "PNG" : "JPEG";
-          doc.setDrawColor(203, 213, 225);
-          doc.rect(x, y, boxW, boxH);
-          doc.addImage(p.dataUrl, imgType, x + 1, y + 1, boxW - 2, boxH - 8);
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(7.5);
-          doc.setTextColor(51, 65, 85);
-          doc.text((p.caption || "Foto de obra").slice(0, 52), x + 2, y + boxH - 2);
-        } catch {
-          // ignore malformed photo
-        }
-      });
-      y += boxH + 10;
-    }
-
-    // Signatures
-    const sigY = Math.min(pageH - 22, Math.max(y + 8, pageH - 30));
-    doc.setDrawColor(148, 163, 184);
-    doc.line(margin, sigY, margin + 75, sigY);
-    doc.line(pageW - margin - 75, sigY, pageW - margin, sigY);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text(`Engenheiro Responsável (${company.responsavelTecnico || budget.responsavelTecnico || "RT"})`, margin, sigY + 4);
-    doc.text("Fiscalização / Contratante", pageW - margin - 75, sigY + 4);
-  });
-
-  // Page numbering
-  const totalPages = doc.getNumberOfPages();
-  for (let i = 1; i <= totalPages; i++) {
-    doc.setPage(i);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`Página ${i} de ${totalPages}`, pageW - margin, pageH - 7, { align: "right" });
-    doc.text("OrçaObras Pro — Diário de Obra (RDO)", margin, pageH - 7);
-  }
-
-  const slug = (fileLabel || budget.name || "rdo")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-  doc.save(`rdo-${slug}.pdf`);
+  rdo: RdoEntry,
+  company?: CompanySettings
+): Promise<void> {
+  const doc = await buildRdoPdfDoc(budget, rdo, company);
+  doc.save("RDO_" + rdo.number + "_" + rdo.date + ".pdf");
 }

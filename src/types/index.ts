@@ -548,8 +548,11 @@ export interface RdoEquipmentEntry {
 export interface RdoActivityEntry {
   id: string;
   stageId?: string | null;
+  budgetItemId?: string | null;
+  scheduleTaskId?: string | null;
   description: string;
   progressNote?: string;
+  percentDay?: number;
 }
 
 export interface RdoPhotoEntry {

@@ -33,6 +33,7 @@ import {
 import { exportMsProjectToExcel } from "../lib/exportMsProjectExcel";
 import { formatBRL, formatNumber } from "../lib/decimal";
 import { MsProjectGanttTab, type GanttZoom } from "./cronograma/MsProjectGanttTab";
+import { getRdoDatesByScheduleTask } from "../lib/rdoScheduleSync";
 import { FisicoFinanceiroTab } from "./cronograma/FisicoFinanceiroTab";
 import { CurvaSFluxoTab } from "./cronograma/CurvaSFluxoTab";
 import { TaskPropertiesModal } from "./cronograma/TaskPropertiesModal";
