@@ -363,4 +363,84 @@ test.describe("OrçaObras Pro — E2E Suite (Auth Mock + Fluxos Críticos)", () 
     await expect(page.getByText(/Auditoria/i).first()).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
+
+  test("13. Bases de Dados renderiza catálogo sem erros de página", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Bases de Dados/i);
+
+    await expect(page.getByText(/Bases|SINAPI|Catálogo/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("14. Composições (CPU) renderiza lista analítica de composições", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Composições/i);
+
+    await expect(page.getByText(/Composições|CPU|Analític/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("15. Integridade & Rastreabilidade renderiza verificações de preços e fontes", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Integridade/i);
+
+    await expect(page.getByText(/Integridade|Rastreabilidade|Confiabilidade/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("16. Diário de Obra (RDO) renderiza registros e controles de campo", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Diário de Obra|RDO/i);
+
+    await expect(page.getByText(/Diário de Obra|RDO/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("17. Compras / Suprimentos renderiza requisições e cotações", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Compras/i);
+
+    await expect(page.getByText(/Compras|Suprimentos|Cotação/i).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("18. Assistente Técnico renderiza sem erros e página respeita Content-Security-Policy (0 violações)", async ({ page }) => {
+    const pageErrors: string[] = [];
+    const cspViolations: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    await page.addInitScript(() => {
+      (window as unknown as { __cspViolations?: string[] }).__cspViolations = [];
+      document.addEventListener("securitypolicyviolation", (ev) => {
+        (window as unknown as { __cspViolations?: string[] }).__cspViolations?.push(
+          ev.violatedDirective + ": " + ev.blockedURI
+        );
+      });
+    });
+
+    await signInWithMockBackend(page);
+    await clickSidebarNav(page, /Assistente/i);
+
+    await expect(page.getByText(/Assistente/i).first()).toBeVisible();
+    const collected = await page.evaluate(
+      () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? []
+    );
+    cspViolations.push(...collected);
+    expect(cspViolations).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

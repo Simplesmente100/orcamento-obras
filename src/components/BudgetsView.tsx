@@ -50,6 +50,8 @@ export const BudgetsView: React.FC = () => {
 
   const [query, setQuery] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [importExcelOpen, setImportExcelOpen] = useState(false);
   const [editing, setEditing] = useState<Budget | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -74,11 +76,11 @@ export const BudgetsView: React.FC = () => {
 
   const openNewModal = () => {
     if (!can("budget:write")) {
-      alert("Seu papel RBAC atual não permite criar novas obras.");
+      setNotice("Seu papel RBAC atual não permite criar novas obras.");
       return;
     }
     if (!quotaStatus.canCreateBudget) {
-      alert(`Limite de obras do plano ${quotaStatus.plan.name} atingido (${budgets.length}/${quotaStatus.plan.maxBudgets}). Acesse Planos & Assinatura para fazer upgrade.`);
+      setNotice(`Limite de obras do plano ${quotaStatus.plan.name} atingido (${budgets.length}/${quotaStatus.plan.maxBudgets}). Acesse Planos & Assinatura para fazer upgrade.`);
       return;
     }
     const firstBase = bases[0];
@@ -107,7 +109,7 @@ export const BudgetsView: React.FC = () => {
 
   const openEditModal = (b: Budget) => {
     if (!can("budget:write")) {
-      alert("Seu papel RBAC atual não permite editar obras.");
+      setNotice("Seu papel RBAC atual não permite editar obras.");
       return;
     }
     setEditing(b);
@@ -186,12 +188,12 @@ export const BudgetsView: React.FC = () => {
       const text = await file.text();
       const parsed = JSON.parse(text) as Budget;
       if (!parsed.name || !Array.isArray(parsed.stages)) {
-        alert("Arquivo JSON inválido para orçamento.");
+        setNotice("Arquivo JSON inválido para orçamento.");
         return;
       }
       importBudgetJson(parsed);
     } catch {
-      alert("Não foi possível ler o arquivo JSON.");
+      setNotice("Não foi possível ler o arquivo JSON.");
     } finally {
       e.target.value = "";
     }
@@ -379,6 +381,7 @@ export const BudgetsView: React.FC = () => {
                   <button
                     onClick={() => openEditModal(b)}
                     title="Editar dados"
+                    aria-label={`Editar orçamento ${b.name}`}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                   >
                     <Edit3 className="h-4 w-4" />
@@ -386,6 +389,7 @@ export const BudgetsView: React.FC = () => {
                   <button
                     onClick={() => duplicateBudget(b.id)}
                     title="Duplicar orçamento"
+                    aria-label={`Duplicar orçamento ${b.name}`}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                   >
                     <Copy className="h-4 w-4" />
@@ -393,19 +397,44 @@ export const BudgetsView: React.FC = () => {
                   <button
                     onClick={() => handleExportJson(b)}
                     title="Exportar backup JSON"
+                    aria-label={`Exportar backup JSON de ${b.name}`}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                   >
                     <Download className="h-4 w-4" />
                   </button>
-                  <button
-                    onClick={() => {
-                      if (confirm(`Excluir o orçamento "${b.name}"?`)) deleteBudget(b.id);
-                    }}
-                    title="Excluir orçamento"
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  {pendingDeleteId === b.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteBudget(b.id);
+                          setPendingDeleteId(null);
+                        }}
+                        aria-label={`Confirmar exclusão de ${b.name}`}
+                        className="rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                      >
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteId(null)}
+                        aria-label="Cancelar exclusão"
+                        className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteId(b.id)}
+                      title="Excluir orçamento"
+                      aria-label={`Excluir orçamento ${b.name}`}
+                      className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
