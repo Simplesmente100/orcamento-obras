@@ -8,6 +8,7 @@ import {
   MEASUREMENT_STATUS_META,
   type BulletinSummary,
 } from "./measurements";
+import { getBudgetRounding } from "./budgetCalc";
 import { formatBRL, formatNumber } from "./decimal";
 import { resolveExportHeaderMeta, validateLogoDataUrl } from "./exportCommon";
 
@@ -482,6 +483,11 @@ export async function buildMeasurementBulletinExcelWorkbook(
   }
 
   const meta = resolveExportHeaderMeta(budget, company);
+  const mRounding = getBudgetRounding(budget);
+  const mRoundFn = mRounding.mode === "DOWN" ? "ROUNDDOWN" : mRounding.mode === "UP" ? "ROUNDUP" : "ROUND";
+  const mTotDec = mRounding.totalDecimals;
+  const unlockedCells: string[] = [];
+  const allowEditMeasured = summary.status !== "APPROVED";
   const statusMeta = MEASUREMENT_STATUS_META[summary.status];
   const wb = new ExcelJS.Workbook();
   wb.creator = "OrçaObras Pro";
@@ -618,8 +624,8 @@ export async function buildMeasurementBulletinExcelWorkbook(
           result: r.executedPercent.div(100).toNumber(),
         },
         r.unitPriceWithBdi.toNumber(),
-        { formula: `ROUND(F${rowIdx}*J${rowIdx},2)`, result: r.currentValue.toNumber() },
-        { formula: `ROUND(G${rowIdx}*J${rowIdx},2)`, result: r.accumulatedValue.toNumber() },
+        { formula: `${mRoundFn}(F${rowIdx}*J${rowIdx},${mTotDec})`, result: r.currentValue.toNumber() },
+        { formula: `${mRoundFn}(G${rowIdx}*J${rowIdx},${mTotDec})`, result: r.accumulatedValue.toNumber() },
       ];
       ws.getCell(`D${rowIdx}`).numFmt = FMT_NUM;
       ws.getCell(`E${rowIdx}`).numFmt = FMT_NUM;
@@ -747,6 +753,32 @@ export async function buildMeasurementBulletinExcelWorkbook(
       ev.actor,
       ev.note ?? "",
     ];
+  });
+
+  // Proteção de fórmulas (A-CALC-006): bloqueia fórmulas/totais e libera apenas coluna F (Medido Período) se não aprovada
+  const unlockedSet = new Set(unlockedCells);
+  ws.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      cell.protection = { locked: !unlockedSet.has(cell.address) };
+    });
+  });
+  for (const addr of unlockedSet) {
+    ws.getCell(addr).protection = { locked: false };
+  }
+  await ws.protect("", {
+    selectLockedCells: true,
+    selectUnlockedCells: true,
+    formatColumns: true,
+    formatRows: true,
+  });
+  wsHist.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      cell.protection = { locked: true };
+    });
+  });
+  await wsHist.protect("", {
+    selectLockedCells: true,
+    selectUnlockedCells: true,
   });
 
   return wb;

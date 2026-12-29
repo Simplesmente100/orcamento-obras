@@ -633,15 +633,16 @@ export async function buildBudgetWorkbook(
       const r = itemRows[idx];
       const upDec = rounding.unitPriceDecimals;
       const totDec = rounding.totalDecimals;
+      const roundFn = rounding.mode === "DOWN" ? "ROUNDDOWN" : rounding.mode === "UP" ? "ROUNDUP" : "ROUND";
 
       wsSint.getCell(`I${r}`).numFmt = FMT_NUM;
       wsSint.getCell(`K${r}`).numFmt = FMT_BRL;
       wsSint.getCell(`L${r}`).numFmt = FMT_NUM;
       sintUnlockedCells.push(`I${r}`, `K${r}`);
 
-      setFormula(wsSint, `M${r}`, `ROUND(K${r}*(1+L${r}/100),${upDec})`, ci.unitPriceWithBdi ? ci.unitPriceWithBdi.toNumber() : 0, FMT_BRL);
-      setFormula(wsSint, `N${r}`, `ROUND(I${r}*K${r},${totDec})`, ci.totalWithoutBdi.toNumber(), FMT_BRL);
-      setFormula(wsSint, `O${r}`, `ROUND(I${r}*M${r},${totDec})`, ci.totalWithBdi.toNumber(), FMT_BRL);
+      setFormula(wsSint, `M${r}`, `${roundFn}(K${r}*(1+L${r}/100),${upDec})`, ci.unitPriceWithBdi ? ci.unitPriceWithBdi.toNumber() : 0, FMT_BRL);
+      setFormula(wsSint, `N${r}`, `${roundFn}(I${r}*K${r},${totDec})`, ci.totalWithoutBdi.toNumber(), FMT_BRL);
+      setFormula(wsSint, `O${r}`, `${roundFn}(I${r}*M${r},${totDec})`, ci.totalWithBdi.toNumber(), FMT_BRL);
       setFormula(wsSint, `P${r}`, `IF($O$${sintTotalRow}=0,0,O${r}/$O$${sintTotalRow})`, ci.weightPercent.div(100).toNumber(), FMT_PCT);
     }
 
