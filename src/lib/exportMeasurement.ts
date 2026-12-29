@@ -462,7 +462,7 @@ export function exportMeasurementBulletinPdf(
   const summary = calculateBulletin(budget, bulletinId, bases);
   if (!summary) return;
   const doc = buildMeasurementBulletinPdf(budget, bulletinId, company, bases);
-  const safeName = budget.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 36);
+  const safeName = budget.name.replace(/m²/gi, "m2").replace(/m³/gi, "m3").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "Orcamento";
   doc.save(
     `Boletim_Medicao_${String(summary.bulletin.number).padStart(2, "0")}_${safeName}.pdf`
   );
@@ -799,7 +799,7 @@ export async function exportMeasurementBulletinExcel(
   });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  const safeName = budget.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 36);
+  const safeName = budget.name.replace(/m²/gi, "m2").replace(/m³/gi, "m3").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "Orcamento";
   a.href = url;
   a.download = `Boletim_Medicao_${String(summary.bulletin.number).padStart(2, "0")}_${safeName}.xlsx`;
   a.click();

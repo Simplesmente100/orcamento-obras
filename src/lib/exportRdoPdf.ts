@@ -30,7 +30,11 @@ export async function buildRdoPdfDoc(
   doc.setFontSize(14);
   doc.text("RELATÓRIO DIÁRIO DE OBRA (RDO) Nº " + rdo.number, 14, 11);
   doc.setFontSize(9);
-  doc.text((company?.razaoSocial || "OrçaObras Pro") + " • Data: " + rdo.date + " • Status: " + rdo.status, 14, 18);
+  const formattedDate = /^\d{4}-\d{2}-\d{2}$/.test(rdo.date)
+    ? rdo.date.split("-").reverse().join("/")
+    : rdo.date;
+  const statusLabel = rdo.status === "ASSINADO" ? "Assinado" : "Rascunho";
+  doc.text((company?.razaoSocial || "OrçaObras Pro") + " • Data: " + formattedDate + " • Status: " + statusLabel, 14, 18);
 
   doc.setTextColor(15, 23, 42);
   let y = 31;
@@ -87,14 +91,15 @@ export async function buildRdoPdfDoc(
     y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y) + 5;
   }
 
-  // Serviços Executados
-  if (rdo.activities.length > 0) {
+  // Serviços Executados (U-039: ignorar linhas em branco ao exportar PDF)
+  const validActivities = rdo.activities.filter((a) => (a.description || "").trim().length > 0);
+  if (validActivities.length > 0) {
     autoTable(doc, {
       startY: y,
       head: [["Serviço Executado", "% do Dia", "Observação / Avanço"]],
-      body: rdo.activities.map((a) => [
-        a.description,
-        a.percentDay ? a.percentDay + "%" : "-",
+      body: validActivities.map((a) => [
+        a.description.trim(),
+        a.percentDay ? String(a.percentDay).replace(".", ",") + "%" : "-",
         a.progressNote || "-",
       ]),
       styles: { fontSize: 8 },

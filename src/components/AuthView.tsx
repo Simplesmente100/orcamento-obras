@@ -300,8 +300,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     try {
       if (hasCloudApi) {
+        if (!email.trim()) {
+          setError("Informe seu e-mail para continuar.");
+          return;
+        }
         await forgotPassword(cloudUrl, email);
-        setInfo("Se o e-mail estiver cadastrado na nuvem, enviamos as instruções de recuperação.");
+        if (emailProviderUnconfigured) {
+          setInfo(null);
+          setError("O envio de e-mail de recuperação não está configurado neste servidor. Contate o administrador.");
+        } else {
+          setInfo("Se o e-mail estiver cadastrado na nuvem, enviamos as instruções de recuperação.");
+        }
         return;
       }
 
@@ -458,7 +467,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
             {/* LOGIN FORM */}
             {tab === "login" && (
-              <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
+              <form onSubmit={handleLoginSubmit} noValidate className="mt-5 space-y-4">
                 <div>
                   <label htmlFor="auth-login-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     E-mail
@@ -527,7 +536,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
             {/* REGISTER FORM (7-DAY TRIAL + ANTIFRAUD) */}
             {tab === "register" && (
-              <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-3.5">
+              <form onSubmit={handleRegisterSubmit} noValidate className="mt-5 space-y-3.5">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label htmlFor="auth-reg-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -637,7 +646,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                         inputMode="tel"
                         required
                         value={phone}
-                        onChange={(e) => setPhone(formatBrazilPhone(e.target.value))}
+                        onChange={(e) => { setPhone(formatBrazilPhone(e.target.value)); setError(null); }}
                         placeholder="(85) 99999-9999"
                         className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                       />
@@ -780,7 +789,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
             {/* FORGOT PASSWORD FORM */}
             {tab === "forgot" && (
-              <form onSubmit={handleForgotSubmit} className="mt-5 space-y-4">
+              <form onSubmit={handleForgotSubmit} noValidate className="mt-5 space-y-4">
                 {emailProviderUnconfigured && (
                   <div
                     role="status"

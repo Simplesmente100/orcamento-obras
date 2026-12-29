@@ -47,7 +47,9 @@ type CenterTab = "pendencias" | "conflitos" | "lixeira" | "historico" | "backup"
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return "—";
-  const d = new Date(iso);
+  // U-015: timestamps vindos do backend sem sufixo Z são UTC — normalizar antes de exibir no fuso local
+  const normalized = /[zZ]|[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`;
+  const d = new Date(normalized);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString("pt-BR", {
     day: "2-digit",
@@ -88,6 +90,15 @@ export const SyncCenterModal: React.FC = () => {
   } = useApp();
 
   const [tab, setTab] = useState<CenterTab>("pendencias");
+
+  useEffect(() => {
+    if (!syncCenterOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSyncCenterOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [syncCenterOpen, setSyncCenterOpen]);
   const [busy, setBusy] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);

@@ -1428,7 +1428,7 @@ export async function exportBudgetToExcel(
   options: ExcelExportOptions = {}
 ): Promise<void> {
   const wb = await buildBudgetWorkbook(budget, bases, company, options);
-  const safeName = budget.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "Orcamento";
+  const safeName = budget.name.replace(/m²/gi, "m2").replace(/m³/gi, "m3").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 48) || "Orcamento";
   const mode = options.mode ?? "LICITACAO_CAIXA";
   const suffixMap: Record<ExcelExportMode, string> = {
     STANDARD: "",

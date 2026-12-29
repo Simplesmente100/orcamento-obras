@@ -161,7 +161,16 @@ export const ContaEquipeView: React.FC = () => {
         ]);
         setInviteName("");
         setInviteEmail("");
-        setTeamMsg(`Convite enviado por e-mail para ${inv.email} (válido por 7 dias).`);
+        const invAny = inv as { email: string; email_sent?: boolean; invite_url?: string | null };
+        if (invAny.email_sent === false) {
+          setTeamMsg(
+            `Convite criado para ${invAny.email}, mas o envio de e-mail não está configurado no servidor.${
+              invAny.invite_url ? ` Compartilhe este link manualmente: ${invAny.invite_url}` : ""
+            }`
+          );
+        } else {
+          setTeamMsg(`Convite enviado por e-mail para ${inv.email} (válido por 7 dias).`);
+        }
       } catch (err) {
         // Fallback para /api/v1/members caso o servidor esteja em versão anterior
         try {
@@ -288,7 +297,12 @@ export const ContaEquipeView: React.FC = () => {
             <span>{syncMessage || "Última sincronização registrada."}</span>
             {saas.lastSync && (
               <span className="text-slate-500">
-                Último sync: {new Date(saas.lastSync.syncedAt).toLocaleString("pt-BR")}
+                Última sincronização:{" "}
+                {new Date(
+                  /[zZ]|[+-]\d{2}:\d{2}$/.test(saas.lastSync.syncedAt)
+                    ? saas.lastSync.syncedAt
+                    : saas.lastSync.syncedAt + "Z"
+                ).toLocaleString("pt-BR")}
               </span>
             )}
           </div>

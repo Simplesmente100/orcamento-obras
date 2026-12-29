@@ -291,6 +291,10 @@ def send_org_invite(
         },
     )
 
+    provider = str(getattr(request.app.state.email_service, "provider", "") or "").strip().lower()
+    email_sent = provider not in ("", "dev", "console", "mock")
+    invite_url = f"{settings.app_base_url.rstrip('/')}/?invite={raw_token}"
+
     return {
         "id": invitation.id,
         "org_id": invitation.org_id,
@@ -298,6 +302,8 @@ def send_org_invite(
         "display_name": invitation.display_name,
         "role": invitation.role,
         "status": "PENDING",
+        "email_sent": email_sent,
+        "invite_url": None if email_sent else invite_url,
         "expires_at": invitation.expires_at.isoformat(),
         "created_at": invitation.created_at.isoformat(),
     }

@@ -50,6 +50,15 @@ export const BudgetsView: React.FC = () => {
 
   const [query, setQuery] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+
+  React.useEffect(() => {
+    if (!modalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modalOpen]);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [importExcelOpen, setImportExcelOpen] = useState(false);

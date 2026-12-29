@@ -6,6 +6,22 @@ import type {
 } from "../types";
 import type { CompositionIntegrityStatus } from "./compositions";
 
+/**
+ * Normaliza nomes de arquivos exportados preservando letras sem acento e m² -> m2 (U-031).
+ */
+export function sanitizeExportFileName(raw: string, maxLen = 48): string {
+  const cleaned = (raw || "Orcamento")
+    .replace(/m²/gi, "m2")
+    .replace(/m³/gi, "m3")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, maxLen);
+  return cleaned || "Orcamento";
+}
+
 export type ExportTemplateKey =
   | "LICITACAO_CAIXA"
   | "LEI_14133"

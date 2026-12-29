@@ -195,7 +195,7 @@ export const CadDxfPanel: React.FC = () => {
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700">
             <Upload className="h-3.5 w-3.5" />
             Importar .DXF
-            <input type="file" accept=".dxf,.dwg" className="hidden" onChange={handleFileChange} />
+            <input type="file" accept=".dxf" className="hidden" onChange={handleFileChange} />
           </label>
           {parsed && (
             <button
