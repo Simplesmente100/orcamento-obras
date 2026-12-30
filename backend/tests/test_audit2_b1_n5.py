@@ -6,9 +6,11 @@ from decimal import Decimal
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.config import Settings, load_settings
 from app.main import create_app
+from app.models import User
 from tests.helpers import make_register_payload
 
 
@@ -51,8 +53,9 @@ def test_b1_existing_and_new_user_can_view_and_accept_pending_invites_without_em
             json={"email": "b1.existing@gmail.com", "role": "ORCAMENTISTA"},
         )
         assert inv.status_code == 201, inv.text
-        assert inv.json()["invite_url"] is None
         assert inv.json()["email_sent"] is False
+        assert inv.json()["invite_url"]
+        existing_invite_url = inv.json()["invite_url"]
 
         # Rota exige autenticação
         assert client.get("/api/v1/org/my-invites").status_code == 401
@@ -82,24 +85,54 @@ def test_b1_existing_and_new_user_can_view_and_accept_pending_invites_without_em
         assert my_invs_after.status_code == 200
         assert my_invs_after.json()["invites"] == []
 
-        # Conta nova convidada antes de existir também consegue aceitar após criar sua própria conta
+        # Conta criada DEPOIS do convite, sem e-mail verificado, não aceita por ID.
         inv_new = client.post(
             "/api/v1/org/invite",
             headers=h_owner,
             json={"email": "b1.newuser@gmail.com", "role": "ENGENHEIRO"},
         )
         assert inv_new.status_code == 201
+        assert inv_new.json()["email_sent"] is False
+        assert bool(inv_new.json()["invite_url"]) == bool(existing_invite_url)
+        assert set(inv_new.json().keys()) == set(inv.json().keys())
+        new_token = inv_new.json()["invite_url"].split("invite=")[-1]
+
         new_user = _reg(client, "b1.newuser@gmail.com", "Org Nova")
         h_new = {"Authorization": f"Bearer {new_user['access_token']}"}
         new_invs = client.get("/api/v1/org/my-invites", headers=h_new)
         assert new_invs.status_code == 200
         assert len(new_invs.json()["invites"]) == 1
+        assert new_invs.json()["invites"][0]["accept_by_id"] is False
         r_acc_new = client.post(
             f"/api/v1/org/my-invites/{new_invs.json()['invites'][0]['id']}/accept",
             headers=h_new,
         )
-        assert r_acc_new.status_code == 200
-        assert r_acc_new.json()["organization"]["id"] == owner["organization"]["id"]
+        assert r_acc_new.status_code == 403, r_acc_new.text
+
+        no_auth = client.post("/api/v1/org/accept-invite", json={"token": new_token})
+        assert no_auth.status_code == 401
+        assert "access_token" not in no_auth.json()
+
+        wrong = client.post(
+            "/api/v1/org/accept-invite",
+            headers=h_attacker,
+            json={"token": new_token},
+        )
+        assert wrong.status_code == 403
+        assert "access_token" not in wrong.json()
+
+        ok = client.post(
+            "/api/v1/org/accept-invite",
+            headers=h_new,
+            json={"token": new_token},
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["organization"]["id"] == owner["organization"]["id"]
+        assert ok.json()["user"]["email"] == "b1.newuser@gmail.com"
+
+        with app.state.session_factory() as db:
+            saved = db.execute(select(User).where(User.email == "b1.newuser@gmail.com")).scalar_one()
+            assert saved.email_verified_at is None
 
 
 def test_n5_public_portal_exposes_approved_measurements_progress_and_bulletins_only(tmp_path: Path):

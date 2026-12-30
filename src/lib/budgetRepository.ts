@@ -707,26 +707,106 @@ export async function clearRecoverySnapshot(): Promise<void> {
   }
 }
 
-/**
- * B9: Limpa obras, outbox, revisões e rascunhos locais ao trocar de organização,
- * impedindo mistura ou envio cruzado de dados entre empresas diferentes.
- */
-export async function clearLocalBudgetsForOrgSwitch(): Promise<void> {
-  const [allBudgets, allOutbox, allRevs] = await Promise.all([
+const ACTIVE_LOCAL_ORG_KEY = "active_local_org_id";
+
+interface OrgLocalArchive {
+  budgets: StoredBudgetRecord[];
+  outbox: OutboxOperation[];
+  revisions: LocalBudgetRevision[];
+  recovery: RecoverySnapshot[];
+}
+
+function orgArchiveKey(organizationId: string): string {
+  return `org_local_archive:${organizationId}`;
+}
+
+export async function getActiveLocalOrganizationId(): Promise<string | null> {
+  return getRepoMeta<string>(ACTIVE_LOCAL_ORG_KEY);
+}
+
+export async function setActiveLocalOrganizationId(organizationId: string): Promise<void> {
+  await setRepoMeta(ACTIVE_LOCAL_ORG_KEY, organizationId);
+}
+
+/** True quando os dados locais ativos pertencem à empresa informada (ou ainda não foram marcados). */
+export async function localDataBelongsToOrganization(organizationId: string | null | undefined): Promise<boolean> {
+  if (!organizationId) return true;
+  const active = await getActiveLocalOrganizationId();
+  return !active || active === organizationId;
+}
+
+function readEmergencyRecovery(): RecoverySnapshot | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(RECOVERY_LS_EMERGENCY_KEY);
+    return raw ? (JSON.parse(raw) as RecoverySnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readActiveLocalArchive(): Promise<OrgLocalArchive> {
+  const [budgets, outbox, revisions, recovery] = await Promise.all([
     storeGetAll<StoredBudgetRecord>("budgets"),
     storeGetAll<OutboxOperation>("outbox"),
     storeGetAll<LocalBudgetRevision>("revisions"),
+    storeGetAll<RecoverySnapshot>("recovery"),
   ]);
-  for (const r of allBudgets) {
-    await storeDelete("budgets", r.id);
+  const emergency = readEmergencyRecovery();
+  const mergedRecovery = [...recovery];
+  if (emergency) {
+    const idx = mergedRecovery.findIndex((snap) => snap.id === emergency.id);
+    if (idx === -1) mergedRecovery.push(emergency);
+    else if (Date.parse(emergency.savedAt) >= Date.parse(mergedRecovery[idx].savedAt)) {
+      mergedRecovery[idx] = emergency;
+    }
   }
-  for (const op of allOutbox) {
-    await storeDelete("outbox", op.id);
+  return { budgets, outbox, revisions, recovery: mergedRecovery };
+}
+
+async function replaceActiveLocalArchive(archive: OrgLocalArchive): Promise<void> {
+  const current = await readActiveLocalArchive();
+  for (const r of current.budgets) await storeDelete("budgets", r.id);
+  for (const op of current.outbox) await storeDelete("outbox", op.id);
+  for (const rev of current.revisions) await storeDelete("revisions", rev.id);
+  for (const snap of current.recovery) await storeDelete("recovery", snap.id);
+  for (const r of archive.budgets) await storePut("budgets", r);
+  for (const op of archive.outbox) await storePut("outbox", op);
+  for (const rev of archive.revisions) await storePut("revisions", rev);
+  for (const snap of archive.recovery) await storePut("recovery", snap);
+  try {
+    if (typeof localStorage !== "undefined") {
+      const restored = archive.recovery.find((snap) => snap.id === "active_draft") ?? archive.recovery[0];
+      if (restored) localStorage.setItem(RECOVERY_LS_EMERGENCY_KEY, JSON.stringify(restored));
+      else localStorage.removeItem(RECOVERY_LS_EMERGENCY_KEY);
+    }
+  } catch {
+    // ignore
   }
-  for (const rev of allRevs) {
-    await storeDelete("revisions", rev.id);
+}
+
+/**
+ * B9: guarda os dados locais da empresa atual (inclusive pendências, conflitos e obras só locais)
+ * e carrega o arquivo local da empresa de destino, sem apagar nada.
+ */
+export async function swapLocalDataForOrganization(
+  fromOrganizationId: string,
+  toOrganizationId: string
+): Promise<void> {
+  if (!fromOrganizationId || !toOrganizationId || fromOrganizationId === toOrganizationId) {
+    if (toOrganizationId) await setActiveLocalOrganizationId(toOrganizationId);
+    return;
   }
-  await clearRecoverySnapshot();
+  const current = await readActiveLocalArchive();
+  await setRepoMeta(orgArchiveKey(fromOrganizationId), current);
+  const target = (await getRepoMeta<OrgLocalArchive>(orgArchiveKey(toOrganizationId))) ?? {
+    budgets: [],
+    outbox: [],
+    revisions: [],
+    recovery: [],
+  };
+  await replaceActiveLocalArchive(target);
+  await setActiveLocalOrganizationId(toOrganizationId);
 }
 
 /** Utilitário exclusivo para isolamento de testes automatizados. */

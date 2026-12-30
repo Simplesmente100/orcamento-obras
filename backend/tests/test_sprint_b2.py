@@ -159,9 +159,16 @@ def test_b2_media_magic_bytes_rbac_budget_isolation_and_presign(tmp_path: Path):
         if m.metadata.get("type") == "org_invite" and m.to == "viewer@media.com"
     ]
     invite_token = invite_emails[-1].text.split("Token: ")[-1].strip()
+    from tests.helpers import make_register_payload
+    reg_viewer = client.post(
+        "/api/v1/auth/register",
+        json=make_register_payload(email="viewer@media.com", org_name="Org Viewer", password="ViewerPassword#1"),
+    )
+    assert reg_viewer.status_code == 201, reg_viewer.text
     viewer_login = client.post(
         "/api/v1/org/accept-invite",
-        json={"token": invite_token, "full_name": "Auditor Media", "password": "ViewerPassword#1"},
+        headers=_auth(reg_viewer.json()["access_token"]),
+        json={"token": invite_token},
     )
     assert viewer_login.status_code == 200, viewer_login.text
     h_viewer = _auth(viewer_login.json()["access_token"])

@@ -16,7 +16,7 @@ from ..deps import AuthContext, get_client_ip, get_current_context, get_db, get_
 from ..email_service import render_invite_email
 from ..models import Organization, OrganizationMember, OrgInvitation, User, utcnow
 from ..plans import enforce_member_quota, get_plan
-from ..security import VALID_ROLES, decode_jwt, hash_password, require_role_permission, verify_password
+from ..security import VALID_ROLES, decode_jwt, require_role_permission, verify_password
 from .auth import _set_refresh_cookie, issue_session_payload
 
 router = APIRouter(prefix="/api/v1", tags=["organizations"])
@@ -361,9 +361,14 @@ def send_org_invite(
 
     provider = str(getattr(request.app.state.email_service, "provider", "") or "").strip().lower()
     email_sent = provider not in ("", "dev", "console", "mock")
-    # S1 & B1: nunca expor invite_url nem revelar ao remetente se o e-mail já possui conta.
-    # Sem e-mail configurado, o convidado vê e aceita o convite autenticado via /api/v1/org/my-invites.
-    invite_url = None
+    # B1: sem envio de e-mail, quem convida recebe o link para entregar pessoalmente.
+    # A resposta é idêntica exista ou não a conta. O link sozinho nunca emite sessão:
+    # o aceite por link exige estar autenticado na conta do e-mail convidado.
+    invite_url = (
+        None
+        if email_sent
+        else f"{settings.app_base_url.rstrip('/')}/?invite={raw_token}"
+    )
 
     return {
         "id": invitation.id,
@@ -377,6 +382,32 @@ def send_org_invite(
         "expires_at": invitation.expires_at.isoformat(),
         "created_at": invitation.created_at.isoformat(),
     }
+
+
+def _account_may_accept_invite_by_id(user: User, invitation: OrgInvitation) -> bool:
+    """Aceite por ID só vale se o e-mail foi comprovadamente verificado ou a conta já existia antes do convite."""
+    if user.email_verified_at is not None:
+        return True
+    user_created = _as_utc(user.created_at)
+    invite_created = _as_utc(invitation.created_at)
+    return bool(user_created and invite_created and user_created < invite_created)
+
+
+def _bearer_user(request: Request, settings: Settings, db: Session) -> User | None:
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if not auth_header.lower().startswith("bearer "):
+        return None
+    raw_jwt = auth_header[7:].strip()
+    if not raw_jwt:
+        return None
+    try:
+        claims = decode_jwt(raw_jwt, settings.jwt_secret, expected_type="access")
+    except HTTPException:
+        return None
+    user_id = claims.get("sub")
+    if not user_id:
+        return None
+    return db.get(User, user_id)
 
 
 @router.get("/org/my-invites")
@@ -407,6 +438,7 @@ def list_my_pending_invites(
                 "display_name": inv.display_name,
                 "expires_at": inv.expires_at.isoformat(),
                 "created_at": inv.created_at.isoformat(),
+                "accept_by_id": _account_may_accept_invite_by_id(ctx.user, inv),
             }
             for inv, org in rows
         ]
@@ -438,6 +470,14 @@ def accept_my_pending_invite(
         )
     if _as_utc(invitation.expires_at) < utcnow():
         raise HTTPException(status_code=400, detail="Convite expirado.")
+    if not _account_may_accept_invite_by_id(ctx.user, invitation):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Este convite só pode ser aceito pelo link entregue por quem convidou, "
+                "com a conta do e-mail convidado já conectada."
+            ),
+        )
 
     org = db.get(Organization, invitation.org_id)
     if org is None:
@@ -464,8 +504,6 @@ def accept_my_pending_invite(
         membership.role = invitation.role
         membership.status = "ACTIVE"
 
-    if ctx.user.email_verified_at is None:
-        ctx.user.email_verified_at = utcnow()
     invitation.accepted_at = utcnow()
 
     ip = get_client_ip(request) or "unknown"
@@ -498,11 +536,24 @@ def accept_my_pending_invite(
 def accept_org_invite(
     body: AcceptInviteInput,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
+    """Aceite por link: exige o link E estar autenticado na conta do e-mail convidado.
+
+    O link sozinho nunca cria conta nem emite sessão. A resposta não revela se o e-mail já tem conta.
+    Este caminho não marca o e-mail como verificado.
+    """
     ip = get_client_ip(request) or "unknown"
     request.app.state.rate_limiter.check(f"accept_invite:ip:{ip}")
+
+    caller = _bearer_user(request, settings, db)
+    if caller is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Entre na conta do e-mail convidado para aceitar este convite.",
+        )
 
     token_hash = _hash_token(body.token.strip())
     invitation = db.execute(
@@ -514,37 +565,15 @@ def accept_org_invite(
     if _as_utc(invitation.expires_at) < utcnow():
         raise HTTPException(status_code=400, detail="Convite expirado.")
 
+    if caller.email.strip().lower() != invitation.email.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Este convite pertence a outro e-mail. Entre na conta do e-mail convidado.",
+        )
+
     org = db.get(Organization, invitation.org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organização do convite não encontrada.")
-
-    user = db.execute(select(User).where(User.email == invitation.email)).scalar_one_or_none()
-    if user is None:
-        if not body.password:
-            raise HTTPException(
-                status_code=400,
-                detail="Informe uma senha (mínimo 6 caracteres) para criar sua conta ao aceitar o convite.",
-            )
-        user = User(
-            email=invitation.email,
-            full_name=(body.full_name or invitation.display_name or invitation.email.split("@")[0]).strip(),
-            password_hash=hash_password(body.password),
-            email_verified_at=utcnow(),
-        )
-        db.add(user)
-        db.flush()
-    else:
-        # S1: conta existente exige autenticação (Bearer da própria conta OU senha correta)
-        if not _authenticate_existing_user_for_invite(request, settings, user, body.password):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=(
-                    "Esta conta já existe. Faça login nessa conta ou informe sua senha atual "
-                    "para aceitar o convite."
-                ),
-            )
-        if user.email_verified_at is None:
-            user.email_verified_at = utcnow()
 
     membership = db.execute(
         select(OrganizationMember).where(
@@ -556,22 +585,22 @@ def accept_org_invite(
     if membership is None:
         membership = OrganizationMember(
             organization_id=org.id,
-            user_id=user.id,
+            user_id=caller.id,
             invited_email=invitation.email,
-            display_name=body.full_name.strip() if body.full_name else user.full_name,
+            display_name=caller.full_name,
             role=invitation.role,
             status="ACTIVE",
         )
         db.add(membership)
     else:
-        membership.user_id = user.id
+        membership.user_id = caller.id
         membership.role = invitation.role
         membership.status = "ACTIVE"
 
     invitation.accepted_at = utcnow()
     payload, _ = issue_session_payload(
         db,
-        user,
+        caller,
         org,
         membership,
         settings,
@@ -581,15 +610,16 @@ def accept_org_invite(
     record_audit(
         db,
         organization_id=org.id,
-        user_id=user.id,
-        user_email=user.email,
+        user_id=caller.id,
+        user_email=caller.email,
         action="ORG_INVITE_ACCEPTED",
         resource_type="org_invitation",
         resource_id=invitation.id,
-        details={"email": user.email, "role": invitation.role},
+        details={"email": caller.email, "role": invitation.role, "via": "invite_link"},
         ip_address=ip,
     )
     db.commit()
+    _set_refresh_cookie(response, payload["refresh_token"], settings)
     return payload
 
 

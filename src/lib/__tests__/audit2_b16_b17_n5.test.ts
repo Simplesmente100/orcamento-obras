@@ -60,10 +60,11 @@ describe("Reauditoria B16, B17 e N5 (frontend)", () => {
     };
     const { scheduleMonths, schedule } = generateScheduleFromGantt(modifiedPlan);
 
-    // Simula o estado produzido pelo aplicar do Gantt (que limpa msProjectSchedule obsoleto)
+    // Aplicar o Gantt mantém o cronograma salvo e registra que o Gantt passa a valer.
     const afterGanttApply: Budget = {
       ...base,
-      msProjectSchedule: undefined,
+      msProjectSchedule: savedMs,
+      scheduleSource: "gantt",
       gantt: modifiedPlan,
       scheduleMonths,
       schedule,
@@ -75,8 +76,19 @@ describe("Reauditoria B16, B17 e N5 (frontend)", () => {
 
     const effBefore = resolveEffectiveSchedule(beforeGanttApply);
     const effAfter = resolveEffectiveSchedule(afterGanttApply);
+    expect(afterGanttApply.msProjectSchedule?.tasks.length).toBe(savedMs.tasks.length);
     expect(effAfter.source).toBe("schedule");
     expect(effAfter.monthlyTotals[0].toFixed(2)).not.toBe(effBefore.monthlyTotals[0].toFixed(2));
+
+    const editedAgain: Budget = { ...afterGanttApply, scheduleSource: "msproject" };
+    const effEdited = resolveEffectiveSchedule(editedAgain);
+    expect(effEdited.source).toBe("msproject");
+    const trimZeros = (values: Array<{ toFixed: (digits: number) => string }>) => {
+      const out = values.map((v) => v.toFixed(2));
+      while (out.length > 0 && out[out.length - 1] === "0.00") out.pop();
+      return out;
+    };
+    expect(trimZeros(effEdited.monthlyTotals)).toEqual(trimZeros(effBefore.monthlyTotals));
   });
 
   it("B17: curva S do portal usa a data da medição (não a ordem do boletim)", () => {

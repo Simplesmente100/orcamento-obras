@@ -70,8 +70,13 @@ function parseIsoDayUtc(iso: string): number | null {
 }
 
 function resolveBaseYearMonth(budget: Budget): { y: number; m: number } {
-  const msStart = parseYearMonth(budget.msProjectSchedule?.projectStartDate);
-  if (msStart) return msStart;
+  if (budget.scheduleSource === "gantt" || budget.scheduleSource === "schedule") {
+    const ganttStart = parseYearMonth(budget.gantt?.projectStartDate);
+    if (ganttStart) return ganttStart;
+  } else {
+    const msStart = parseYearMonth(budget.msProjectSchedule?.projectStartDate);
+    if (msStart) return msStart;
+  }
 
   const candidates: string[] = [];
   for (const e of budget.expenses ?? []) {
@@ -120,10 +125,13 @@ export function resolveEffectiveSchedule(budget: Budget): EffectiveSchedule {
   const hasExplicitScheduleAllocations = Object.keys(budget.schedule ?? {}).length > 0;
 
   // 1. Fonte primária: msProjectSchedule salvo OU prévia automática do Cronograma quando não há schedule manual/Gantt salvo (B16)
+  // Se o Gantt foi aplicado depois, scheduleSource="gantt" faz valer budget.schedule sem apagar o cronograma salvo.
+  const ganttOverridesSavedSchedule =
+    budget.scheduleSource === "gantt" || budget.scheduleSource === "schedule";
   const effectiveMsSchedule =
-    budget.msProjectSchedule && budget.msProjectSchedule.tasks.length > 0
+    !ganttOverridesSavedSchedule && budget.msProjectSchedule && budget.msProjectSchedule.tasks.length > 0
       ? budget.msProjectSchedule
-      : !hasExplicitScheduleAllocations && budget.stages.some((s) => s.items.length > 0)
+      : !ganttOverridesSavedSchedule && !hasExplicitScheduleAllocations && budget.stages.some((s) => s.items.length > 0)
         ? generateScheduleFromBudget(budget, {
             projectStartDate:
               budget.gantt?.projectStartDate ||

@@ -89,6 +89,8 @@ export const CronogramaView: React.FC = () => {
         ...next,
         updatedAt: new Date().toISOString(),
       },
+      // B16: editar na tela Cronograma faz o cronograma salvo voltar a valer.
+      scheduleSource: "msproject",
     });
   };
 

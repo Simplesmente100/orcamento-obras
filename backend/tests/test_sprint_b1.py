@@ -210,7 +210,7 @@ def test_b1_rate_limiting_refresh_accept_invite_and_xff_spoofing(tmp_path: Path)
             headers={"X-Forwarded-For": f"198.51.100.{i+10}"},
             json={"token": "invalid-invite-token-00000"},
         )
-        assert r.status_code == 400
+        assert r.status_code == 401
     r4 = client.post(
         "/api/v1/org/accept-invite",
         headers={"X-Forwarded-For": "198.51.100.250"},

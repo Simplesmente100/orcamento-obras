@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import {
-  clearLocalBudgetsForOrgSwitch,
+  swapLocalDataForOrganization,
   enqueueOutboxOp,
   resetRepositoryForTests,
   getBudgetRecord,
@@ -9,7 +9,7 @@ import {
   saveBudgetRecord,
   softDeleteBudgetLocal,
 } from "../budgetRepository";
-import { runFullBidirectionalSync, type SyncTransport } from "../syncEngine";
+import { processOutboxQueue, runFullBidirectionalSync, type SyncTransport } from "../syncEngine";
 import { createDemoBudget } from "../../data/demoBudget";
 import type { Budget } from "../../types";
 
@@ -197,17 +197,72 @@ describe("Reauditoria N1 (cliente) e N2 — Sync tombstones e conflito em voo", 
     expect(ops[0].baseRevision).toBe(2);
   });
 
-  it("B9: clearLocalBudgetsForOrgSwitch limpa obras e outbox locais ao trocar de empresa", async () => {
+  it("B9: troca de empresa arquiva pendências e obras só locais e restaura ao voltar", async () => {
     const bOrgA = makeBudget("bud-org-a", "Obra Empresa A", "2026-12-30T10:00:00.000Z");
-    await saveBudgetRecord(bOrgA, { markDirty: true, syncEnabled: true, baseRevision: 1 });
+    await saveBudgetRecord(bOrgA, { markDirty: true, syncEnabled: false, baseRevision: 0 });
     await enqueueOutboxOp({ budgetId: bOrgA.id, kind: "upsert", baseRevision: 1 });
 
-    expect((await listAllBudgetRecords()).length).toBe(1);
-    expect((await listOutboxOps()).length).toBe(1);
+    await swapLocalDataForOrganization("org-a", "org-b");
 
-    await clearLocalBudgetsForOrgSwitch();
-
-    expect((await listAllBudgetRecords()).length).toBe(0);
+    expect((await listAllBudgetRecords()).map((r) => r.id)).toEqual([]);
     expect((await listOutboxOps()).length).toBe(0);
+
+    const bOrgB = makeBudget("bud-org-b", "Obra Empresa B", "2026-12-30T11:00:00.000Z");
+    await saveBudgetRecord(bOrgB, { markDirty: true, syncEnabled: true, baseRevision: 0 });
+
+    await swapLocalDataForOrganization("org-b", "org-a");
+    const restored = await listAllBudgetRecords();
+    expect(restored.map((r) => r.id)).toEqual(["bud-org-a"]);
+    expect(restored[0].meta.syncEnabled).toBe(false);
+    expect(restored[0].meta.dirty).toBe(true);
+    expect((await listOutboxOps()).map((op) => op.budgetId)).toEqual(["bud-org-a"]);
+
+    await swapLocalDataForOrganization("org-a", "org-b");
+    expect((await listAllBudgetRecords()).map((r) => r.id)).toEqual(["bud-org-b"]);
+  });
+
+  it("B9: outra aba não envia a fila local se o token pertence a outra empresa", async () => {
+    const budget = makeBudget("bud-org-b-pending", "Obra Empresa B", "2026-12-30T11:00:00.000Z");
+    await saveBudgetRecord(budget, { markDirty: true, syncEnabled: true, baseRevision: 1 });
+    await enqueueOutboxOp({ budgetId: budget.id, kind: "upsert", baseRevision: 1 });
+    await swapLocalDataForOrganization("org-a", "org-b");
+    await saveBudgetRecord(budget, { markDirty: true, syncEnabled: true, baseRevision: 1 });
+    await enqueueOutboxOp({ budgetId: budget.id, kind: "upsert", baseRevision: 1 });
+
+    const payload = btoa(JSON.stringify({ org_id: "org-a" })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    const tokenOrgA = `header.${payload}.sig`;
+    let uploads = 0;
+    const transport = {
+      upsert: async () => {
+        uploads += 1;
+        throw new Error("não deveria enviar");
+      },
+      deleteBudget: async () => {
+        uploads += 1;
+        throw new Error("não deveria enviar");
+      },
+      restoreBudget: async () => {
+        uploads += 1;
+        throw new Error("não deveria enviar");
+      },
+      purgeBudget: async () => {
+        uploads += 1;
+        throw new Error("não deveria enviar");
+      },
+      syncAll: async () => {
+        uploads += 1;
+        throw new Error("não deveria enviar");
+      },
+    } as unknown as SyncTransport;
+
+    const res = await processOutboxQueue({
+      baseUrl: "https://example.test",
+      token: tokenOrgA,
+      isOnline: () => true,
+      transport,
+    });
+    expect(res.processed).toBe(0);
+    expect(uploads).toBe(0);
+    expect((await listOutboxOps()).map((op) => op.budgetId)).toEqual(["bud-org-b-pending"]);
   });
 });

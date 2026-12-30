@@ -21,6 +21,7 @@ import { DEMO_BASES, createDefaultCustomBase } from "../data/demoBases";
 import { createDemoBudget } from "../data/demoBudget";
 import {
   broadcastCloudSessionUpdated,
+  broadcastOrgSwitchPrepare,
   requestCloudSessionFromOtherTabs,
   subscribeTabBudgetSaved,
   subscribeTabCloudSession,
@@ -66,7 +67,10 @@ import {
 import { fromCloudBudgetPayload } from "../lib/budgetSyncContract";
 import { getDatasetKey } from "../lib/universalBaseImporter";
 import {
-  clearLocalBudgetsForOrgSwitch,
+  getActiveLocalOrganizationId,
+  localDataBelongsToOrganization,
+  setActiveLocalOrganizationId,
+  swapLocalDataForOrganization,
   clearRecoverySnapshot,
   enqueueOutboxOp,
   generateStableUuid,
@@ -146,6 +150,7 @@ interface AppContextValue {
   pendingInvites: CloudPendingInvite[];
   switchOrganization: (organizationId: string) => Promise<void>;
   acceptPendingInvite: (invitationId: string) => Promise<void>;
+  prepareLocalDataBeforeOrganizationChange: () => Promise<void>;
   refreshOrganizationsAndInvites: () => Promise<void>;
   mergeCloudAuditLogs: (cloudLogs: AuditLogEntry[]) => void;
   syncWithCloud: () => Promise<CloudSyncSummary>;
@@ -388,6 +393,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.clearTimeout(autosaveTimerRef.current);
       autosaveTimerRef.current = null;
     }
+    const sessionOrg = saas.cloudSession?.organizationId ?? null;
+    if (sessionOrg && !(await localDataBelongsToOrganization(sessionOrg))) {
+      // B9: esta aba ainda tem dados em memória de outra empresa; não gravar nem enviar.
+      dirtyQueueRef.current.clear();
+      return;
+    }
     const entries = Array.from(dirtyQueueRef.current.values());
     if (entries.length === 0) return;
     dirtyQueueRef.current.clear();
@@ -432,14 +443,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const scheduleAutosave = useCallback(
     (budget: Budget) => {
-      dirtyQueueRef.current.set(budget.id, budget);
-      void saveRecoverySnapshot(budget);
-      if (autosaveTimerRef.current !== null) {
-        window.clearTimeout(autosaveTimerRef.current);
-      }
-      autosaveTimerRef.current = window.setTimeout(() => {
-        void flushDirtyBudgets();
-      }, 600);
+      const sessionOrg = cloudSessionRef.current?.organizationId ?? null;
+      void (async () => {
+        if (!(await localDataBelongsToOrganization(sessionOrg))) return;
+        dirtyQueueRef.current.set(budget.id, budget);
+        void saveRecoverySnapshot(budget);
+        if (autosaveTimerRef.current !== null) {
+          window.clearTimeout(autosaveTimerRef.current);
+        }
+        autosaveTimerRef.current = window.setTimeout(() => {
+          void flushDirtyBudgets();
+        }, 600);
+      })();
     },
     [flushDirtyBudgets]
   );
@@ -449,7 +464,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const handleVisibility = () => {
       if (document.visibilityState === "hidden") {
         if (activeBudgetRef.current && dirtyQueueRef.current.size > 0) {
-          saveRecoverySnapshotSync(activeBudgetRef.current);
+          const sessionOrg = cloudSessionRef.current?.organizationId ?? null;
+          void localDataBelongsToOrganization(sessionOrg).then((belongs) => {
+            if (belongs && activeBudgetRef.current) saveRecoverySnapshotSync(activeBudgetRef.current);
+          });
         }
         void flushDirtyBudgets();
       }
@@ -1095,6 +1113,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const unsub = subscribeTabCloudSession(
       (incoming) => {
+        const previousOrg = cloudSessionRef.current?.organizationId ?? null;
+        const nextOrg = incoming?.organizationId ?? null;
+        if (previousOrg && nextOrg && previousOrg !== nextOrg) {
+          // B9: outra aba trocou de empresa. Descarta edições em memória da empresa anterior
+          // (já gravadas no prepare) e recarrega os dados locais da empresa nova.
+          dirtyQueueRef.current.clear();
+          void refreshRepositoryState();
+        }
         setSaas((prev) => {
           if (incoming && prev.cloudSession?.accessToken === incoming.accessToken) return prev;
           if (!incoming && !prev.cloudSession) return prev;
@@ -1108,7 +1134,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         });
       },
-      () => cloudSessionRef.current
+      () => cloudSessionRef.current,
+      () => {
+        void persistDirtyQueueLocally();
+      }
     );
 
     if (!sessionRestoreAttemptedRef.current && !saas.cloudSession && apiConfig.baseUrl) {
@@ -1185,6 +1214,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [apiConfig.baseUrl, refreshOrganizationsAndInvites, saas.cloudSession]);
 
   const setCloudSession = (session: CloudSession | null) => {
+    if (session?.organizationId) {
+      void (async () => {
+        const activeOrg = await getActiveLocalOrganizationId();
+        if (!activeOrg) {
+          await setActiveLocalOrganizationId(session.organizationId);
+          return;
+        }
+        if (activeOrg !== session.organizationId) {
+          await swapLocalDataForOrganization(activeOrg, session.organizationId);
+          await refreshRepositoryState();
+        }
+      })();
+    }
     setSaas((prev) => ({
       ...prev,
       cloudSession: session,
@@ -1240,48 +1282,110 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const applyOrganizationSwitch = async (nextSession: CloudSession) => {
-    // B9: tenta enviar pendências da empresa anterior antes de limpar o armazenamento local
-    if (saas.cloudSession && apiConfig.baseUrl && canPerform(saas.cloudSession.role, "budget:write") && isOnline) {
-      try {
-        await flushDirtyBudgets();
-      } catch {
-        // segue para limpeza isolada para evitar vazamento entre empresas
+  const persistDirtyQueueLocally = async () => {
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const sessionOrg = cloudSessionRef.current?.organizationId ?? null;
+    if (!(await localDataBelongsToOrganization(sessionOrg))) {
+      dirtyQueueRef.current.clear();
+      return;
+    }
+    const entries = Array.from(dirtyQueueRef.current.values());
+    dirtyQueueRef.current.clear();
+    for (const budget of entries) {
+      const existing = await getBudgetRecord(budget.id);
+      const syncEnabled = existing ? existing.meta.syncEnabled : true;
+      const baseRevision = existing ? existing.meta.baseRevision : budget.cloudVersion ?? 0;
+      await saveBudgetRecord(budget, {
+        markDirty: true,
+        syncEnabled,
+        baseRevision,
+      });
+      if (syncEnabled) {
+        await enqueueOutboxOp({
+          budgetId: budget.id,
+          kind: "upsert",
+          baseRevision,
+        });
       }
     }
-    await clearLocalBudgetsForOrgSwitch();
-    const demo = createDemoBudget();
-    setBudgets([demo]);
-    setActiveBudgetIdState(demo.id);
-    setBudgetRecords([]);
-    setTrashRecords([]);
-    setOutboxOps([]);
+  };
+
+  const syncCurrentOrganizationBeforeSwitch = async () => {
+    const session = cloudSessionRef.current;
+    if (!session || !apiConfig.baseUrl) return;
+    await persistDirtyQueueLocally();
+    if (!isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) return;
+    if (!canPerform(session.role, "budget:write")) return;
+    try {
+      await processOutboxQueue({
+        baseUrl: apiConfig.baseUrl,
+        token: session.accessToken,
+      });
+      await runFullBidirectionalSync({
+        baseUrl: apiConfig.baseUrl,
+        token: session.accessToken,
+      });
+    } catch {
+      // Pendências que não subirem ficam guardadas no arquivo local desta empresa.
+    }
+  };
+
+  const applyOrganizationSwitch = async (previousOrganizationId: string, nextSession: CloudSession) => {
+    await swapLocalDataForOrganization(previousOrganizationId, nextSession.organizationId);
+    await refreshRepositoryState();
+    const active = await listActiveBudgetRecords();
+    if (active.length === 0) {
+      const demo = createDemoBudget();
+      setBudgets([demo]);
+      setActiveBudgetIdState(demo.id);
+    } else {
+      setBudgets(active.map((r) => r.budget));
+      setActiveBudgetIdState(active[0].id);
+    }
     setCloudSession(nextSession);
+    if (apiConfig.baseUrl) {
+      void runAutoSyncForSession(nextSession);
+    }
   };
 
   const switchOrganization = async (organizationId: string): Promise<void> => {
-    if (!saas.cloudSession || !apiConfig.baseUrl) {
+    const current = cloudSessionRef.current;
+    if (!current || !apiConfig.baseUrl) {
       throw new Error("Conecte-se à nuvem para trocar de empresa.");
     }
-    if (organizationId === saas.cloudSession.organizationId) return;
+    if (organizationId === current.organizationId) return;
+    await prepareLocalDataBeforeOrganizationChange();
+    const previousOrganizationId = current.organizationId;
     const nextSession = await switchCloudOrganization(
       apiConfig.baseUrl,
-      saas.cloudSession.accessToken,
+      current.accessToken,
       organizationId
     );
-    await applyOrganizationSwitch(nextSession);
+    await applyOrganizationSwitch(previousOrganizationId, nextSession);
+  };
+
+  const prepareLocalDataBeforeOrganizationChange = async (): Promise<void> => {
+    broadcastOrgSwitchPrepare();
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
+    await syncCurrentOrganizationBeforeSwitch();
   };
 
   const acceptPendingInvite = async (invitationId: string): Promise<void> => {
-    if (!saas.cloudSession || !apiConfig.baseUrl) {
+    const current = cloudSessionRef.current;
+    if (!current || !apiConfig.baseUrl) {
       throw new Error("Faça login na nuvem para aceitar convites.");
     }
+    await prepareLocalDataBeforeOrganizationChange();
+    const previousOrganizationId = current.organizationId;
     const nextSession = await acceptMyPendingInvite(
       apiConfig.baseUrl,
-      saas.cloudSession.accessToken,
+      current.accessToken,
       invitationId
     );
-    await applyOrganizationSwitch(nextSession);
+    await applyOrganizationSwitch(previousOrganizationId, nextSession);
   };
 
   const mergeCloudAuditLogs = (cloudLogs: AuditLogEntry[]) => {
@@ -1459,6 +1563,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingInvites,
         switchOrganization,
         acceptPendingInvite,
+        prepareLocalDataBeforeOrganizationChange,
         refreshOrganizationsAndInvites,
         mergeCloudAuditLogs,
         syncWithCloud,

@@ -228,13 +228,16 @@ def test_org_invite_and_accept_invite_flow(tmp_path: Path):
     assert "token" not in invite_emails[0].metadata
     invite_token = invite_emails[0].text.split("Token: ")[-1].strip()
 
+    from tests.helpers import make_register_payload
+    reg_ana = client.post(
+        "/api/v1/auth/register",
+        json=make_register_payload(email="orcamentista@eng.com.br", org_name="Org Ana", password="AnaPassword123!"),
+    )
+    assert reg_ana.status_code == 201, reg_ana.text
     accept_resp = client.post(
         "/api/v1/org/accept-invite",
-        json={
-            "token": invite_token,
-            "full_name": "Ana Orçamentista",
-            "password": "AnaPassword123!",
-        },
+        headers={"Authorization": f"Bearer {reg_ana.json()['access_token']}"},
+        json={"token": invite_token},
     )
     assert accept_resp.status_code == 200, accept_resp.text
     session = accept_resp.json()

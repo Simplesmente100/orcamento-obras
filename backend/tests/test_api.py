@@ -228,9 +228,16 @@ def test_rbac_visualizador_cannot_write_or_delete(client: TestClient):
         if m.metadata.get("type") == "org_invite" and m.to == "leitor@rbac.com"
     ]
     invite_token = invite_emails[-1].text.split("Token: ")[-1].strip()
+    from tests.helpers import make_register_payload
+    reg_viewer = client.post(
+        "/api/v1/auth/register",
+        json=make_register_payload(email="leitor@rbac.com", org_name="Org Leitor", password="LeitorPassword1"),
+    )
+    assert reg_viewer.status_code == 201, reg_viewer.text
     viewer = client.post(
         "/api/v1/org/accept-invite",
-        json={"token": invite_token, "full_name": "Auditor Externo", "password": "LeitorPassword1"},
+        headers=_auth(reg_viewer.json()["access_token"]),
+        json={"token": invite_token},
     ).json()
     assert viewer["role"] == "VISUALIZADOR"
 

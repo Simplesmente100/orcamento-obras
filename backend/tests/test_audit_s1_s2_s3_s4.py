@@ -59,8 +59,9 @@ def test_s1_existing_account_invite_never_leaks_url_and_requires_auth(tmp_path: 
             json={"email": "vitima.s1@gmail.com", "display_name": "Vitima", "role": "VISUALIZADOR"},
         )
         assert inv.status_code == 201, inv.text
-        # S1: NUNCA devolver invite_url para conta já existente mesmo em modo dev
-        assert inv.json()["invite_url"] is None
+        # Sem e-mail, o link é entregue pelo convidante, mas sozinho não abre sessão.
+        assert inv.json()["invite_url"]
+        assert inv.json()["email_sent"] is False
 
         # Mesmo que o atacante obtenha o token, /accept-invite sem senha ou Bearer da vítima falha com 401
         token = _extract_invite_token(app, "vitima.s1@gmail.com")
@@ -78,7 +79,8 @@ def test_s1_existing_account_invite_never_leaks_url_and_requires_auth(tmp_path: 
             headers={"Authorization": f"Bearer {attacker['access_token']}"},
             json={"token": token},
         )
-        assert bad_wrong_bearer.status_code == 401
+        assert bad_wrong_bearer.status_code == 403
+        assert "access_token" not in bad_wrong_bearer.json()
 
         # Com o Bearer da própria vítima, o aceite funciona legitimamente
         ok_bearer = client.post(
@@ -100,7 +102,7 @@ def test_s1_production_never_returns_invite_url_even_for_new_user(tmp_path: Path
             json={"email": "novo.convidado@gmail.com", "display_name": "Novo", "role": "ORCAMENTISTA"},
         )
         assert inv.status_code == 201, inv.text
-        assert inv.json()["invite_url"] is None
+        assert inv.json()["invite_url"]
 
 
 def test_s2_only_owner_can_manage_owner_and_org_keeps_at_least_one_owner(tmp_path: Path):
@@ -116,9 +118,11 @@ def test_s2_only_owner_can_manage_owner_and_org_keeps_at_least_one_owner(tmp_pat
             json={"email": "admin.s2@gmail.com", "display_name": "Admin S2", "role": "ADMIN"},
         )
         adm_tok = _extract_invite_token(app, "admin.s2@gmail.com")
+        admin_reg = _reg(client, "admin.s2@gmail.com", "Admin S2", "Org Admin S2", password="AdminPassword#1")
         admin = client.post(
             "/api/v1/org/accept-invite",
-            json={"token": adm_tok, "full_name": "Admin S2", "password": "AdminPassword#1"},
+            headers={"Authorization": f"Bearer {admin_reg['access_token']}"},
+            json={"token": adm_tok},
         ).json()
         h_admin = {"Authorization": f"Bearer {admin['access_token']}"}
 
@@ -177,9 +181,11 @@ def test_s3_sync_deleted_ids_requires_delete_permission_and_checks_base_revision
             json={"email": "orc.s3@gmail.com", "display_name": "Orc S3", "role": "ORCAMENTISTA"},
         )
         orc_tok = _extract_invite_token(app, "orc.s3@gmail.com")
+        orc_reg = _reg(client, "orc.s3@gmail.com", "Orc S3", "Org Orc S3", password="OrcPassword#1")
         orc = client.post(
             "/api/v1/org/accept-invite",
-            json={"token": orc_tok, "full_name": "Orc S3", "password": "OrcPassword#1"},
+            headers={"Authorization": f"Bearer {orc_reg['access_token']}"},
+            json={"token": orc_tok},
         ).json()
         h_orc = {"Authorization": f"Bearer {orc['access_token']}"}
 

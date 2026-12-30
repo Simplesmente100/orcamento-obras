@@ -116,7 +116,7 @@ import type { CloudSession } from "../types";
 
 const CLOUD_SESSION_CHANNEL = "orcaobras_cloud_session_sync_v1";
 interface CloudSessionTabMsg {
-  type: "CLOUD_SESSION_UPDATED" | "CLOUD_SESSION_REQUEST";
+  type: "CLOUD_SESSION_UPDATED" | "CLOUD_SESSION_REQUEST" | "ORG_SWITCH_PREPARE";
   session?: CloudSession | null;
   senderTabId: string;
   ts: number;
@@ -182,9 +182,22 @@ export function requestCloudSessionFromOtherTabs(timeoutMs = 180): Promise<Cloud
   });
 }
 
+export function broadcastOrgSwitchPrepare(): void {
+  try {
+    getCloudSessionChannel()?.postMessage({
+      type: "ORG_SWITCH_PREPARE",
+      senderTabId: getCurrentTabId(),
+      ts: Date.now(),
+    } satisfies CloudSessionTabMsg);
+  } catch {
+    // ignore
+  }
+}
+
 export function subscribeTabCloudSession(
   onSessionReceived: (session: CloudSession | null) => void,
-  getCurrentSession: () => CloudSession | null
+  getCurrentSession: () => CloudSession | null,
+  onOrgSwitchPrepare?: () => void
 ): () => void {
   const ch = getCloudSessionChannel();
   if (!ch) return () => {};
@@ -194,6 +207,10 @@ export function subscribeTabCloudSession(
     if (data.type === "CLOUD_SESSION_REQUEST") {
       const current = getCurrentSession();
       if (current?.accessToken) broadcastCloudSessionUpdated(current);
+      return;
+    }
+    if (data.type === "ORG_SWITCH_PREPARE") {
+      onOrgSwitchPrepare?.();
       return;
     }
     if (data.type === "CLOUD_SESSION_UPDATED") {

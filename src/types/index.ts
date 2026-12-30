@@ -429,6 +429,8 @@ export interface Budget {
   // Fase 3 — Gestão de Obra, Planejamento, Suprimentos, Contratos e Financeiro
   gantt?: GanttPlan;
   msProjectSchedule?: MsProjectSchedule;
+  /** B16: qual fonte vale para o cronograma físico-financeiro. O cronograma salvo nunca é apagado ao aplicar o Gantt. */
+  scheduleSource?: "msproject" | "gantt" | "schedule";
   rdoEntries?: RdoEntry[];
   suppliers?: Supplier[];
   requisitions?: PurchaseRequisition[];

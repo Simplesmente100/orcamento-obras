@@ -207,6 +207,7 @@ export interface CloudPendingInvite {
   display_name: string;
   expires_at: string;
   created_at: string;
+  accept_by_id?: boolean;
 }
 
 export async function listCloudOrganizations(

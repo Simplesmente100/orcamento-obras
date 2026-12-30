@@ -80,6 +80,7 @@ export const ContaEquipeView: React.FC = () => {
   const [teamMsg, setTeamMsg] = useState<string | null>(null);
   const [orgSwitchBusyId, setOrgSwitchBusyId] = useState<string | null>(null);
   const [inviteAcceptBusyId, setInviteAcceptBusyId] = useState<string | null>(null);
+  const [inviteDeliveryUrl, setInviteDeliveryUrl] = useState<string | null>(null);
 
   const handleTestHealth = async () => {
     setCheckingHealth(true);
@@ -167,12 +168,16 @@ export const ContaEquipeView: React.FC = () => {
         ]);
         setInviteName("");
         setInviteEmail("");
-        const invAny = inv as { email: string; email_sent?: boolean };
+        const invAny = inv as { email: string; email_sent?: boolean; invite_url?: string | null };
         if (invAny.email_sent === false) {
+          setInviteDeliveryUrl(invAny.invite_url ?? null);
           setTeamMsg(
-            `Convite registrado para ${invAny.email} (válido por 7 dias). Como o envio de e-mail ainda não está configurado, peça à pessoa para entrar na conta dela com esse e-mail (ou criar uma conta com esse e-mail) e aceitar em Conta & Equipe → Convites pendentes.`
+            invAny.invite_url
+              ? `Convite registrado para ${invAny.email} (válido por 7 dias). O envio de e-mail não está configurado: entregue pessoalmente o link abaixo. A pessoa precisa entrar na conta desse e-mail (ou criar a conta e entrar) e então abrir o link para aceitar.`
+              : `Convite registrado para ${invAny.email} (válido por 7 dias). Como o envio de e-mail não está configurado, a pessoa pode aceitar em Conta & Equipe → Convites pendentes somente se a conta dela já existia antes do convite ou tiver e-mail verificado.`
           );
         } else {
+          setInviteDeliveryUrl(null);
           setTeamMsg(`Convite enviado por e-mail para ${inv.email} (válido por 7 dias).`);
         }
       } catch (err) {
@@ -251,21 +256,27 @@ export const ContaEquipeView: React.FC = () => {
                     {new Date(inv.expires_at).toLocaleDateString("pt-BR")}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={inviteAcceptBusyId === inv.id}
-                  onClick={() => {
-                    setInviteAcceptBusyId(inv.id);
-                    setTeamMsg(null);
-                    void acceptPendingInvite(inv.id)
-                      .then(() => setTeamMsg(`Convite para ${inv.org_name} aceito com sucesso!`))
-                      .catch((err) => setTeamMsg(err instanceof Error ? err.message : "Erro ao aceitar convite."))
-                      .finally(() => setInviteAcceptBusyId(null));
-                  }}
-                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-                >
-                  {inviteAcceptBusyId === inv.id ? "Aceitando..." : "Aceitar convite"}
-                </button>
+                {inv.accept_by_id === false ? (
+                  <span className="max-w-xs text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                    Para aceitar, abra o link de convite que quem convidou entregou a você, já conectado nesta conta.
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={inviteAcceptBusyId === inv.id}
+                    onClick={() => {
+                      setInviteAcceptBusyId(inv.id);
+                      setTeamMsg(null);
+                      void acceptPendingInvite(inv.id)
+                        .then(() => setTeamMsg(`Convite para ${inv.org_name} aceito com sucesso!`))
+                        .catch((err) => setTeamMsg(err instanceof Error ? err.message : "Erro ao aceitar convite."))
+                        .finally(() => setInviteAcceptBusyId(null));
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {inviteAcceptBusyId === inv.id ? "Aceitando..." : "Aceitar convite"}
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -675,6 +686,25 @@ export const ContaEquipeView: React.FC = () => {
         )}
 
         {teamMsg && <div className="text-xs font-medium text-brand-700">{teamMsg}</div>}
+        {inviteDeliveryUrl && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            <span className="font-semibold">Link para entregar pessoalmente:</span>
+            <a href={inviteDeliveryUrl} className="break-all font-mono text-[11px] underline" target="_blank" rel="noopener noreferrer">
+              {inviteDeliveryUrl}
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                  void navigator.clipboard.writeText(inviteDeliveryUrl);
+                }
+              }}
+              className="rounded-md border border-amber-400 bg-white px-2 py-1 text-[11px] font-semibold"
+            >
+              Copiar link
+            </button>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">

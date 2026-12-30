@@ -78,7 +78,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   onBackToLanding,
   onAuthenticated,
 }) => {
-  const { apiConfig, setCloudSession } = useApp();
+  const { apiConfig, setCloudSession, prepareLocalDataBeforeOrganizationChange } = useApp();
   const initialUrlAction = useMemo(
     () => (typeof window !== "undefined" ? extractAuthActionFromUrl(window.location.search, window.location.hash) : null),
     []
@@ -177,6 +177,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
           saveAuthSession(session);
           setCardNumber("");
       setCardCvv("");
+          const pendingInvite = (() => {
+            try {
+              return sessionStorage.getItem("orcaobras_pending_invite_token");
+            } catch {
+              return null;
+            }
+          })();
+          if (pendingInvite) {
+            window.location.hash = `#accept-invite=${encodeURIComponent(pendingInvite)}`;
+            setActionToken(pendingInvite);
+            setTab("invite");
+            setInfo("Conta conectada. Confirme o aceite do convite.");
+            return;
+          }
       onAuthenticated(session);
           return;
         } catch (cloudErr) {
@@ -295,6 +309,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
         createdAt: new Date().toISOString(),
       };
       saveAuthSession(session);
+      const pendingInvite = (() => {
+        try {
+          return sessionStorage.getItem("orcaobras_pending_invite_token");
+        } catch {
+          return null;
+        }
+      })();
+      if (pendingInvite) {
+        window.location.hash = `#accept-invite=${encodeURIComponent(pendingInvite)}`;
+        setActionToken(pendingInvite);
+        setTab("invite");
+        setInfo("Conta criada. Confirme o aceite do convite.");
+        return;
+      }
       onAuthenticated(session);
     } catch (cloudErr) {
       const msg = cloudErr instanceof Error ? cloudErr.message : "Não foi possível concluir o cadastro.";
@@ -428,13 +456,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setError("Informe o código do convite recebido.");
       return;
     }
+    const currentToken = getInMemoryAccessToken();
+    if (!currentToken) {
+      try {
+        sessionStorage.setItem("orcaobras_pending_invite_token", actionToken.trim());
+      } catch {
+        // ignore
+      }
+      setError("Entre na conta do e-mail convidado para aceitar este convite. O link sozinho não abre a sessão.");
+      return;
+    }
     setLoading(true);
     try {
-      const currentToken = getInMemoryAccessToken();
+      await prepareLocalDataBeforeOrganizationChange();
       const res = await acceptOrgInvite(cloudUrl, {
         token: actionToken.trim(),
-        fullName: name.trim() || undefined,
-        password: password || undefined,
         accessToken: currentToken,
       });
       setCloudSession({
@@ -459,6 +495,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
         createdAt: new Date().toISOString(),
       };
       saveAuthSession(session);
+      try {
+        sessionStorage.removeItem("orcaobras_pending_invite_token");
+      } catch {
+        // ignore
+      }
       clearAuthUrlParams();
       onAuthenticated(session);
     } catch (err) {
@@ -1061,8 +1102,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {tab === "invite" && (
               <form onSubmit={handleAcceptInviteSubmit} noValidate className="mt-5 space-y-4">
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Para contas novas, informe seu nome e crie uma senha. Se você já possui conta cadastrada, informe sua senha atual para confirmar o vínculo à equipe.
+                  O link sozinho não abre a sessão. Entre na conta do e-mail convidado e confirme o aceite. Se ainda não tiver conta, crie a conta desse e-mail, entre e volte para aceitar.
                 </p>
+                {!getInMemoryAccessToken() && (
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => switchTab("login")} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200">
+                      Entrar na conta convidada
+                    </button>
+                    <button type="button" onClick={() => switchTab("register")} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200">
+                      Criar conta
+                    </button>
+                  </div>
+                )}
                 <div>
                   <label htmlFor="auth-invite-token" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Token do convite
@@ -1077,39 +1128,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                   />
                 </div>
-                <div>
-                  <label htmlFor="auth-invite-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Nome completo (opcional se já possui conta)
-                  </label>
-                  <input
-                    id="auth-invite-name"
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Seu nome completo"
-                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="auth-invite-pass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Senha (nova conta ou senha atual da sua conta)
-                  </label>
-                  <input
-                    id="auth-invite-pass"
-                    type={showPassword ? "text" : "password"}
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Mínimo 6 caracteres"
-                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                </div>
                 <button
                   type="submit"
                   disabled={loading}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 disabled:opacity-60"
                 >
-                  <span>{loading ? "Aceitando convite..." : "Aceitar convite e entrar"}</span>
+                  <span>{loading ? "Aceitando convite..." : "Aceitar convite"}</span>
                 </button>
               </form>
             )}

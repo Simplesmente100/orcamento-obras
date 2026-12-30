@@ -13,6 +13,7 @@ import {
   enqueueOutboxOp,
   saveBudgetRecord,
   saveLocalRevision,
+  localDataBelongsToOrganization,
   setBudgetConflict,
   softDeleteBudgetLocal,
   updateOutboxOp,
@@ -166,6 +167,24 @@ export interface ProcessOutboxResult {
 /**
  * Processa a fila persistente (outbox) com retry exponencial, idempotência e captura de conflito 409.
  */
+function organizationIdFromAccessToken(token: string): string | null {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return null;
+    const padded = part.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((part.length + 3) % 4);
+    const json = JSON.parse(atob(padded)) as { org_id?: unknown };
+    return typeof json.org_id === "string" && json.org_id ? json.org_id : null;
+  } catch {
+    return null;
+  }
+}
+
+async function tokenMatchesActiveLocalOrganization(token: string): Promise<boolean> {
+  const orgId = organizationIdFromAccessToken(token);
+  if (!orgId) return true;
+  return localDataBelongsToOrganization(orgId);
+}
+
 export async function processOutboxQueue(config: SyncContextConfig): Promise<ProcessOutboxResult> {
   const isOnline = config.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const nowFn = config.now ?? (() => Date.now());
@@ -173,6 +192,11 @@ export async function processOutboxQueue(config: SyncContextConfig): Promise<Pro
 
   if (!isOnline()) {
     return { processed: 0, failed: 0, conflicts: [], offline: true, lastError: null };
+  }
+
+  // B9: outra aba pode ter trocado de empresa; não enviar dados locais de uma empresa com o token de outra.
+  if (!(await tokenMatchesActiveLocalOrganization(config.token))) {
+    return { processed: 0, failed: 0, conflicts: [], offline: false, lastError: null };
   }
 
   const ops = await listOutboxOps();
@@ -336,6 +360,18 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
     };
   }
 
+  if (!(await tokenMatchesActiveLocalOrganization(config.token))) {
+    return {
+      syncedAt: new Date().toISOString(),
+      pushedIds: [],
+      deletedPropagated: [],
+      tombstonesApplied: [],
+      conflicts: [],
+      offline: false,
+      error: null,
+    };
+  }
+
   const outboxRes = config.readOnly
     ? { processed: 0, succeeded: 0, conflicts: [] as BudgetConflictRecord[], failed: 0, remaining: 0, lastError: null }
     : await processOutboxQueue(config);
@@ -456,7 +492,7 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
       // N2: se o servidor trouxe versão nova de outro aparelho (não é um push nosso) E a cópia local mudou em voo,
       // ambas as cópias mudaram -> registra conflito em vez de adotar a revisão nova e sobrescrever o outro aparelho.
       const serverChangedRemotely = !pushedIdSet.has(cloudRow.id) && cloudRow.version !== snap.baseRevision;
-      if (serverChangedRemotely && !latest.meta.deletedAt) {
+      if (serverChangedRemotely) {
         const conflictRec = buildConflictRecord(latest.budget, {
           detail: "Ambas as cópias (local e servidor) mudaram durante a sincronização.",
           code: "VERSION_CONFLICT",
