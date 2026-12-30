@@ -1,5 +1,5 @@
 /* OrçaObras Pro — Service Worker Offline (Sprint 6A) */
-const CACHE_VERSION = "orcaobras-12ad4619e1";
+const CACHE_VERSION = "orcaobras-11d0bd34d9";
 const BASE_PATH = "/orcamento-obras/";
 const CORE_SHELL = [
   BASE_PATH,
