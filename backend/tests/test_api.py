@@ -211,8 +211,7 @@ def test_rbac_visualizador_cannot_write_or_delete(client: TestClient):
         headers=_auth(owner["access_token"]),
         json={"plan_key": "PRO", "billing_cycle": "MONTHLY", "provider": "ASAAS", "payment_method": "PIX"},
     )
-    assert up.status_code == 200
-    assert up.json()["status"] == "ACTIVE"
+    assert up.status_code == 503, up.text  # sem chave do Asaas nada é ativado; o trial já libera convites
 
     inv = client.post(
         "/api/v1/org/invite",

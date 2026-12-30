@@ -280,10 +280,7 @@ def test_b1_real_asaas_checkout_via_httpx(tmp_path: Path):
         )
     )
     client = TestClient(app)
-    mock_tok = MagicMock(status_code=200)
-    mock_tok.json.return_value = {"creditCardToken": "tok_asaas_live_123"}
-    with patch("app.antifraud.httpx.post", return_value=mock_tok):
-        owner = _register(client, "live.billing@obra.com.br", "Live Billing")
+    owner = _register(client, "live.billing@obra.com.br", "Live Billing")
     headers = {"Authorization": f"Bearer {owner['access_token']}"}
 
     # Mock Asaas /customers and /subscriptions
@@ -292,7 +289,11 @@ def test_b1_real_asaas_checkout_via_httpx(tmp_path: Path):
     mock_sub = MagicMock(status_code=200)
     mock_sub.json.return_value = {"id": "sub_asaas_456", "invoiceUrl": "https://api.asaas.com/i/real-invoice-456"}
 
-    with patch("app.routers.billing.httpx.post", side_effect=[mock_cust, mock_sub]) as mock_post:
+    mock_list = MagicMock(status_code=200)
+    mock_list.json.return_value = {"data": []}
+    with patch("app.routers.billing.httpx.get", return_value=mock_list), patch(
+        "app.routers.billing.httpx.post", side_effect=[mock_cust, mock_sub]
+    ) as mock_post:
         r_asaas = client.post(
             "/api/v1/billing/checkout",
             headers=headers,

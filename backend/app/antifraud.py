@@ -5,9 +5,9 @@ Regras implementadas:
   remoção de pontos e +alias na parte local, normalização de subdomínios para o domínio registrável raiz).
 - Validação real de CPF (algoritmo módulo 11) + hash HMAC-SHA256 com pepper do servidor.
 - Validação de telefone brasileiro (DDD válido + E.164 +55...) + hash HMAC-SHA256.
-- Validação de cartão de crédito contra geradores (tokenização online no Asaas quando ASAAS_API_KEY
-  estiver configurado; modo local_strict com Luhn + BIN/IIN real + bloqueio de cartões de teste/geradores
-  + validade/CVV + fingerprint HMAC-SHA256 sem NUNCA persistir ou logar o número puro do cartão ou CVV).
+- Validação de cartão de crédito contra geradores em modo local_strict (Luhn + BIN/IIN real + bloqueio de
+  cartões de teste/geradores + validade/CVV + fingerprint HMAC-SHA256 sem NUNCA persistir ou logar o
+  número puro do cartão ou CVV). O cadastro não envia dados de cartão ao Asaas.
 - Detecção de cartões diferentes do mesmo proprietário (CPF, telefone, e-mail canônico,
   card_fingerprint e device_fingerprint) com bloqueio de 12 meses (365 dias). O nome normalizado do titular
   reforça o bloqueio somente junto com um desses sinais do mesmo registro; sozinho não bloqueia homônimos.
@@ -21,7 +21,6 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
 
-import httpx
 from fastapi import HTTPException, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -549,15 +548,7 @@ def _looks_like_generated_or_test_card(digits: str) -> bool:
 
 
 def get_card_verification_mode(settings: Settings, customer_email: str | None = None) -> dict:
-    """Informa o modo de validação de cartão: Asaas (tokenização online) ou local_strict (sem chave)."""
-    if settings.asaas_api_key:
-        return {
-            "mode": "asaas_live",
-            "provider": "ASAAS",
-            "setup_intent_id": None,
-            "client_secret": None,
-            "message": "Validação e tokenização online de cartão via Asaas ativa.",
-        }
+    """Informa o modo de validação de cartão do cadastro (sempre local_strict)."""
     return {
         "mode": "local_strict",
         "provider": "ASAAS",
@@ -565,8 +556,7 @@ def get_card_verification_mode(settings: Settings, customer_email: str | None = 
         "client_secret": None,
         "message": (
             "Validação local rigorosa ativa (Luhn + BIN/IIN + bloqueio de cartões de teste/geradores + "
-            "fingerprint HMAC sem armazenar o número do cartão). "
-            "Configure ASAAS_API_KEY na Vercel para validação online junto às bandeiras."
+            "fingerprint HMAC sem armazenar o número do cartão)."
         ),
     }
 
@@ -646,35 +636,12 @@ def validate_and_fingerprint_card(
             detail=f"Código de segurança (CVV) inválido ({expected_cvv_len} dígitos obrigatórios).",
         )
 
+    # A validação do cartão no cadastro é sempre local e rigorosa (Luhn + BIN/IIN + bloqueio de
+    # cartões de teste/geradores + validade/CVV). A tokenização do Asaas
+    # (POST /v3/creditCard/tokenizeCreditCard) exige um cliente já criado no Asaas, CEP e número do
+    # endereço do titular, dados que o cadastro não coleta, e criaria clientes no Asaas antes de
+    # qualquer contratação. Por isso o cadastro não chama o Asaas, mesmo com ASAAS_API_KEY definida.
     verification_mode = "local_strict"
-    # Caminho Asaas online: quando ASAAS_API_KEY estiver configurado, valida/tokeniza o cartão no Asaas
-    if settings.asaas_api_key:
-        asaas_base = settings.asaas_api_url.rstrip("/")
-        tok_resp = httpx.post(
-            f"{asaas_base}/creditCard/tokenize",
-            headers={
-                "access_token": settings.asaas_api_key,
-                "Content-Type": "application/json",
-            },
-            json={
-                "creditCard": {
-                    "holderName": card_holder_name.strip(),
-                    "number": pan_digits,
-                    "expiryMonth": f"{exp_month:02d}",
-                    "expiryYear": str(exp_year),
-                    "ccv": cvv_digits,
-                }
-            },
-            timeout=15.0,
-        )
-        if tok_resp.status_code >= 400:
-            del pan_digits
-            del cvv_digits
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cartão recusado na validação online junto à bandeira (Asaas). Informe um cartão válido.",
-            )
-        verification_mode = "asaas_live"
 
     # Gera fingerprint irreversível e descarta PAN/CVV imediatamente
     fingerprint = hash_identifier(pan_digits, settings.jwt_secret, "card_pan")

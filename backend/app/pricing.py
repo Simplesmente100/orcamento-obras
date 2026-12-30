@@ -16,7 +16,7 @@ DEFAULT_BASE_PRICES: dict[str, str] = {
 # Custos padrão do gateway por cobrança recebida: valor fixo (R$) e percentual (%).
 # Podem ser sobrescritos por variáveis de ambiente.
 DEFAULT_METHOD_COSTS: dict[str, tuple[str, str]] = {
-    "PIX": ("1.99", "0"),
+    "PIX": ("0.00", "0"),
     "BOLETO": ("1.99", "0"),
     "CREDIT_CARD": ("0.49", "2.99"),
 }

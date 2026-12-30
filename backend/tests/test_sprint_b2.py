@@ -143,7 +143,7 @@ def test_b2_media_magic_bytes_rbac_budget_isolation_and_presign(tmp_path: Path):
         headers=h_a,
         json={"plan_key": "PRO", "billing_cycle": "MONTHLY", "provider": "ASAAS", "payment_method": "PIX"},
     )
-    assert up.status_code == 200, up.text
+    assert up.status_code == 503, up.text  # sem chave do Asaas nada é ativado; o trial já libera convites
     inv = client.post(
         "/api/v1/org/invite",
         headers=h_a,

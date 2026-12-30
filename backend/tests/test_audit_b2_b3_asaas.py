@@ -30,21 +30,28 @@ def _live_settings(tmp_path: Path) -> Settings:
 
 
 def _register_user(client: TestClient, email: str = "asaas.owner@gmail.com", cnpj: str | None = None):
-    from unittest.mock import MagicMock, patch
 
     payload = make_register_payload(email=email, full_name="Owner Asaas", org_name="Obra Asaas")
     if cnpj:
         payload["cnpj"] = cnpj
-    mock_tok = MagicMock(status_code=200)
-    mock_tok.json.return_value = {"creditCardToken": "tok_asaas_reg_123"}
-    with patch("app.antifraud.httpx.post", return_value=mock_tok):
-        r = client.post("/api/v1/auth/register", json=payload)
+    r = client.post("/api/v1/auth/register", json=payload)
     assert r.status_code == 201, r.text
     data = r.json()
     return data["access_token"], data["organization"]["id"]
 
 
-def test_b3_asaas_checkout_requires_cpf_or_cnpj_when_org_has_none(tmp_path: Path):
+def test_b3_asaas_checkout_requires_cpf_or_cnpj_when_org_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    def fake_get(url: str, *, headers=None, timeout=None):
+        assert "externalReference=" in url
+        return httpx.Response(200, json={"data": []})
+
+    def no_post(*args, **kwargs):
+        raise AssertionError("Não deve criar cliente sem CPF/CNPJ")
+
+    monkeypatch.setattr("app.routers.billing.httpx.get", fake_get)
+    monkeypatch.setattr("app.routers.billing.httpx.post", no_post)
     app = create_app(_live_settings(tmp_path))
     with TestClient(app) as client:
         token, _ = _register_user(client)
@@ -71,7 +78,7 @@ def test_b3_asaas_checkout_sends_next_due_date_cpf_and_fetches_payments_invoice_
         if url.endswith("/subscriptions"):
             assert "nextDueDate" in json and len(json["nextDueDate"]) == 10
             assert json["billingType"] == "CREDIT_CARD"
-            assert json["value"] == 60.31
+            assert json["value"] == 62.36
             assert json["cycle"] == "MONTHLY"
             # API v3 real do Asaas NÃO retorna invoiceUrl em POST /subscriptions
             return httpx.Response(200, json={"id": "sub_asaas_001", "status": "ACTIVE"})
@@ -79,6 +86,8 @@ def test_b3_asaas_checkout_sends_next_due_date_cpf_and_fetches_payments_invoice_
 
     def fake_get(url: str, *, headers=None, timeout=None):
         calls.append(("GET", url, None))
+        if "externalReference=" in url:
+            return httpx.Response(200, json={"data": []})
         assert url.endswith("/subscriptions/sub_asaas_001/payments")
         return httpx.Response(
             200,
@@ -112,9 +121,9 @@ def test_b3_asaas_checkout_sends_next_due_date_cpf_and_fetches_payments_invoice_
         data = r.json()
         assert data["mode"] == "live"
         assert data["checkout_id"] == "sub_asaas_001"
-        assert data["amount_brl"] == "60.31"
+        assert data["amount_brl"] == "62.36"
         assert data["checkout_url"] == "https://sandbox.asaas.com/i/pay_asaas_001"
-        assert [c[0] for c in calls] == ["POST", "POST", "GET"]
+        assert [c[0] for c in calls] == ["GET", "POST", "GET", "POST", "GET"]
 
 
 def test_b3_webhook_finds_org_by_subscription_id_without_external_reference(tmp_path: Path):

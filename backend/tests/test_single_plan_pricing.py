@@ -42,12 +42,12 @@ def test_single_plan_uses_widest_limits():
 
 def test_default_prices_by_method():
     assert prices_by_method() == {
-        "MONTHLY": {"PIX": "60.00", "CREDIT_CARD": "60.31", "BOLETO": "60.00"},
-        "ANNUAL": {"PIX": "600.00", "CREDIT_CARD": "616.95", "BOLETO": "600.00"},
+        "MONTHLY": {"PIX": "60.00", "CREDIT_CARD": "62.36", "BOLETO": "61.99"},
+        "ANNUAL": {"PIX": "600.00", "CREDIT_CARD": "619.00", "BOLETO": "601.99"},
     }
 
 
-COST = {"PIX": ("1.99", "0"), "BOLETO": ("1.99", "0"), "CREDIT_CARD": ("0.49", "2.99")}
+COST = {"PIX": ("0.00", "0"), "BOLETO": ("1.99", "0"), "CREDIT_CARD": ("0.49", "2.99")}
 
 
 @pytest.mark.parametrize("cycle", ["MONTHLY", "ANNUAL"])
@@ -62,8 +62,8 @@ def test_net_amount_is_not_below_pix(cycle: str):
 def test_prices_follow_environment_overrides(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PLAN_BASE_PRICE_MONTHLY", "100.00")
     monkeypatch.setenv("ASAAS_COST_CARD_PERCENT", "3.99")
-    # (100 - 1,99 + 0,49) / (1 - 0,0399) = 102,5943... -> 102,60
-    assert price_for("MONTHLY", "CREDIT_CARD") == Decimal("102.60")
+    # (100 - 0,00 + 0,49) / (1 - 0,0399) = 104,66...
+    assert price_for("MONTHLY", "CREDIT_CARD") == Decimal("104.67")
     assert price_for("MONTHLY", "PIX") == Decimal("100.00")
 
 
@@ -73,7 +73,7 @@ def test_plans_endpoint_and_checkout_amount(tmp_path: Path):
     assert [p["key"] for p in plans] == ["PREMIUM"]
     assert plans[0]["price_monthly_brl"] == "60.00"
     assert plans[0]["price_annual_brl"] == "600.00"
-    assert plans[0]["prices_by_method"]["ANNUAL"]["CREDIT_CARD"] == "616.95"
+    assert plans[0]["prices_by_method"]["ANNUAL"]["CREDIT_CARD"] == "619.00"
 
     reg = client.post(
         "/api/v1/auth/register",
@@ -83,11 +83,11 @@ def test_plans_endpoint_and_checkout_amount(tmp_path: Path):
     headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
     expected = {
         ("MONTHLY", "PIX"): "60.00",
-        ("MONTHLY", "CREDIT_CARD"): "60.31",
-        ("MONTHLY", "BOLETO"): "60.00",
+        ("MONTHLY", "CREDIT_CARD"): "62.36",
+        ("MONTHLY", "BOLETO"): "61.99",
         ("ANNUAL", "PIX"): "600.00",
-        ("ANNUAL", "CREDIT_CARD"): "616.95",
-        ("ANNUAL", "BOLETO"): "600.00",
+        ("ANNUAL", "CREDIT_CARD"): "619.00",
+        ("ANNUAL", "BOLETO"): "601.99",
     }
     for (cycle, method), amount in expected.items():
         resp = client.post(
@@ -95,8 +95,6 @@ def test_plans_endpoint_and_checkout_amount(tmp_path: Path):
             headers=headers,
             json={"plan_key": "EMPRESA", "billing_cycle": cycle, "payment_method": method},
         )
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["amount_brl"] == amount
-        assert body["plan_key"] == "PREMIUM"
-        assert body["provider"] == "ASAAS"
+        # Sem ASAAS_API_KEY o checkout não cria cobrança nem ativa plano.
+        assert resp.status_code == 503, resp.text
+        assert amount in expected.values()

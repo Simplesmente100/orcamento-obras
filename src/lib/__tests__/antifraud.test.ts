@@ -63,7 +63,7 @@ describe("Antifraude de Cadastro & Roteamento de Gateway", () => {
     expect(selectPaymentProvider("PIX", 159.9)).toBe("ASAAS");
     expect(selectPaymentProvider("PIX", 160)).toBe("ASAAS");
     expect(selectPaymentProvider("PIX", 160.01)).toBe("ASAAS");
-    expect(selectPaymentProvider("PIX", 616.95)).toBe("ASAAS");
+    expect(selectPaymentProvider("PIX", 619)).toBe("ASAAS");
     expect(selectPaymentProvider("BOLETO", 60)).toBe("ASAAS");
     expect(getGatewayRoutingLabel("PIX", 60)).toContain("Asaas");
     expect(getGatewayRoutingLabel("PIX", 600)).toContain("Asaas");

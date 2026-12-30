@@ -89,8 +89,8 @@ export function canPerform(role: UserRole, permission: SaasPermission): boolean 
 export type PricesByMethod = Record<BillingCycle, Record<PaymentMethod, number>>;
 
 export const DEFAULT_PRICES_BY_METHOD: PricesByMethod = {
-  MONTHLY: { PIX: 60, CREDIT_CARD: 60.31, BOLETO: 60 },
-  ANNUAL: { PIX: 600, CREDIT_CARD: 616.95, BOLETO: 600 },
+  MONTHLY: { PIX: 60, CREDIT_CARD: 62.36, BOLETO: 61.99 },
+  ANNUAL: { PIX: 600, CREDIT_CARD: 619, BOLETO: 601.99 },
 };
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {

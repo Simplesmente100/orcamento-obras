@@ -52,8 +52,10 @@ export const PlanosView: React.FC = () => {
           paymentMethod: method,
           cpfCnpj: payerDoc.trim() || undefined,
         });
-        setPlanLocalOrCloud(planKey, res.provider, cycle);
-        if (res.status === "ACTIVE") {
+        if (res.status === "ACTIVE" && res.mode !== "sandbox") {
+          setPlanLocalOrCloud(planKey, res.provider, cycle);
+        }
+        if (res.status === "ACTIVE" && res.mode !== "sandbox") {
           setCloudSession({
             ...cloudSession,
             planKey,

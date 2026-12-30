@@ -259,14 +259,26 @@ def test_trial_7_days_active_vs_expired_402_and_premium_activation(tmp_path: Pat
     assert r_sub.status_code == 200
     assert r_sub.json()["trial_expired"] is True
 
-    # Assina o Plano Premium (modo sandbox dev) -> volta a liberar tudo!
+    # Sem chave do Asaas o checkout não ativa nada.
     r_chk = client.post(
         "/api/v1/billing/checkout",
         headers=headers,
         json={"plan_key": "PREMIUM", "billing_cycle": "MONTHLY", "provider": "ASAAS", "payment_method": "CREDIT_CARD"},
     )
-    assert r_chk.status_code == 200, r_chk.text
-    assert r_chk.json()["status"] == "ACTIVE"
+    assert r_chk.status_code == 503, r_chk.text
+    assert client.get("/api/v1/budgets", headers=headers).status_code == 402
+
+    # Pagamento confirmado pelo webhook do Asaas -> volta a liberar tudo!
+    r_wh = client.post(
+        "/api/v1/billing/webhooks/asaas",
+        headers={"asaas-access-token": "tok"},
+        json={
+            "id": "evt_trial_paid",
+            "event": "PAYMENT_CONFIRMED",
+            "payment": {"id": "pay_trial_paid", "externalReference": org_id},
+        },
+    )
+    assert r_wh.status_code == 200, r_wh.text
 
     assert client.get("/api/v1/budgets", headers=headers).status_code == 200
     assert client.get("/api/v1/auth/me", headers=headers).json()["organization"]["subscription_status"] == "ACTIVE"
@@ -297,7 +309,7 @@ def test_payment_gateway_routing_rules():
 
     # 3. PIX de valores maiores -> ASAAS
     assert select_payment_provider("PIX", Decimal("160.01")) == "ASAAS"
-    assert select_payment_provider("PIX", "616.95") == "ASAAS"
+    assert select_payment_provider("PIX", "619.00") == "ASAAS"
     assert select_payment_provider("PIX", "600.00") == "ASAAS"
 
     # 4. Boleto -> ASAAS
@@ -318,8 +330,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
         headers=headers,
         json={"plan_key": "PREMIUM", "billing_cycle": "MONTHLY", "payment_method": "PIX"},
     )
-    assert r_pix_low.status_code == 200, r_pix_low.text
-    assert r_pix_low.json()["provider"] == "ASAAS"
+    assert r_pix_low.status_code == 503, r_pix_low.text
 
     # PIX anual -> ASAAS
     r_pix_high = client.post(
@@ -327,8 +338,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
         headers=headers,
         json={"plan_key": "PREMIUM", "billing_cycle": "ANNUAL", "payment_method": "PIX"},
     )
-    assert r_pix_high.status_code == 200, r_pix_high.text
-    assert r_pix_high.json()["provider"] == "ASAAS"
+    assert r_pix_high.status_code == 503, r_pix_high.text
 
     # Cartão de crédito mensal -> ASAAS
     r_card = client.post(
@@ -336,8 +346,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
         headers=headers,
         json={"plan_key": "PREMIUM", "billing_cycle": "MONTHLY", "payment_method": "CREDIT_CARD"},
     )
-    assert r_card.status_code == 200, r_card.text
-    assert r_card.json()["provider"] == "ASAAS"
+    assert r_card.status_code == 503, r_card.text
 
     # Boleto mensal -> ASAAS
     r_boleto = client.post(
@@ -345,8 +354,7 @@ def test_checkout_auto_gateway_routing_end_to_end(tmp_path: Path):
         headers=headers,
         json={"plan_key": "PREMIUM", "billing_cycle": "MONTHLY", "payment_method": "BOLETO"},
     )
-    assert r_boleto.status_code == 200, r_boleto.text
-    assert r_boleto.json()["provider"] == "ASAAS"
+    assert r_boleto.status_code == 503, r_boleto.text
 
 def _register(client: TestClient, seed: int, **overrides):
     payload = make_register_payload(

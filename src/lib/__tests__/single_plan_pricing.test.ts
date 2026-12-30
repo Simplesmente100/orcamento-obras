@@ -17,8 +17,8 @@ describe("Plano único Premium", () => {
   });
 
   it("tem preço de referência por forma de pagamento", () => {
-    expect(DEFAULT_PRICES_BY_METHOD.MONTHLY).toEqual({ PIX: 60, CREDIT_CARD: 60.31, BOLETO: 60 });
-    expect(DEFAULT_PRICES_BY_METHOD.ANNUAL).toEqual({ PIX: 600, CREDIT_CARD: 616.95, BOLETO: 600 });
+    expect(DEFAULT_PRICES_BY_METHOD.MONTHLY).toEqual({ PIX: 60, CREDIT_CARD: 62.36, BOLETO: 61.99 });
+    expect(DEFAULT_PRICES_BY_METHOD.ANNUAL).toEqual({ PIX: 600, CREDIT_CARD: 619, BOLETO: 601.99 });
   });
 
   it("usa a tabela da API quando disponível e ignora respostas sem ela", async () => {
@@ -31,15 +31,15 @@ describe("Plano único Premium", () => {
               {
                 key: "PREMIUM",
                 prices_by_method: {
-                  MONTHLY: { PIX: "60.00", CREDIT_CARD: "60.31", BOLETO: "60.00" },
-                  ANNUAL: { PIX: "600.00", CREDIT_CARD: "616.95", BOLETO: "600.00" },
+                  MONTHLY: { PIX: "60.00", CREDIT_CARD: "62.36", BOLETO: "61.99" },
+                  ANNUAL: { PIX: "600.00", CREDIT_CARD: "619.00", BOLETO: "601.99" },
                 },
               },
             ],
           }),
           { status: 200 }
         )) as typeof fetch;
-      expect((await fetchPlanPrices("https://api.example"))?.ANNUAL.CREDIT_CARD).toBe(616.95);
+      expect((await fetchPlanPrices("https://api.example"))?.ANNUAL.CREDIT_CARD).toBe(619);
 
       globalThis.fetch = (async () =>
         new Response(JSON.stringify({ plans: [{ key: "PREMIUM" }] }), { status: 200 })) as typeof fetch;

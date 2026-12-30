@@ -1,13 +1,13 @@
 """Rotas de planos comerciais, assinaturas, checkout real Asaas e webhooks idempotentes."""
 from __future__ import annotations
 
+import calendar
 import hashlib
 import hmac
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -229,6 +229,267 @@ def get_subscription(
     }
 
 
+ASAAS_USER_AGENT = "OrcaObrasPro-Backend/1.0"
+ASAAS_TIMEOUT_SECONDS = 20.0
+
+_OPEN_PAYMENT_STATUSES = ("PENDING", "OVERDUE", "AWAITING_RISK_ANALYSIS")
+_PAID_PAYMENT_STATUSES = (
+    "CONFIRMED",
+    "RECEIVED",
+    "RECEIVED_IN_CASH",
+    "DUNNING_RECEIVED",
+)
+
+
+def _asaas_headers(settings: Settings) -> dict[str, str]:
+    return {
+        "access_token": settings.asaas_api_key or "",
+        "Content-Type": "application/json",
+        "User-Agent": ASAAS_USER_AGENT,
+    }
+
+
+def _asaas_request(
+    method: str,
+    url: str,
+    *,
+    settings: Settings,
+    json_body: dict | None = None,
+) -> httpx.Response:
+    """Executa uma chamada HTTP ao Asaas com User-Agent, timeout e erro de rede tratado em português."""
+    headers = _asaas_headers(settings)
+    try:
+        if method == "GET":
+            return httpx.get(url, headers=headers, timeout=ASAAS_TIMEOUT_SECONDS)
+        if method == "PUT":
+            return httpx.put(url, headers=headers, json=json_body, timeout=ASAAS_TIMEOUT_SECONDS)
+        return httpx.post(url, headers=headers, json=json_body, timeout=ASAAS_TIMEOUT_SECONDS)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="O Asaas demorou para responder. Tente novamente em alguns instantes.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Não foi possível conectar ao Asaas. Tente novamente em alguns instantes.",
+        ) from exc
+
+
+def _asaas_json(resp: httpx.Response) -> dict:
+    try:
+        data = resp.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _asaas_error_detail(resp: httpx.Response) -> str:
+    errors = _asaas_json(resp).get("errors")
+    if isinstance(errors, list):
+        parts = [
+            str(e.get("description") or "").strip()
+            for e in errors
+            if isinstance(e, dict) and str(e.get("description") or "").strip()
+        ]
+        if parts:
+            return " ".join(parts)[:300]
+    return ""
+
+
+def _asaas_failure(action: str, resp: httpx.Response) -> HTTPException:
+    detail = f"Falha ao {action} no Asaas ({resp.status_code})."
+    extra = _asaas_error_detail(resp)
+    if extra:
+        detail = f"{detail} {extra}"
+    code = status.HTTP_502_BAD_GATEWAY
+    if resp.status_code == 400:
+        # Erro de validação do próprio pedido (ex.: CPF/CNPJ recusado pelo Asaas)
+        code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    return HTTPException(status_code=code, detail=detail)
+
+
+def _query(value: str) -> str:
+    from urllib.parse import quote
+
+    return quote(value, safe="")
+
+
+def _ensure_customer_notifications_disabled(settings: Settings, base_url: str, customer: dict) -> None:
+    """Desliga as notificações pagas de cobrança (e-mail/SMS/WhatsApp/voz) de um cliente já existente."""
+    if customer.get("notificationDisabled") is True:
+        return
+    customer_id = str(customer.get("id") or "")
+    if not customer_id:
+        return
+    resp = _asaas_request(
+        "PUT",
+        f"{base_url}/customers/{customer_id}",
+        settings=settings,
+        json_body={"notificationDisabled": True},
+    )
+    if resp.status_code >= 400:
+        raise _asaas_failure("desativar as notificações pagas do cliente", resp)
+
+
+def _resolve_asaas_customer(
+    *,
+    settings: Settings,
+    base_url: str,
+    org: Organization,
+    user_email: str,
+    cpf_cnpj: str | None,
+) -> str:
+    """Reutiliza o cliente Asaas da empresa (por ID salvo ou externalReference) ou cria um novo."""
+    if org.external_customer_id:
+        resp = _asaas_request("GET", f"{base_url}/customers/{org.external_customer_id}", settings=settings)
+        if resp.status_code == 200:
+            data = _asaas_json(resp)
+            if data.get("id") and not data.get("deleted"):
+                _ensure_customer_notifications_disabled(settings, base_url, data)
+                return str(data["id"])
+        elif resp.status_code not in (400, 404):
+            raise _asaas_failure("consultar o cliente", resp)
+
+    resp = _asaas_request(
+        "GET",
+        f"{base_url}/customers?externalReference={_query(org.id)}&limit=10",
+        settings=settings,
+    )
+    if resp.status_code >= 400:
+        raise _asaas_failure("consultar clientes", resp)
+    rows = _asaas_json(resp).get("data")
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict) and row.get("id") and not row.get("deleted"):
+                _ensure_customer_notifications_disabled(settings, base_url, row)
+                return str(row["id"])
+
+    resolved_doc = normalize_cpf_cnpj(cpf_cnpj) or normalize_cpf_cnpj(org.cnpj)
+    if not resolved_doc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Informe um CPF ou CNPJ válido para criar o cadastro de cobrança no Asaas "
+                "(o documento é repassado direto ao gateway e não é armazenado em texto claro)."
+            ),
+        )
+    cust_resp = _asaas_request(
+        "POST",
+        f"{base_url}/customers",
+        settings=settings,
+        json_body={
+            "name": org.name,
+            "email": user_email,
+            "cpfCnpj": resolved_doc,
+            "externalReference": org.id,
+            # Desativa notificações pagas de cobrança para clientes criados pelo site.
+            "notificationDisabled": True,
+        },
+    )
+    if cust_resp.status_code >= 400:
+        raise _asaas_failure("criar cliente", cust_resp)
+    customer_id = str(_asaas_json(cust_resp).get("id") or "")
+    if not customer_id:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Resposta inválida do Asaas ao criar cliente.",
+        )
+    return customer_id
+
+
+def _subscription_payments(settings: Settings, base_url: str, subscription_id: str) -> list[dict]:
+    resp = _asaas_request("GET", f"{base_url}/subscriptions/{subscription_id}/payments", settings=settings)
+    if resp.status_code >= 400:
+        raise _asaas_failure("consultar cobranças da assinatura", resp)
+    rows = _asaas_json(resp).get("data")
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _invoice_url_from_payments(payments: list[dict]) -> str | None:
+    ordered = sorted(
+        payments,
+        key=lambda p: 0 if str(p.get("status") or "").upper() in _OPEN_PAYMENT_STATUSES else 1,
+    )
+    for p in ordered:
+        if p.get("deleted"):
+            continue
+        url = p.get("invoiceUrl") or p.get("bankSlipUrl")
+        if url:
+            return str(url)
+    return None
+
+
+def _find_reusable_subscription(
+    *,
+    settings: Settings,
+    base_url: str,
+    org: Organization,
+    customer_id: str,
+) -> tuple[dict | None, list[dict]]:
+    """Procura assinatura já existente da empresa no Asaas para não criar cobrança recorrente duplicada.
+
+    Retorna (assinatura_reutilizável, cobranças). Se houver assinatura ativa já paga e vigente, bloqueia (409).
+    """
+    candidates: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(row: object) -> None:
+        if isinstance(row, dict) and row.get("id") and str(row["id"]) not in seen and not row.get("deleted"):
+            seen.add(str(row["id"]))
+            candidates.append(row)
+
+    if org.external_subscription_id and not str(org.external_subscription_id).startswith("chk_"):
+        resp = _asaas_request("GET", f"{base_url}/subscriptions/{org.external_subscription_id}", settings=settings)
+        if resp.status_code == 200:
+            _add(_asaas_json(resp))
+        elif resp.status_code not in (400, 404):
+            raise _asaas_failure("consultar a assinatura", resp)
+
+    resp = _asaas_request(
+        "GET",
+        f"{base_url}/subscriptions?externalReference={_query(org.id)}&limit=20",
+        settings=settings,
+    )
+    if resp.status_code >= 400:
+        raise _asaas_failure("consultar assinaturas", resp)
+    rows = _asaas_json(resp).get("data")
+    if isinstance(rows, list):
+        for row in rows:
+            _add(row)
+
+    for sub in candidates:
+        if str(sub.get("status") or "").upper() != "ACTIVE":
+            continue
+        if str(sub.get("customer") or customer_id) != customer_id:
+            continue
+        payments = _subscription_payments(settings, base_url, str(sub["id"]))
+        statuses = [str(p.get("status") or "").upper() for p in payments if not p.get("deleted")]
+        if any(s in _OPEN_PAYMENT_STATUSES for s in statuses):
+            return sub, payments
+        if any(s in _PAID_PAYMENT_STATUSES for s in statuses):
+            period_end = _as_utc(org.current_period_end)
+            still_paid = (
+                (org.subscription_status or "").upper() in ("ACTIVE", "PAST_DUE")
+                and period_end is not None
+                and period_end + timedelta(days=max(0, settings.subscription_grace_days)) > utcnow()
+            )
+            if still_paid:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "Esta empresa já possui uma assinatura ativa no Asaas. "
+                        "As próximas cobranças são geradas automaticamente pela assinatura existente."
+                    ),
+                )
+            # Assinatura paga anteriormente, mas sem acesso vigente: reutiliza se houver cobrança aberta;
+            # se não houver, a próxima cobrança da recorrência será usada.
+            url = _invoice_url_from_payments(payments)
+            if url:
+                return sub, payments
+    return None, []
+
+
 def _create_asaas_checkout(
     *,
     settings: Settings,
@@ -241,55 +502,63 @@ def _create_asaas_checkout(
     amount_brl: str,
     cpf_cnpj: str | None = None,
 ) -> tuple[str, str, str]:
-    """Chama a API real do Asaas (v3) para criar cliente (se necessário), assinatura e obter o link de pagamento."""
+    """Chama a API real do Asaas (v3) para obter cliente, assinatura e link de pagamento sem duplicar assinaturas."""
     base_url = settings.asaas_api_url.rstrip("/")
-    headers = {
-        "access_token": settings.asaas_api_key or "",
-        "Content-Type": "application/json",
-    }
 
-    customer_id = org.external_customer_id
-    if not customer_id:
-        resolved_doc = normalize_cpf_cnpj(cpf_cnpj) or normalize_cpf_cnpj(org.cnpj)
-        if not resolved_doc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    "Informe um CPF ou CNPJ válido para criar o cadastro de cobrança no Asaas "
-                    "(o documento é repassado direto ao gateway e não é armazenado em texto claro)."
-                ),
-            )
-        cust_resp = httpx.post(
-            f"{base_url}/customers",
-            headers=headers,
-            json={
-                "name": org.name,
-                "email": user_email,
-                "cpfCnpj": resolved_doc,
-                "externalReference": org.id,
-            },
-            timeout=15.0,
-        )
-        if cust_resp.status_code >= 400:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Falha ao criar cliente no Asaas ({cust_resp.status_code}).",
-            )
-        customer_id = str(cust_resp.json().get("id") or "")
-        if not customer_id:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Resposta inválida do Asaas ao criar cliente.",
-            )
+    customer_id = _resolve_asaas_customer(
+        settings=settings,
+        base_url=base_url,
+        org=org,
+        user_email=user_email,
+        cpf_cnpj=cpf_cnpj,
+    )
 
     asaas_cycle = "YEARLY" if billing_cycle == "ANNUAL" else "MONTHLY"
     billing_type = payment_method if payment_method in ("PIX", "BOLETO", "CREDIT_CARD") else "PIX"
+
+    existing, payments = _find_reusable_subscription(
+        settings=settings,
+        base_url=base_url,
+        org=org,
+        customer_id=customer_id,
+    )
+    if existing is not None:
+        subscription_id = str(existing["id"])
+        same_terms = (
+            str(existing.get("billingType") or "").upper() == billing_type
+            and str(existing.get("cycle") or "").upper() == asaas_cycle
+            and Decimal(str(existing.get("value") or "0")).quantize(Decimal("0.01")) == Decimal(amount_brl)
+        )
+        if not same_terms:
+            upd = _asaas_request(
+                "PUT",
+                f"{base_url}/subscriptions/{subscription_id}",
+                settings=settings,
+                json_body={
+                    "billingType": billing_type,
+                    "value": float(Decimal(amount_brl)),
+                    "cycle": asaas_cycle,
+                    "updatePendingPayments": True,
+                },
+            )
+            if upd.status_code >= 400:
+                raise _asaas_failure("atualizar a assinatura pendente", upd)
+            payments = _subscription_payments(settings, base_url, subscription_id)
+        checkout_url = _invoice_url_from_payments(payments)
+        if not checkout_url:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Resposta do Asaas não retornou URL de pagamento para a assinatura.",
+            )
+        return customer_id, subscription_id, checkout_url
+
     # Data de vencimento obrigatória no Asaas (YYYY-MM-DD no fuso do Brasil, UTC-3)
     next_due_date = (datetime.now(UTC) - timedelta(hours=3)).date().isoformat()
-    sub_resp = httpx.post(
+    sub_resp = _asaas_request(
+        "POST",
         f"{base_url}/subscriptions",
-        headers=headers,
-        json={
+        settings=settings,
+        json_body={
             "customer": customer_id,
             "billingType": billing_type,
             "value": float(Decimal(amount_brl)),
@@ -298,14 +567,10 @@ def _create_asaas_checkout(
             "description": f"OrçaObras Pro — Plano {plan_name} ({billing_cycle})",
             "externalReference": org.id,
         },
-        timeout=15.0,
     )
     if sub_resp.status_code >= 400:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Falha ao criar assinatura no Asaas ({sub_resp.status_code}).",
-        )
-    sub_data = sub_resp.json()
+        raise _asaas_failure("criar assinatura", sub_resp)
+    sub_data = _asaas_json(sub_resp)
     subscription_id = str(sub_data.get("id") or "")
     if not subscription_id:
         raise HTTPException(
@@ -313,27 +578,15 @@ def _create_asaas_checkout(
             detail="Resposta do Asaas não retornou ID de assinatura.",
         )
 
-    checkout_url = sub_data.get("invoiceUrl") or sub_data.get("paymentLink") or sub_data.get("url")
-    if not checkout_url:
-        pay_resp = httpx.get(
-            f"{base_url}/subscriptions/{subscription_id}/payments",
-            headers=headers,
-            timeout=15.0,
-        )
-        if pay_resp.status_code >= 400:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Falha ao consultar cobranças da assinatura no Asaas ({pay_resp.status_code}).",
-            )
-        pay_data = pay_resp.json()
-        payments = pay_data.get("data") if isinstance(pay_data, dict) else None
-        if isinstance(payments, list) and payments:
-            first_payment = payments[0] if isinstance(payments[0], dict) else {}
-            checkout_url = (
-                first_payment.get("invoiceUrl")
-                or first_payment.get("bankSlipUrl")
-                or first_payment.get("url")
-            )
+    # Normalmente a resposta de POST /v3/subscriptions não traz invoiceUrl; o link fica nas cobranças geradas.
+    checkout_url = sub_data.get("invoiceUrl") or None
+    for _attempt in range(2):
+        if checkout_url:
+            break
+        payments = _subscription_payments(settings, base_url, subscription_id)
+        checkout_url = _invoice_url_from_payments(payments)
+        if checkout_url:
+            break
 
     if not checkout_url:
         raise HTTPException(
@@ -359,55 +612,14 @@ def create_checkout(
     has_live_key = bool(settings.asaas_api_key)
 
     if not has_live_key:
-        # Sprint B1 (#4): NUNCA ativar plano pago em produção sem credenciais do gateway!
-        if settings.is_production or settings.orcaobras_env.strip().lower() != "dev":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    "Gateway de cobrança Asaas não está configurado neste ambiente. "
-                    "Configure ASAAS_API_KEY."
-                ),
-            )
-
-        checkout_id = f"chk_{resolved_provider.lower()}_{uuid4().hex[:12]}"
-        days = 365 if body.billing_cycle == "ANNUAL" else 30
-        ctx.organization.plan_key = resolved_plan_key
-        ctx.organization.subscription_status = "ACTIVE"
-        ctx.organization.billing_provider = f"{resolved_provider}_SANDBOX"
-        ctx.organization.external_subscription_id = checkout_id
-        ctx.organization.current_period_end = utcnow() + timedelta(days=days)
-        record_audit(
-            db,
-            organization_id=ctx.organization.id,
-            user_id=ctx.user.id,
-            user_email=ctx.user.email,
-            action="BILLING_CHECKOUT_SANDBOX",
-            resource_type="subscription",
-            resource_id=checkout_id,
-            details={
-                "plan_key": resolved_plan_key,
-                "billing_cycle": body.billing_cycle,
-                "provider": resolved_provider,
-                "payment_method": body.payment_method,
-                "amount_brl": amount,
-            },
-            ip_address=ctx.ip_address,
-        )
-        db.commit()
-        return {
-            "mode": "sandbox",
-            "provider": resolved_provider,
-            "payment_method": body.payment_method,
-            "checkout_id": checkout_id,
-            "plan_key": resolved_plan_key,
-            "amount_brl": amount,
-            "status": "ACTIVE",
-            "checkout_url": f"{settings.app_base_url}?checkout_sandbox={checkout_id}",
-            "message": (
-                f"Plano {plan.name} ativado em modo sandbox ({resolved_provider}). "
-                "Configure ASAAS_API_KEY no servidor para cobrança real."
+        # Sem chave do Asaas nenhuma assinatura é ativada, em nenhum ambiente.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Gateway de cobrança Asaas não está configurado neste ambiente. "
+                "Configure ASAAS_API_KEY."
             ),
-        }
+        )
 
     # Integração real com o Asaas via httpx
     customer_id, subscription_id, checkout_url = _create_asaas_checkout(
@@ -456,6 +668,36 @@ def create_checkout(
     }
 
 
+def _add_months(d: date, months: int) -> date:
+    month_index = d.month - 1 + months
+    year = d.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(d.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def _period_end_for_payment(payment: dict, billing_cycle: str) -> datetime:
+    """Fim do período pago: vencimento da cobrança + 1 ciclo (mensal ou anual), fim do dia no horário de Brasília."""
+    raw_due = str(payment.get("dueDate") or "")[:10]
+    try:
+        due = date.fromisoformat(raw_due)
+    except ValueError:
+        due = (datetime.now(UTC) - timedelta(hours=3)).date()
+    end = _add_months(due, 12 if billing_cycle == "ANNUAL" else 1)
+    # 23:59:59 em UTC-3 == 02:59:59 UTC do dia seguinte
+    return datetime(end.year, end.month, end.day, 2, 59, 59, tzinfo=UTC) + timedelta(days=1)
+
+
+def _payment_already_credited(db: Session, payment_key: str) -> bool:
+    row = db.execute(
+        select(WebhookEvent).where(
+            WebhookEvent.provider == "ASAAS_PAYMENT",
+            WebhookEvent.event_id == payment_key,
+        )
+    ).scalar_one_or_none()
+    return row is not None
+
+
 def _find_org_for_asaas_webhook(
     db: Session,
     *,
@@ -490,11 +732,17 @@ async def asaas_webhook(
     settings: Settings = Depends(get_settings),
 ):
     token = request.headers.get("asaas-access-token") or ""
-    if not hmac.compare_digest(token, settings.asaas_webhook_token):
+    expected_token = settings.asaas_webhook_token or ""
+    if not expected_token or not hmac.compare_digest(token.encode("utf-8"), expected_token.encode("utf-8")):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token webhook Asaas inválido.")
 
     raw_body = await request.body()
-    payload = json.loads(raw_body.decode("utf-8"))
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payload de webhook inválido.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payload de webhook inválido.")
     event = str(payload.get("event") or "")
     payment = payload.get("payment") if isinstance(payload.get("payment"), dict) else {}
     subscription_obj = payload.get("subscription") if isinstance(payload.get("subscription"), dict) else {}
@@ -530,7 +778,12 @@ async def asaas_webhook(
     ):
         return {"status": "duplicate_ignored", "received": True, "event": event, "organization_updated": False}
 
+    updated = False
     if org is not None:
+        current_sub = (org.external_subscription_id or "").strip()
+        stale_subscription = bool(
+            sub_id and current_sub and not current_sub.startswith("chk_") and sub_id != current_sub
+        )
         raw_cycle = payload.get("billing_cycle") or payment.get("cycle") or subscription_obj.get("cycle")
         if str(raw_cycle or "").upper() in ("YEARLY", "ANNUAL"):
             norm_cycle = "ANNUAL"
@@ -545,20 +798,34 @@ async def asaas_webhook(
             fallback_plan=payload.get("plan_key"),
             fallback_cycle=norm_cycle,
         )
-        period_days = 365 if billing_cycle == "ANNUAL" else 30
 
-        if event in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"):
-            org.plan_key = plan_key
-            org.subscription_status = "ACTIVE"
-            org.billing_provider = "ASAAS"
-            if sub_id and not org.external_subscription_id:
-                org.external_subscription_id = sub_id
-            if customer_id and not org.external_customer_id:
-                org.external_customer_id = customer_id
-            now = utcnow()
-            current_end = _as_utc(org.current_period_end)
-            base_dt = current_end if (current_end is not None and current_end > now) else now
-            org.current_period_end = base_dt + timedelta(days=period_days)
+        if stale_subscription:
+            # Evento de uma assinatura antiga substituída por outra: não altera o acesso.
+            pass
+        elif event in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"):
+            payment_id = str(payment.get("id") or "").strip()
+            payment_key = f"paid:{payment_id}" if payment_id else f"paid-event:{event_id}"
+            if not _payment_already_credited(db, payment_key):
+                _record_webhook_idempotency(
+                    db,
+                    provider="ASAAS_PAYMENT",
+                    event_id=payment_key,
+                    event_type=event,
+                    organization_id=org.id,
+                    raw_body=raw_body,
+                )
+                org.plan_key = plan_key
+                org.subscription_status = "ACTIVE"
+                org.billing_provider = "ASAAS"
+                if sub_id and (not current_sub or current_sub.startswith("chk_")):
+                    org.external_subscription_id = sub_id
+                if customer_id and not org.external_customer_id:
+                    org.external_customer_id = customer_id
+                new_end = _period_end_for_payment(payment, billing_cycle)
+                current_end = _as_utc(org.current_period_end)
+                if current_end is None or new_end > current_end:
+                    org.current_period_end = new_end
+                updated = True
         elif event in (
             "PAYMENT_OVERDUE",
             "PAYMENT_CHARGEBACK_REQUESTED",
@@ -566,8 +833,10 @@ async def asaas_webhook(
             "PAYMENT_CREDIT_CARD_CAPTURE_REFUSED",
         ):
             org.subscription_status = "PAST_DUE"
+            updated = True
         elif event in ("SUBSCRIPTION_DELETED", "SUBSCRIPTION_INACTIVATED", "PAYMENT_REFUNDED"):
             org.subscription_status = "CANCELED"
+            updated = True
 
         record_audit(
             db,
@@ -583,8 +852,9 @@ async def asaas_webhook(
                 "plan_key": org.plan_key,
                 "billing_cycle": billing_cycle,
                 "status": org.subscription_status,
+                "ignored_stale_subscription": stale_subscription,
             },
         )
     db.commit()
 
-    return {"received": True, "event": event, "organization_updated": org is not None}
+    return {"received": True, "event": event, "organization_updated": updated}
