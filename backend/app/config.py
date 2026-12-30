@@ -47,6 +47,7 @@ class Settings:
     require_s3_in_production: bool = True
     redis_url: str | None = None
     trusted_proxies: tuple[str, ...] = ("127.0.0.1", "::1")
+    running_on_vercel: bool = False
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_pool_recycle: int = 1800
@@ -166,6 +167,7 @@ def load_settings() -> Settings:
         not in ("0", "false", "no"),
         redis_url=os.environ.get("REDIS_URL") or None,
         trusted_proxies=trusted_proxies,
+        running_on_vercel=os.environ.get("VERCEL", "").strip().lower() in ("1", "true", "yes"),
         db_pool_size=int(os.environ.get("DB_POOL_SIZE", "10")),
         db_max_overflow=int(os.environ.get("DB_MAX_OVERFLOW", "20")),
         db_pool_recycle=int(os.environ.get("DB_POOL_RECYCLE", "1800")),

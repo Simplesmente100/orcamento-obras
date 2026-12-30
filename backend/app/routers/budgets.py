@@ -1513,9 +1513,22 @@ def sync_budgets(
     """Sincronização bidirecional Local <-> Nuvem com conflitos, tombstones e idempotência."""
     require_role_permission(ctx.membership.role, "budget:read")
     can_write = ctx.membership.role in ("OWNER", "ADMIN", "ORCAMENTISTA", "ENGENHEIRO")
-    if body.deleted_ids:
+
+    all_rows = db.execute(
+        select(CloudBudget).where(CloudBudget.organization_id == ctx.organization.id)
+    ).scalars().all()
+    by_id = {r.id: r for r in all_rows}
+
+    # N1 + S3: ignora tombstones já aplicados (ou inexistentes) antes de exigir budget:delete;
+    # qualquer tentativa de apagar uma obra ainda ativa continua bloqueada com 403 para quem não tem permissão.
+    effective_deletions = [
+        del_item
+        for del_item in body.deleted_ids
+        if (existing := by_id.get(del_item.id)) is not None and existing.deleted_at is None
+    ]
+    if effective_deletions:
         require_role_permission(ctx.membership.role, "budget:delete")
-    if (body.budgets or body.deleted_ids) and can_write:
+    if (body.budgets or effective_deletions) and can_write:
         require_active_subscription(ctx.organization, settings)
 
     idem_key = _resolve_idempotency_key(idempotency_key, body.idempotency_key)
@@ -1525,19 +1538,14 @@ def sync_budgets(
 
     storage_before = _begin_storage_check(db, ctx.organization.id) if can_write and body.budgets else 0
 
-    all_rows = db.execute(
-        select(CloudBudget).where(CloudBudget.organization_id == ctx.organization.id)
-    ).scalars().all()
-    by_id = {r.id: r for r in all_rows}
-
     pushed: list[str] = []
     deleted_propagated: list[str] = []
     conflicts: list[dict[str, Any]] = []
     active_count = sum(1 for r in all_rows if r.deleted_at is None)
 
     # 1. Propagar exclusões (tombstones) enviadas pelo cliente (S3: exige budget:delete e respeita base_revision)
-    if body.deleted_ids:
-        for del_item in body.deleted_ids:
+    if effective_deletions:
+        for del_item in effective_deletions:
             existing = by_id.get(del_item.id)
             if existing is not None and existing.deleted_at is None:
                 if del_item.base_revision is not None and del_item.base_revision != existing.version:

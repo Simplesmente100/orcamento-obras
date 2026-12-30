@@ -131,7 +131,11 @@ export const Layout: React.FC<LayoutProps> = ({
     saas,
     currentRole,
     isCloudMode,
+    cloudOrganizations,
+    pendingInvites,
+    switchOrganization,
   } = useApp();
+  const [switchingOrg, setSwitchingOrg] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const integritySummary = useMemo(
     () =>
@@ -279,14 +283,55 @@ export const Layout: React.FC<LayoutProps> = ({
             )}
           </div>
         )}
-        <div className="space-y-0.5 px-0.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-medium text-slate-200">{company.razaoSocial}</span>
-            <span className="shrink-0 rounded bg-brand-700/60 px-1.5 py-0.5 text-[10px] font-semibold text-brand-200">
-              {activePlan.name}
-            </span>
-          </div>
-          <div className="truncate text-[11px]">{company.cnpj}</div>
+        <div className="space-y-1.5 px-0.5">
+          {isCloudMode && cloudOrganizations.length > 1 && saas.cloudSession ? (
+            <div className="space-y-1">
+              <label htmlFor="sidebar-org-switcher" className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Empresa ativa
+              </label>
+              <select
+                id="sidebar-org-switcher"
+                aria-label="Trocar de empresa"
+                disabled={switchingOrg}
+                value={saas.cloudSession.organizationId}
+                onChange={(e) => {
+                  const targetOrgId = e.target.value;
+                  if (!targetOrgId || targetOrgId === saas.cloudSession?.organizationId) return;
+                  setSwitchingOrg(true);
+                  void switchOrganization(targetOrgId).finally(() => setSwitchingOrg(false));
+                }}
+                className="w-full rounded-md border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs font-medium text-slate-100 focus:border-brand-500 focus:outline-none disabled:opacity-60"
+              >
+                {cloudOrganizations.map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.name} ({org.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium text-slate-200">
+                {saas.cloudSession?.organizationName || company.razaoSocial}
+              </span>
+              <span className="shrink-0 rounded bg-brand-700/60 px-1.5 py-0.5 text-[10px] font-semibold text-brand-200">
+                {activePlan.name}
+              </span>
+            </div>
+          )}
+          {isCloudMode && pendingInvites.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("conta-equipe");
+                setMobileOpen(false);
+              }}
+              className="w-full rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-left text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+            >
+              {pendingInvites.length} convite(s) pendente(s) — ver em Equipe
+            </button>
+          )}
+          {company.cnpj && <div className="truncate text-[11px]">{company.cnpj}</div>}
         </div>
       </div>
     </div>

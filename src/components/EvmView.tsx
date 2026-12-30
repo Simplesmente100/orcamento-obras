@@ -20,6 +20,7 @@ import {
   YAxis,
 } from "recharts";
 import { useApp } from "../context/AppContext";
+import { resolveEffectiveSchedule } from "../lib/schedule";
 import {
   calculateEvm,
   exportEvmToExcel,
@@ -51,7 +52,8 @@ const HEALTH_BADGE: Record<EvmHealth, { label: string; cls: string }> = {
 
 export const EvmView: React.FC = () => {
   const { activeBudget, company } = useApp();
-  const totalPeriods = Math.max(1, activeBudget.scheduleMonths || 6);
+  const effSchedule = useMemo(() => resolveEffectiveSchedule(activeBudget), [activeBudget]);
+  const totalPeriods = Math.max(1, effSchedule.months);
   const defaultPeriod = Math.min(totalPeriods, Math.max(1, (activeBudget.measurements ?? []).length));
 
   const [periodIndex, setPeriodIndex] = useState<number>(defaultPeriod);

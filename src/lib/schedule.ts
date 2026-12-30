@@ -1,7 +1,7 @@
 import type { Budget, ScheduleAllocation } from "../types";
 import { calculateBudget, type ComputedStage } from "./budgetCalc";
 import { d, Decimal } from "./decimal";
-import { computeMsProjectSchedule } from "./msproject";
+import { computeMsProjectSchedule, generateScheduleFromBudget } from "./msproject";
 
 export interface ScheduleStageRow {
   stageId: string;
@@ -117,12 +117,27 @@ export function resolveEffectiveSchedule(budget: Budget): EffectiveSchedule {
   const baseYm = resolveBaseYearMonth(budget);
   const baseMonths = Math.max(1, Math.min(36, budget.scheduleMonths || 6));
 
-  // 1. Fonte primária: msProjectSchedule (tela Cronograma)
-  if (budget.msProjectSchedule && budget.msProjectSchedule.tasks.length > 0) {
-    const computedMs = computeMsProjectSchedule(budget.msProjectSchedule);
+  const hasExplicitScheduleAllocations = Object.keys(budget.schedule ?? {}).length > 0;
+
+  // 1. Fonte primária: msProjectSchedule salvo OU prévia automática do Cronograma quando não há schedule manual/Gantt salvo (B16)
+  const effectiveMsSchedule =
+    budget.msProjectSchedule && budget.msProjectSchedule.tasks.length > 0
+      ? budget.msProjectSchedule
+      : !hasExplicitScheduleAllocations && budget.stages.some((s) => s.items.length > 0)
+        ? generateScheduleFromBudget(budget, {
+            projectStartDate:
+              budget.gantt?.projectStartDate ||
+              `${baseYm.y}-${String(baseYm.m).padStart(2, "0")}-01`,
+            workweek: "MON_FRI",
+            useBrazilianHolidays: true,
+          })
+        : null;
+
+  if (effectiveMsSchedule && effectiveMsSchedule.tasks.length > 0) {
+    const computedMs = computeMsProjectSchedule(effectiveMsSchedule);
     const leafTasks = computedMs.tasks.filter((t) => !t.isSummary);
     if (leafTasks.length > 0) {
-      let startYm = parseYearMonth(budget.msProjectSchedule.projectStartDate) ?? baseYm;
+      let startYm = parseYearMonth(effectiveMsSchedule.projectStartDate) ?? baseYm;
       let maxMonthIdx = baseMonths - 1;
 
       // Ajustar início se houver tarefa antes de projectStartDate e calcular total de meses

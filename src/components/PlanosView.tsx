@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertTriangle, Check, CreditCard, FileText, QrCode, ShieldCheck, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, Copy, CreditCard, ExternalLink, FileText, QrCode, ShieldCheck, Sparkles } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import type { BillingCycle, PaymentMethod, PlanKey } from "../types";
 import { COMMERCIAL_PLANS, PAYMENT_METHOD_LABELS, SAAS_PLANS, formatBrlPrice } from "../lib/saasEngine";
@@ -25,6 +25,13 @@ export const PlanosView: React.FC = () => {
   const [payerDoc, setPayerDoc] = useState<string>("");
   const [busyPlan, setBusyPlan] = useState<PlanKey | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [checkoutLink, setCheckoutLink] = useState<{
+    url: string;
+    provider: string;
+    amount: number;
+    blockedPopup: boolean;
+  } | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
   const pricesByMethod = usePlanPrices(apiConfig.baseUrl);
 
   const cloudSession = saas.cloudSession;
@@ -39,9 +46,24 @@ export const PlanosView: React.FC = () => {
     }
     setBusyPlan(planKey);
     setFeedback(null);
+    setCheckoutLink(null);
+    setCopiedLink(false);
     const plan = SAAS_PLANS[planKey];
     const amount = pricesByMethod[cycle][method];
     const routedProvider = selectPaymentProvider(method, amount);
+
+    // N4: abre a aba no gesto síncrono do clique para evitar bloqueio de pop-up no celular
+    let pendingWindow: Window | null = null;
+    if (isCloudMode && cloudSession && typeof window !== "undefined") {
+      try {
+        pendingWindow = window.open("", "_blank");
+        if (pendingWindow) {
+          pendingWindow.opener = null;
+        }
+      } catch {
+        pendingWindow = null;
+      }
+    }
 
     try {
       if (isCloudMode && cloudSession) {
@@ -65,7 +87,21 @@ export const PlanosView: React.FC = () => {
           });
         }
         if (res.checkout_url && res.mode === "live") {
-          window.open(res.checkout_url, "_blank", "noopener,noreferrer");
+          let blockedPopup = false;
+          if (pendingWindow && !pendingWindow.closed) {
+            pendingWindow.location.href = res.checkout_url;
+          } else {
+            const fallbackWin = window.open(res.checkout_url, "_blank", "noopener,noreferrer");
+            blockedPopup = !fallbackWin;
+          }
+          setCheckoutLink({
+            url: res.checkout_url,
+            provider: res.provider,
+            amount: Number(res.amount_brl) || amount,
+            blockedPopup,
+          });
+        } else if (pendingWindow && !pendingWindow.closed) {
+          pendingWindow.close();
         }
         setFeedback(
           res.message ||
@@ -78,6 +114,9 @@ export const PlanosView: React.FC = () => {
         );
       }
     } catch (err) {
+      if (pendingWindow && !pendingWindow.closed) {
+        pendingWindow.close();
+      }
       setFeedback(err instanceof Error ? err.message : "Erro ao processar checkout.");
     } finally {
       setBusyPlan(null);
@@ -261,6 +300,42 @@ export const PlanosView: React.FC = () => {
       {feedback && (
         <div className="rounded-xl border border-brand-200 bg-brand-50 px-4 py-3 text-xs font-medium text-brand-900">
           {feedback}
+        </div>
+      )}
+
+      {checkoutLink && (
+        <div
+          data-testid="checkout-payment-link-box"
+          className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3.5 text-xs text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
+        >
+          <p className="font-semibold">
+            {checkoutLink.blockedPopup
+              ? "Seu navegador bloqueou a abertura automática da cobrança. Use o botão abaixo para abrir a página de pagamento:"
+              : "Link de pagamento pronto! Caso a nova aba não tenha aberto no seu aparelho, toque no botão abaixo:"}
+          </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <a
+              href={checkoutLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Abrir página de pagamento ({checkoutLink.provider})</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                  void navigator.clipboard.writeText(checkoutLink.url).then(() => setCopiedLink(true));
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400 bg-white px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-200"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>{copiedLink ? "Link copiado!" : "Copiar link"}</span>
+            </button>
+          </div>
         </div>
       )}
 

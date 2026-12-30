@@ -482,7 +482,11 @@ export async function setBudgetConflict(id: string, conflict: BudgetConflictReco
   return updated;
 }
 
-export async function softDeleteBudgetLocal(id: string, deletedAtIso?: string): Promise<StoredBudgetRecord | null> {
+export async function softDeleteBudgetLocal(
+  id: string,
+  deletedAtIso?: string,
+  options?: { markDirty?: boolean }
+): Promise<StoredBudgetRecord | null> {
   const existing = await getBudgetRecord(id);
   if (!existing) return null;
   const now = deletedAtIso ?? new Date().toISOString();
@@ -492,7 +496,7 @@ export async function softDeleteBudgetLocal(id: string, deletedAtIso?: string): 
     meta: {
       ...existing.meta,
       deletedAt: now,
-      dirty: true,
+      dirty: options?.markDirty ?? true,
     },
   };
   await storePut("budgets", updated);
@@ -701,6 +705,28 @@ export async function clearRecoverySnapshot(): Promise<void> {
   } catch {
     // ignore
   }
+}
+
+/**
+ * B9: Limpa obras, outbox, revisões e rascunhos locais ao trocar de organização,
+ * impedindo mistura ou envio cruzado de dados entre empresas diferentes.
+ */
+export async function clearLocalBudgetsForOrgSwitch(): Promise<void> {
+  const [allBudgets, allOutbox, allRevs] = await Promise.all([
+    storeGetAll<StoredBudgetRecord>("budgets"),
+    storeGetAll<OutboxOperation>("outbox"),
+    storeGetAll<LocalBudgetRevision>("revisions"),
+  ]);
+  for (const r of allBudgets) {
+    await storeDelete("budgets", r.id);
+  }
+  for (const op of allOutbox) {
+    await storeDelete("outbox", op.id);
+  }
+  for (const rev of allRevs) {
+    await storeDelete("revisions", rev.id);
+  }
+  await clearRecoverySnapshot();
 }
 
 /** Utilitário exclusivo para isolamento de testes automatizados. */

@@ -89,18 +89,37 @@ export function buildClientPortalSnapshot(
     for (const it of st.items) itemToStage.set(it.id, st.id);
   }
 
-  // Measurements
+  // S-Curve (fonte única de cronograma B16 e sem contagem dupla B15)
+  const effSchedule = resolveEffectiveSchedule(budget);
+  const months = effSchedule.months;
+
+  const dateToMonthSlot = (isoDate: string | null | undefined, fallbackSlot: number): number => {
+    if (isoDate && /^\d{4}-\d{2}/.test(isoDate)) {
+      const y = parseInt(isoDate.slice(0, 4), 10);
+      const m = parseInt(isoDate.slice(5, 7), 10);
+      if (Number.isFinite(y) && Number.isFinite(m) && m >= 1 && m <= 12) {
+        const diff = (y - effSchedule.startYear) * 12 + (m - effSchedule.startMonth);
+        return Math.min(months - 1, Math.max(0, diff));
+      }
+    }
+    return Math.min(months - 1, Math.max(0, fallbackSlot));
+  };
+
+  // Measurements (B14: somente aprovadas; B17: alocadas na curva pela data da medição)
   const measuredByStage = new Map<string, Decimal>();
   const sortedBulletins = [...(budget.measurements ?? [])].filter((b) => getMeasurementStatus(b) === "APPROVED").sort((a, b) => a.number - b.number);
   let totalMeasured = new Decimal(0);
   const bulletins: PortalBulletinSummary[] = [];
-  const measuredPerMonth: Decimal[] = [];
+  const measuredBySlot: Decimal[] = Array.from({ length: months }, () => new Decimal(0));
+  let lastMeasuredSlot = -1;
 
   sortedBulletins.forEach((bm, idx) => {
     const bmCalc = calculateBulletin(budget, bm.id);
     if (!bmCalc) return;
     totalMeasured = totalMeasured.plus(bmCalc.totalCurrent);
-    measuredPerMonth[idx] = bmCalc.totalCurrent;
+    const slot = dateToMonthSlot(bm.date, idx);
+    measuredBySlot[slot] = measuredBySlot[slot].plus(bmCalc.totalCurrent);
+    if (slot > lastMeasuredSlot) lastMeasuredSlot = slot;
     for (const r of bmCalc.rows) {
       const stId = r.computed.stageId;
       if (stId) {
@@ -128,9 +147,6 @@ export function buildClientPortalSnapshot(
     ? contracted.div(area).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
     : 0;
 
-  // S-Curve (fonte única de cronograma B16 e sem contagem dupla B15)
-  const effSchedule = resolveEffectiveSchedule(budget);
-  const months = effSchedule.months;
   let pvCum = new Decimal(0);
   let evCum = new Decimal(0);
   const curve: PortalCurvePoint[] = [];
@@ -138,9 +154,9 @@ export function buildClientPortalSnapshot(
   for (let m = 0; m < months; m++) {
     const mPv = effSchedule.monthlyTotals[m] ?? new Decimal(0);
     pvCum = pvCum.plus(mPv);
-    const hasMeas = m < sortedBulletins.length;
+    const hasMeas = lastMeasuredSlot >= 0 && m <= lastMeasuredSlot;
     if (hasMeas) {
-      evCum = evCum.plus(measuredPerMonth[m] ?? new Decimal(0));
+      evCum = evCum.plus(measuredBySlot[m] ?? new Decimal(0));
     }
     curve.push({
       m: m + 1,
@@ -302,6 +318,9 @@ export interface ApiPortalResponse {
   };
   summary: {
     total_price: string;
+    measured_total?: string;
+    remaining_total?: string;
+    progress_pct?: string;
     stages_count?: number;
     items_count?: number;
     total_direct?: string;
@@ -311,6 +330,8 @@ export interface ApiPortalResponse {
     stage_code: string;
     name: string;
     total_price: string;
+    measured_price?: string;
+    progress_pct?: string;
     total_direct?: string;
     total_with_bdi?: string;
   }>;
@@ -322,20 +343,58 @@ export interface ApiPortalResponse {
     quantity: string;
     client_total: string;
   }>;
+  bulletins?: Array<{
+    number: number;
+    title: string;
+    date: string;
+    total_price: string;
+    progress_pct: string;
+  }>;
 }
 
 export function mapApiPortalToSnapshot(data: ApiPortalResponse): ClientPortalSnapshot {
   const contracted = Number(data.summary?.total_price || 0) || 0;
-  const stages: PortalStageSummary[] = (data.stages || []).map((st) => ({
-    c: st.stage_code,
-    n: st.name,
-    t: Number(st.total_price || 0) || 0,
-    m: 0,
-    p: 0,
-    ...(!data.portal?.hide_internal_costs && st.total_direct !== undefined
-      ? { u: Number(st.total_direct || 0) || 0 }
-      : {}),
+  const measured = Number(data.summary?.measured_total || 0) || 0;
+  const remaining =
+    data.summary?.remaining_total !== undefined
+      ? Number(data.summary.remaining_total) || 0
+      : Math.max(0, contracted - measured);
+  const progressPct =
+    data.summary?.progress_pct !== undefined
+      ? Number(data.summary.progress_pct) || 0
+      : contracted > 0
+        ? Number(((measured / contracted) * 100).toFixed(2))
+        : 0;
+
+  const stages: PortalStageSummary[] = (data.stages || []).map((st) => {
+    const stTotal = Number(st.total_price || 0) || 0;
+    const stMeas = Number(st.measured_price || 0) || 0;
+    const stPct =
+      st.progress_pct !== undefined
+        ? Number(st.progress_pct) || 0
+        : stTotal > 0
+          ? Number(((stMeas / stTotal) * 100).toFixed(1))
+          : 0;
+    return {
+      c: st.stage_code,
+      n: st.name,
+      t: stTotal,
+      m: stMeas,
+      p: stPct,
+      ...(!data.portal?.hide_internal_costs && st.total_direct !== undefined
+        ? { u: Number(st.total_direct || 0) || 0 }
+        : {}),
+    };
+  });
+
+  const bulletins: PortalBulletinSummary[] = (data.bulletins || []).map((bm) => ({
+    num: bm.number,
+    title: bm.title,
+    date: bm.date,
+    val: Number(bm.total_price || 0) || 0,
+    pct: Number(bm.progress_pct || 0) || 0,
   }));
+
   return {
     v: 1,
     generatedAt: data.budget?.updated_at || new Date().toISOString(),
@@ -354,14 +413,14 @@ export function mapApiPortalToSnapshot(data: ApiPortalResponse): ClientPortalSna
     },
     kpis: {
       contracted,
-      measured: 0,
-      remaining: contracted,
-      progressPct: 0,
+      measured,
+      remaining,
+      progressPct,
       costPerM2: 0,
     },
     curve: [],
     stages,
-    bulletins: [],
+    bulletins,
     rdos: [],
   };
 }

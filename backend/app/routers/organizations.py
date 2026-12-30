@@ -5,7 +5,7 @@ import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -17,7 +17,7 @@ from ..email_service import render_invite_email
 from ..models import Organization, OrganizationMember, OrgInvitation, User, utcnow
 from ..plans import enforce_member_quota, get_plan
 from ..security import VALID_ROLES, decode_jwt, hash_password, require_role_permission, verify_password
-from .auth import issue_session_payload
+from .auth import _set_refresh_cookie, issue_session_payload
 
 router = APIRouter(prefix="/api/v1", tags=["organizations"])
 
@@ -313,8 +313,6 @@ def send_org_invite(
     if existing_member is not None:
         raise HTTPException(status_code=409, detail="Este e-mail já é membro ativo da organização.")
 
-    existing_user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
-
     raw_token = secrets.token_urlsafe(32)
     invitation = OrgInvitation(
         org_id=ctx.organization.id,
@@ -363,9 +361,9 @@ def send_org_invite(
 
     provider = str(getattr(request.app.state.email_service, "provider", "") or "").strip().lower()
     email_sent = provider not in ("", "dev", "console", "mock")
-    # S1 & B1: NUNCA devolver o link/token de convite para uma conta já existente, nem em produção!
-    can_expose_dev_url = (not email_sent) and (not settings.is_production) and (existing_user is None)
-    invite_url = f"{settings.app_base_url.rstrip('/')}/?invite={raw_token}" if can_expose_dev_url else None
+    # S1 & B1: nunca expor invite_url nem revelar ao remetente se o e-mail já possui conta.
+    # Sem e-mail configurado, o convidado vê e aceita o convite autenticado via /api/v1/org/my-invites.
+    invite_url = None
 
     return {
         "id": invitation.id,
@@ -379,6 +377,121 @@ def send_org_invite(
         "expires_at": invitation.expires_at.isoformat(),
         "created_at": invitation.created_at.isoformat(),
     }
+
+
+@router.get("/org/my-invites")
+def list_my_pending_invites(
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
+    """B1: Lista convites pendentes para o e-mail do usuário autenticado (funciona sem e-mail configurado)."""
+    now = utcnow()
+    user_email = ctx.user.email.strip().lower()
+    rows = db.execute(
+        select(OrgInvitation, Organization)
+        .join(Organization, Organization.id == OrgInvitation.org_id)
+        .where(
+            OrgInvitation.email == user_email,
+            OrgInvitation.accepted_at.is_(None),
+            OrgInvitation.expires_at > now,
+        )
+        .order_by(OrgInvitation.created_at.desc())
+    ).all()
+    return {
+        "invites": [
+            {
+                "id": inv.id,
+                "org_id": org.id,
+                "org_name": org.name,
+                "role": inv.role,
+                "display_name": inv.display_name,
+                "expires_at": inv.expires_at.isoformat(),
+                "created_at": inv.created_at.isoformat(),
+            }
+            for inv, org in rows
+        ]
+    }
+
+
+@router.post("/org/my-invites/{invitation_id}/accept")
+def accept_my_pending_invite(
+    invitation_id: str,
+    request: Request,
+    response: Response,
+    ctx: AuthContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """B1: Aceita um convite pendente pertencente ao usuário já autenticado, sem expor tokens ao remetente."""
+    user_email = ctx.user.email.strip().lower()
+    invitation = db.execute(
+        select(OrgInvitation).where(
+            OrgInvitation.id == invitation_id,
+            OrgInvitation.email == user_email,
+            OrgInvitation.accepted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if invitation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Convite pendente não encontrado para sua conta.",
+        )
+    if _as_utc(invitation.expires_at) < utcnow():
+        raise HTTPException(status_code=400, detail="Convite expirado.")
+
+    org = db.get(Organization, invitation.org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Organização do convite não encontrada.")
+
+    membership = db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.organization_id == org.id,
+            OrganizationMember.invited_email == user_email,
+        )
+    ).scalar_one_or_none()
+    if membership is None:
+        membership = OrganizationMember(
+            organization_id=org.id,
+            user_id=ctx.user.id,
+            invited_email=user_email,
+            display_name=ctx.user.full_name,
+            role=invitation.role,
+            status="ACTIVE",
+        )
+        db.add(membership)
+    else:
+        membership.user_id = ctx.user.id
+        membership.role = invitation.role
+        membership.status = "ACTIVE"
+
+    if ctx.user.email_verified_at is None:
+        ctx.user.email_verified_at = utcnow()
+    invitation.accepted_at = utcnow()
+
+    ip = get_client_ip(request) or "unknown"
+    payload, _ = issue_session_payload(
+        db,
+        ctx.user,
+        org,
+        membership,
+        settings,
+        ip_address=ip,
+        user_agent=request.headers.get("user-agent"),
+    )
+    record_audit(
+        db,
+        organization_id=org.id,
+        user_id=ctx.user.id,
+        user_email=ctx.user.email,
+        action="ORG_INVITE_ACCEPTED",
+        resource_type="org_invitation",
+        resource_id=invitation.id,
+        details={"email": ctx.user.email, "role": invitation.role, "via": "in_app_pending_invite"},
+        ip_address=ip,
+    )
+    db.commit()
+    _set_refresh_cookie(response, payload["refresh_token"], settings)
+    return payload
 
 
 @router.post("/org/accept-invite")

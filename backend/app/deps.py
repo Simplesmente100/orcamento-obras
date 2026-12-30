@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -83,8 +84,13 @@ def get_client_ip(request: Request) -> str | None:
     direct_host = request.client.host if request.client else None
     settings = getattr(request.app.state, "settings", None)
     trusted = getattr(settings, "trusted_proxies", ("127.0.0.1", "::1"))
+    on_vercel = bool(getattr(settings, "running_on_vercel", False)) or (
+        os.environ.get("VERCEL", "").strip().lower() in ("1", "true", "yes")
+    )
 
-    if _is_trusted_proxy(direct_host, trusted):
+    # S6: X-Vercel-Forwarded-For só é confiável quando rodando na infraestrutura da Vercel
+    # (onde a borda da Vercel sobrescreve o cabeçalho com o IP real do cliente).
+    if on_vercel:
         vercel_fwd = (request.headers.get("x-vercel-forwarded-for") or "").strip()
         if vercel_fwd:
             v_parts = [p.strip() for p in vercel_fwd.split(",") if p.strip()]
@@ -94,6 +100,7 @@ def get_client_ip(request: Request) -> str | None:
             if v_parts:
                 return v_parts[-1]
 
+    if _is_trusted_proxy(direct_host, trusted):
         forwarded = (request.headers.get("x-forwarded-for") or "").strip()
         if forwarded:
             parts = [p.strip() for p in forwarded.split(",") if p.strip()]

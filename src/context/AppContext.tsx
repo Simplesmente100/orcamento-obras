@@ -53,13 +53,20 @@ import {
   type QuotaCheckResult,
 } from "../lib/saasEngine";
 import {
+  acceptMyPendingInvite,
   fetchCloudMembers,
+  listCloudOrganizations,
+  listMyPendingInvites,
   refreshCloudSession,
   restoreCloudRevision,
+  switchCloudOrganization,
+  type CloudOrganizationSummary,
+  type CloudPendingInvite,
 } from "../lib/saasApi";
 import { fromCloudBudgetPayload } from "../lib/budgetSyncContract";
 import { getDatasetKey } from "../lib/universalBaseImporter";
 import {
+  clearLocalBudgetsForOrgSwitch,
   clearRecoverySnapshot,
   enqueueOutboxOp,
   generateStableUuid,
@@ -135,6 +142,11 @@ interface AppContextValue {
   setTeamMembers: (members: TeamMember[]) => void;
   setPlanLocalOrCloud: (planKey: PlanKey, provider?: BillingProvider | null, cycle?: BillingCycle) => void;
   setCloudSession: (session: CloudSession | null) => void;
+  cloudOrganizations: CloudOrganizationSummary[];
+  pendingInvites: CloudPendingInvite[];
+  switchOrganization: (organizationId: string) => Promise<void>;
+  acceptPendingInvite: (invitationId: string) => Promise<void>;
+  refreshOrganizationsAndInvites: () => Promise<void>;
   mergeCloudAuditLogs: (cloudLogs: AuditLogEntry[]) => void;
   syncWithCloud: () => Promise<CloudSyncSummary>;
   // Seção 6 — Armazenamento Único (IndexedDB), Autosave, Outbox, Conflitos, Lixeira, Seletiva, Histórico e Backup
@@ -209,6 +221,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [company, setCompanyState] = useState<CompanySettings>(() => loadCompanySettings());
   const [apiConfig, setApiConfigState] = useState<ApiConfig>(() => loadApiConfig());
   const [saas, setSaas] = useState<SaasState>(() => loadSaasState());
+  const [cloudOrganizations, setCloudOrganizations] = useState<CloudOrganizationSummary[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<CloudPendingInvite[]>([]);
 
   // Seção 6 — Estados de sincronização e recuperação
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -1142,6 +1156,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return unsub;
   }, [apiConfig.baseUrl, runAutoSyncForSession, saas.cloudSession]);
 
+  const refreshOrganizationsAndInvites = useCallback(async () => {
+    const sess = cloudSessionRef.current;
+    if (!sess || !apiConfig.baseUrl) {
+      setCloudOrganizations([]);
+      setPendingInvites([]);
+      return;
+    }
+    const [orgsRes, invitesRes] = await Promise.allSettled([
+      listCloudOrganizations(apiConfig.baseUrl, sess.accessToken),
+      listMyPendingInvites(apiConfig.baseUrl, sess.accessToken),
+    ]);
+    if (orgsRes.status === "fulfilled") {
+      setCloudOrganizations(orgsRes.value.organizations ?? []);
+    }
+    if (invitesRes.status === "fulfilled") {
+      setPendingInvites(invitesRes.value ?? []);
+    }
+  }, [apiConfig.baseUrl]);
+
+  useEffect(() => {
+    if (!saas.cloudSession || !apiConfig.baseUrl) {
+      setCloudOrganizations([]);
+      setPendingInvites([]);
+      return;
+    }
+    void refreshOrganizationsAndInvites();
+  }, [apiConfig.baseUrl, refreshOrganizationsAndInvites, saas.cloudSession]);
+
   const setCloudSession = (session: CloudSession | null) => {
     setSaas((prev) => ({
       ...prev,
@@ -1196,6 +1238,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // U-004: sincronizar imediatamente após entrar na nuvem para trazer as obras da equipe
       void runAutoSyncForSession(session);
     }
+  };
+
+  const applyOrganizationSwitch = async (nextSession: CloudSession) => {
+    // B9: tenta enviar pendências da empresa anterior antes de limpar o armazenamento local
+    if (saas.cloudSession && apiConfig.baseUrl && canPerform(saas.cloudSession.role, "budget:write") && isOnline) {
+      try {
+        await flushDirtyBudgets();
+      } catch {
+        // segue para limpeza isolada para evitar vazamento entre empresas
+      }
+    }
+    await clearLocalBudgetsForOrgSwitch();
+    const demo = createDemoBudget();
+    setBudgets([demo]);
+    setActiveBudgetIdState(demo.id);
+    setBudgetRecords([]);
+    setTrashRecords([]);
+    setOutboxOps([]);
+    setCloudSession(nextSession);
+  };
+
+  const switchOrganization = async (organizationId: string): Promise<void> => {
+    if (!saas.cloudSession || !apiConfig.baseUrl) {
+      throw new Error("Conecte-se à nuvem para trocar de empresa.");
+    }
+    if (organizationId === saas.cloudSession.organizationId) return;
+    const nextSession = await switchCloudOrganization(
+      apiConfig.baseUrl,
+      saas.cloudSession.accessToken,
+      organizationId
+    );
+    await applyOrganizationSwitch(nextSession);
+  };
+
+  const acceptPendingInvite = async (invitationId: string): Promise<void> => {
+    if (!saas.cloudSession || !apiConfig.baseUrl) {
+      throw new Error("Faça login na nuvem para aceitar convites.");
+    }
+    const nextSession = await acceptMyPendingInvite(
+      apiConfig.baseUrl,
+      saas.cloudSession.accessToken,
+      invitationId
+    );
+    await applyOrganizationSwitch(nextSession);
   };
 
   const mergeCloudAuditLogs = (cloudLogs: AuditLogEntry[]) => {
@@ -1369,6 +1455,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setTeamMembers,
         setPlanLocalOrCloud,
         setCloudSession,
+        cloudOrganizations,
+        pendingInvites,
+        switchOrganization,
+        acceptPendingInvite,
+        refreshOrganizationsAndInvites,
         mergeCloudAuditLogs,
         syncWithCloud,
         syncStatus,

@@ -115,8 +115,12 @@ describe("Sprint 6B — Análise de Valor Agregado (EVM)", () => {
     expect(evmFallback.ac.toFixed(2)).toBe(evmFallback.ev.toFixed(2));
     expect(evmFallback.cpi?.toFixed(2)).toBe("1.00");
 
-    // Zero PV edge case
-    const zeroSchedule = { ...demo, schedule: {} };
+    // Zero PV edge case (cronograma explícito zerado)
+    const zeroSchedule = {
+      ...demo,
+      msProjectSchedule: undefined,
+      schedule: Object.fromEntries(demo.stages.map((s) => [s.id, ["0", "0", "0", "0", "0", "0"]])),
+    };
     const evmZeroPv = calculateEvm(zeroSchedule, { periodIndex: 1 });
     expect(evmZeroPv.pv.toNumber()).toBe(0);
     expect(evmZeroPv.spi).toBeNull();

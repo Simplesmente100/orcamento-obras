@@ -19,7 +19,15 @@ from ..email_service import render_portal_share_email
 from ..models import BudgetItem, BudgetStage, CloudBudget, PortalLink, utcnow
 from ..security import hash_password, require_any_permission, require_role_permission, verify_password
 from ..webhooks_service import dispatch_outbound_webhook
-from .budgets import _extract_bdi_multiplier, compute_item_bdi_totals_from_payload
+from .budgets import (
+    _extract_bdi_multiplier,
+    _extract_bdi_rates,
+    _extract_rounding_config,
+    _resolve_item_discount_percent,
+    _resolve_item_unit_price,
+    _to_decimal,
+    compute_item_bdi_totals_from_payload,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["portal"])
 
@@ -32,6 +40,143 @@ class PortalLinkCreateInput(BaseModel):
     expires_at: datetime | None = None
     expires_in_days: int | None = Field(default=None, ge=1, le=365)
     recipient_email: str | None = Field(default=None, max_length=255)
+
+
+def _compute_approved_measurements(
+    raw_payload: dict[str, Any],
+    total_with_bdi: Decimal,
+) -> tuple[Decimal, Decimal, Decimal, dict[str, Decimal], list[dict[str, Any]]]:
+    """N5 + B14: Calcula avanço, medido por etapa e boletins a partir de medições APROVADAS, sem expor custos internos."""
+    zero = Decimal("0.00")
+    if not isinstance(raw_payload, dict):
+        return zero, total_with_bdi.quantize(Decimal("0.01")), zero, {}, []
+
+    bdi_padrao_pct, bdi_diff_pct = _extract_bdi_rates(raw_payload)
+    bdi_padrao_mult = Decimal("1") + (bdi_padrao_pct / Decimal("100"))
+    bdi_diff_mult = Decimal("1") + (bdi_diff_pct / Decimal("100"))
+    r_mode, unit_q, total_q = _extract_rounding_config(raw_payload)
+    group_discounts = raw_payload.get("groupDiscounts") or raw_payload.get("group_discounts")
+
+    stage_code_by_id: dict[str, str] = {}
+    item_unit_bdi_by_id: dict[str, tuple[str, Decimal]] = {}
+
+    def _register_item(raw: dict[str, Any], fallback_stage_code: str) -> None:
+        if not isinstance(raw, dict):
+            return
+        item_id = str(raw.get("id") or "").strip()
+        if not item_id:
+            return
+        st_code = str(
+            raw.get("stage_code")
+            or raw.get("stageCode")
+            or stage_code_by_id.get(str(raw.get("stageId") or raw.get("stage_id") or ""), "")
+            or fallback_stage_code
+            or "01"
+        )[:64]
+        gross_unit_price = _resolve_item_unit_price(raw)
+        discount_pct = _resolve_item_discount_percent(raw, group_discounts)
+        if discount_pct > 0:
+            unit_price = (gross_unit_price * (Decimal("1") - discount_pct / Decimal("100"))).quantize(
+                unit_q, rounding=r_mode
+            )
+        else:
+            unit_price = gross_unit_price.quantize(unit_q, rounding=r_mode)
+
+        use_diff_bdi = bool(raw.get("useDifferentiatedBdi") or raw.get("use_differentiated_bdi"))
+        bdi_type = str(
+            raw.get("bdiType") or raw.get("bdi_type") or ("DIFERENCIADO" if use_diff_bdi else "PADRAO")
+        ).upper()
+        if bdi_type == "ISENTO":
+            item_bdi_mult = Decimal("1")
+        elif bdi_type == "DIFERENCIADO":
+            item_bdi_mult = bdi_diff_mult
+        else:
+            item_bdi_mult = bdi_padrao_mult
+
+        unit_price_with_bdi = (unit_price * item_bdi_mult).quantize(unit_q, rounding=r_mode)
+        item_unit_bdi_by_id[item_id] = (st_code, unit_price_with_bdi)
+
+    raw_stages = raw_payload.get("stages")
+    if isinstance(raw_stages, list):
+        for idx, st in enumerate(raw_stages, start=1):
+            if not isinstance(st, dict):
+                continue
+            code = str(st.get("code") or st.get("stage_code") or st.get("codePath") or f"{idx:02d}")[:64]
+            if st.get("id"):
+                stage_code_by_id[str(st["id"])] = code
+        for idx, st in enumerate(raw_stages, start=1):
+            if not isinstance(st, dict):
+                continue
+            code = str(st.get("code") or st.get("stage_code") or st.get("codePath") or f"{idx:02d}")[:64]
+            st_items = st.get("items")
+            if isinstance(st_items, list):
+                for it in st_items:
+                    _register_item(it, code)
+
+    raw_items = raw_payload.get("items")
+    if isinstance(raw_items, list):
+        for it in raw_items:
+            _register_item(it, "01")
+
+    raw_measurements = raw_payload.get("measurements")
+    if not isinstance(raw_measurements, list) or not raw_measurements:
+        return zero, total_with_bdi.quantize(Decimal("0.01")), zero, {}, []
+
+    approved: list[dict[str, Any]] = []
+    for bm in raw_measurements:
+        if not isinstance(bm, dict):
+            continue
+        raw_status = bm.get("status")
+        if raw_status is None or str(raw_status).strip().upper() == "APPROVED":
+            approved.append(bm)
+    approved.sort(key=lambda b: int(b.get("number") or 0))
+
+    measured_by_stage: dict[str, Decimal] = {}
+    total_measured = Decimal("0")
+    bulletins_out: list[dict[str, Any]] = []
+
+    for idx, bm in enumerate(approved, start=1):
+        entries = bm.get("entries")
+        bm_total = Decimal("0")
+        if isinstance(entries, dict):
+            for item_id, qty_raw in entries.items():
+                info = item_unit_bdi_by_id.get(str(item_id))
+                if info is None:
+                    continue
+                st_code, unit_bdi = info
+                qty = _to_decimal(qty_raw)
+                if qty <= 0:
+                    continue
+                val = (qty * unit_bdi).quantize(total_q, rounding=r_mode)
+                bm_total += val
+                measured_by_stage[st_code] = measured_by_stage.get(st_code, Decimal("0")) + val
+
+        bm_total_q = bm_total.quantize(Decimal("0.01"))
+        total_measured += bm_total_q
+        bm_pct = (
+            ((bm_total_q / total_with_bdi) * Decimal("100")).quantize(Decimal("0.01"))
+            if total_with_bdi > 0
+            else zero
+        )
+        bm_num = int(bm.get("number") or idx)
+        bulletins_out.append(
+            {
+                "number": bm_num,
+                "title": str(bm.get("title") or f"{bm_num}ª Medição"),
+                "date": str(bm.get("date") or ""),
+                "total_price": str(bm_total_q),
+                "progress_pct": str(bm_pct),
+            }
+        )
+
+    total_measured_q = total_measured.quantize(Decimal("0.01"))
+    remaining_q = max(Decimal("0.00"), (total_with_bdi - total_measured_q).quantize(Decimal("0.01")))
+    progress_pct_q = (
+        ((total_measured_q / total_with_bdi) * Decimal("100")).quantize(Decimal("0.01"))
+        if total_with_bdi > 0
+        else zero
+    )
+    return total_measured_q, remaining_q, progress_pct_q, measured_by_stage, bulletins_out
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -299,6 +444,9 @@ def get_public_portal(
     item_bdi_totals = compute_item_bdi_totals_from_payload(raw_payload)
     total_direct = sum((s.total_direct for s in stages), Decimal("0"))
     total_with_bdi = sum((s.total_with_bdi for s in stages), Decimal("0"))
+    measured_total, remaining_total, progress_pct, measured_by_stage, bulletins_out = (
+        _compute_approved_measurements(raw_payload, total_with_bdi)
+    )
 
     link.views_count = (link.views_count or 0) + 1
     link.last_viewed_at = utcnow()
@@ -307,10 +455,18 @@ def get_public_portal(
 
     stages_out: list[dict[str, Any]] = []
     for st in stages:
+        st_meas = measured_by_stage.get(st.stage_code, Decimal("0")).quantize(Decimal("0.01"))
+        st_pct = (
+            ((st_meas / st.total_with_bdi) * Decimal("100")).quantize(Decimal("0.01"))
+            if st.total_with_bdi > 0
+            else Decimal("0.00")
+        )
         st_row: dict[str, Any] = {
             "stage_code": st.stage_code,
             "name": st.name,
             "total_price": str(st.total_with_bdi),
+            "measured_price": str(st_meas),
+            "progress_pct": str(st_pct),
         }
         if not link.hide_internal_costs:
             st_row["total_direct"] = str(st.total_direct)
@@ -339,6 +495,9 @@ def get_public_portal(
 
     summary: dict[str, Any] = {
         "total_price": str(total_with_bdi),
+        "measured_total": str(measured_total),
+        "remaining_total": str(remaining_total),
+        "progress_pct": str(progress_pct),
         "stages_count": len(stages),
         "items_count": len(items),
     }
@@ -363,4 +522,5 @@ def get_public_portal(
         "summary": summary,
         "stages": stages_out,
         "items": items_out,
+        "bulletins": bulletins_out,
     }

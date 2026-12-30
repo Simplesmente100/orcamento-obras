@@ -242,7 +242,8 @@ export async function processOutboxQueue(config: SyncContextConfig): Promise<Pro
             processed += 1;
           }
         } else {
-          const conflictRec = buildConflictRecord(rec.budget, res.conflict);
+          const latest = await getBudgetRecord(op.budgetId);
+          const conflictRec = buildConflictRecord(latest?.budget ?? rec.budget, res.conflict);
           await setBudgetConflict(rec.id, conflictRec);
           await removeOutboxOp(op.id);
           conflicts.push(conflictRec);
@@ -253,6 +254,10 @@ export async function processOutboxQueue(config: SyncContextConfig): Promise<Pro
         } catch (err) {
           const status = (err as Error & { status?: number }).status;
           if (status !== 404) throw err;
+        }
+        const delRec = await getBudgetRecord(op.budgetId);
+        if (delRec?.meta.deletedAt) {
+          await softDeleteBudgetLocal(op.budgetId, delRec.meta.deletedAt, { markDirty: false });
         }
         await removeOutboxOp(op.id);
         processed += 1;
@@ -346,12 +351,20 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
     : allRecords.filter(
         (r) => r.meta.syncEnabled && !r.meta.deletedAt && !r.meta.conflict && !isUntouchedDemo(r)
       );
+  // N1: envia apenas exclusões locais pendentes (dirty=true); tombstones já aplicados/recebidos não são reenviados
   const syncableDeleted = config.readOnly
     ? []
-    : allRecords.filter((r) => r.meta.syncEnabled && Boolean(r.meta.deletedAt));
+    : allRecords.filter((r) => r.meta.syncEnabled && Boolean(r.meta.deletedAt) && r.meta.dirty);
 
   const snapshotBeforeSync = new Map(
-    allRecords.map((r) => [r.id, { localVersion: r.meta.localVersion, updatedAt: r.budget.updatedAt }])
+    allRecords.map((r) => [
+      r.id,
+      {
+        localVersion: r.meta.localVersion,
+        updatedAt: r.budget.updatedAt,
+        baseRevision: r.meta.baseRevision,
+      },
+    ])
   );
 
   const res = await transport.syncAll(config.baseUrl, config.token, {
@@ -367,13 +380,25 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
   const conflicts: BudgetConflictRecord[] = [...outboxRes.conflicts];
   const tombstonesApplied: string[] = [];
 
-  // Aplica tombstones vindos do servidor (exclusões feitas em outros dispositivos)
+  // Marca como sincronizados os tombstones que o servidor confirmou ter propagado
+  for (const delId of res.deleted_ids ?? []) {
+    const localRec = allRecords.find((r) => r.id === delId);
+    if (localRec && localRec.meta.deletedAt && localRec.meta.dirty) {
+      await softDeleteBudgetLocal(delId, localRec.meta.deletedAt, { markDirty: false });
+    }
+  }
+
+  // Aplica tombstones vindos do servidor (exclusões feitas em outros dispositivos) sem marcar dirty=true (N1)
   if (Array.isArray(res.deleted_budgets)) {
     for (const tomb of res.deleted_budgets) {
       const localRec = allRecords.find((r) => r.id === tomb.id);
-      if (localRec && localRec.meta.syncEnabled && !localRec.meta.deletedAt) {
-        await softDeleteBudgetLocal(tomb.id, tomb.deleted_at ?? res.synced_at);
-        tombstonesApplied.push(tomb.id);
+      if (localRec && localRec.meta.syncEnabled) {
+        if (!localRec.meta.deletedAt) {
+          await softDeleteBudgetLocal(tomb.id, tomb.deleted_at ?? res.synced_at, { markDirty: false });
+          tombstonesApplied.push(tomb.id);
+        } else if (localRec.meta.dirty) {
+          await softDeleteBudgetLocal(tomb.id, tomb.deleted_at ?? localRec.meta.deletedAt, { markDirty: false });
+        }
       }
     }
   }
@@ -414,6 +439,7 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
   }
 
   // Atualiza/mescla orçamentos ativos retornados pelo servidor (sem sobrescrever "Apenas local", conflitos ou edições em voo)
+  const pushedIdSet = new Set(res.pushed_ids ?? []);
   for (const cloudRow of res.budgets ?? []) {
     if (conflictIds.has(cloudRow.id)) continue;
     const localRec = allRecords.find((r) => r.id === cloudRow.id);
@@ -427,6 +453,28 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
         latest.meta.localVersion !== snap.localVersion ||
         latest.budget.updatedAt !== snap.updatedAt);
     if (editedInFlight && latest) {
+      // N2: se o servidor trouxe versão nova de outro aparelho (não é um push nosso) E a cópia local mudou em voo,
+      // ambas as cópias mudaram -> registra conflito em vez de adotar a revisão nova e sobrescrever o outro aparelho.
+      const serverChangedRemotely = !pushedIdSet.has(cloudRow.id) && cloudRow.version !== snap.baseRevision;
+      if (serverChangedRemotely && !latest.meta.deletedAt) {
+        const conflictRec = buildConflictRecord(latest.budget, {
+          detail: "Ambas as cópias (local e servidor) mudaram durante a sincronização.",
+          code: "VERSION_CONFLICT",
+          budget_id: cloudRow.id,
+          base_revision: snap.baseRevision,
+          server_revision: cloudRow.version,
+          server_updated_at: cloudRow.updated_at ?? res.synced_at,
+          server_updated_by: (cloudRow as { updated_by_email?: string | null }).updated_by_email ?? null,
+          server_deleted_at: null,
+          server_budget: cloudRow,
+        });
+        await setBudgetConflict(latest.id, conflictRec);
+        conflicts.push(conflictRec);
+        conflictIds.add(latest.id);
+        continue;
+      }
+
+      // B13: apenas a cópia local mudou em voo (ou o servidor confirmou o nosso próprio push) -> preserva edição local
       await saveBudgetRecord(latest.budget, {
         markDirty: true,
         syncEnabled: true,

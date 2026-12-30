@@ -189,6 +189,82 @@ export async function refreshCloudSession(
   return mapSession(raw);
 }
 
+export interface CloudOrganizationSummary {
+  id: string;
+  name: string;
+  slug: string;
+  role: UserRole;
+  plan_key: PlanKey;
+  subscription_status: string;
+  is_current: boolean;
+}
+
+export interface CloudPendingInvite {
+  id: string;
+  org_id: string;
+  org_name: string;
+  role: UserRole;
+  display_name: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export async function listCloudOrganizations(
+  baseUrl: string,
+  token: string
+): Promise<{ current_organization_id: string; organizations: CloudOrganizationSummary[] }> {
+  return apiFetch(baseUrl, "/api/v1/auth/organizations", {}, token);
+}
+
+export async function switchCloudOrganization(
+  baseUrl: string,
+  token: string,
+  organizationId: string
+): Promise<CloudSession> {
+  const raw = await apiFetch<RawAuthResponse>(
+    baseUrl,
+    "/api/v1/auth/switch-organization",
+    {
+      method: "POST",
+      credentials: "include",
+      body: JSON.stringify({ organization_id: organizationId }),
+    },
+    token
+  );
+  return mapSession(raw);
+}
+
+export async function listMyPendingInvites(
+  baseUrl: string,
+  token: string
+): Promise<CloudPendingInvite[]> {
+  const res = await apiFetch<{ invites: CloudPendingInvite[] }>(
+    baseUrl,
+    "/api/v1/org/my-invites",
+    {},
+    token
+  );
+  return Array.isArray(res.invites) ? res.invites : [];
+}
+
+export async function acceptMyPendingInvite(
+  baseUrl: string,
+  token: string,
+  invitationId: string
+): Promise<CloudSession> {
+  const raw = await apiFetch<RawAuthResponse>(
+    baseUrl,
+    `/api/v1/org/my-invites/${encodeURIComponent(invitationId)}/accept`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: JSON.stringify({}),
+    },
+    token
+  );
+  return mapSession(raw);
+}
+
 export async function fetchCloudMembers(baseUrl: string, token: string): Promise<TeamMember[]> {
   const rows = await apiFetch<
     Array<{

@@ -832,11 +832,27 @@ async def asaas_webhook(
             "PAYMENT_REPROVED_BY_RISK_ANALYSIS",
             "PAYMENT_CREDIT_CARD_CAPTURE_REFUSED",
         ):
-            org.subscription_status = "PAST_DUE"
-            updated = True
+            # N3: somente assinantes pagantes (ACTIVE/PAST_DUE) entram em carência PAST_DUE.
+            # Contas em teste grátis (TRIALING/TRIAL_EXPIRED) ou já canceladas nunca ganham carência de assinante.
+            current_status = (org.subscription_status or "").strip().upper()
+            if current_status in ("ACTIVE", "PAST_DUE"):
+                org.subscription_status = "PAST_DUE"
+                updated = True
+            elif current_status in ("TRIALING", "TRIAL_EXPIRED"):
+                trial_state = compute_trial_state(org)
+                if trial_state["trial_expired"] and current_status != "TRIAL_EXPIRED":
+                    org.subscription_status = "TRIAL_EXPIRED"
+                    updated = True
         elif event in ("SUBSCRIPTION_DELETED", "SUBSCRIPTION_INACTIVATED", "PAYMENT_REFUNDED"):
-            org.subscription_status = "CANCELED"
-            updated = True
+            current_status = (org.subscription_status or "").strip().upper()
+            if current_status in ("TRIALING", "TRIAL_EXPIRED") and event != "PAYMENT_REFUNDED":
+                trial_state = compute_trial_state(org)
+                if trial_state["trial_expired"] and current_status != "TRIAL_EXPIRED":
+                    org.subscription_status = "TRIAL_EXPIRED"
+                    updated = True
+            else:
+                org.subscription_status = "CANCELED"
+                updated = True
 
         record_audit(
             db,

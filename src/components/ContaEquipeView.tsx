@@ -37,6 +37,10 @@ export const ContaEquipeView: React.FC = () => {
     saas,
     currentRole,
     isCloudMode,
+    cloudOrganizations,
+    pendingInvites,
+    switchOrganization,
+    acceptPendingInvite,
     quotaStatus,
     can,
     setLocalRole,
@@ -74,6 +78,8 @@ export const ContaEquipeView: React.FC = () => {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<UserRole>("ORCAMENTISTA");
   const [teamMsg, setTeamMsg] = useState<string | null>(null);
+  const [orgSwitchBusyId, setOrgSwitchBusyId] = useState<string | null>(null);
+  const [inviteAcceptBusyId, setInviteAcceptBusyId] = useState<string | null>(null);
 
   const handleTestHealth = async () => {
     setCheckingHealth(true);
@@ -161,12 +167,10 @@ export const ContaEquipeView: React.FC = () => {
         ]);
         setInviteName("");
         setInviteEmail("");
-        const invAny = inv as { email: string; email_sent?: boolean; invite_url?: string | null };
+        const invAny = inv as { email: string; email_sent?: boolean };
         if (invAny.email_sent === false) {
           setTeamMsg(
-            `Convite criado para ${invAny.email}, mas o envio de e-mail não está configurado no servidor.${
-              invAny.invite_url ? ` Compartilhe este link manualmente: ${invAny.invite_url}` : ""
-            }`
+            `Convite registrado para ${invAny.email} (válido por 7 dias). Como o envio de e-mail ainda não está configurado, peça à pessoa para entrar na conta dela com esse e-mail (ou criar uma conta com esse e-mail) e aceitar em Conta & Equipe → Convites pendentes.`
           );
         } else {
           setTeamMsg(`Convite enviado por e-mail para ${inv.email} (válido por 7 dias).`);
@@ -223,6 +227,101 @@ export const ContaEquipeView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {isCloudMode && pendingInvites.length > 0 && (
+        <div
+          data-testid="pending-invites-card"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm dark:border-amber-800 dark:bg-amber-950/30"
+        >
+          <h2 className="text-sm font-bold text-amber-950 dark:text-amber-100">
+            Convites Pendentes para Você ({pendingInvites.length})
+          </h2>
+          <p className="mt-0.5 text-xs text-amber-800 dark:text-amber-200">
+            Aceite um convite para participar da empresa e sincronizar os orçamentos dela.
+          </p>
+          <div className="mt-3 space-y-2">
+            {pendingInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2.5 text-xs dark:border-amber-900 dark:bg-slate-900"
+              >
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">{inv.org_name}</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Papel: <strong>{ROLE_LABELS[inv.role] ?? inv.role}</strong> • Válido até{" "}
+                    {new Date(inv.expires_at).toLocaleDateString("pt-BR")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={inviteAcceptBusyId === inv.id}
+                  onClick={() => {
+                    setInviteAcceptBusyId(inv.id);
+                    setTeamMsg(null);
+                    void acceptPendingInvite(inv.id)
+                      .then(() => setTeamMsg(`Convite para ${inv.org_name} aceito com sucesso!`))
+                      .catch((err) => setTeamMsg(err instanceof Error ? err.message : "Erro ao aceitar convite."))
+                      .finally(() => setInviteAcceptBusyId(null));
+                  }}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  {inviteAcceptBusyId === inv.id ? "Aceitando..." : "Aceitar convite"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isCloudMode && cloudOrganizations.length > 1 && (
+        <div
+          data-testid="organization-switcher-card"
+          className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+        >
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            Suas Empresas ({cloudOrganizations.length})
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Troque entre empresas sem misturar obras locais: os dados da empresa anterior são limpos localmente antes de baixar os da nova empresa.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {cloudOrganizations.map((org) => (
+              <div
+                key={org.id}
+                className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                  org.is_current
+                    ? "border-brand-500 bg-brand-50/60 dark:border-brand-600 dark:bg-brand-950/30"
+                    : "border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-bold text-slate-900 dark:text-white">{org.name}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {ROLE_LABELS[org.role] ?? org.role} {org.is_current ? "• Empresa ativa" : ""}
+                  </div>
+                </div>
+                {!org.is_current && (
+                  <button
+                    type="button"
+                    disabled={orgSwitchBusyId === org.id}
+                    onClick={() => {
+                      setOrgSwitchBusyId(org.id);
+                      setTeamMsg(null);
+                      void switchOrganization(org.id)
+                        .then(() => setTeamMsg(`Empresa alterada para ${org.name}.`))
+                        .catch((err) => setTeamMsg(err instanceof Error ? err.message : "Erro ao trocar de empresa."))
+                        .finally(() => setOrgSwitchBusyId(null));
+                    }}
+                    className="shrink-0 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+                  >
+                    {orgSwitchBusyId === org.id ? "Trocando..." : "Trocar"}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Conta, Nuvem &amp; Equipe (RBAC)</h1>

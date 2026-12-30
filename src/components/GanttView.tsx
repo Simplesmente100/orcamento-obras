@@ -112,8 +112,10 @@ export const GanttView: React.FC = () => {
     updateActiveBudget((b) => ({
       ...b,
       gantt: plan,
+      // B16: limpa msProjectSchedule obsoleto para que EVM e Portal passem a refletir o Gantt recém-aplicado
+      msProjectSchedule: undefined,
       scheduleMonths,
-      schedule: { ...b.schedule, ...schedule },
+      schedule,
     }));
     showToast(`Cronograma Físico-Financeiro atualizado (${scheduleMonths} meses) a partir do Gantt!`);
   };
