@@ -47,7 +47,7 @@ def _encode_budget_payload_checked(payload: dict[str, Any]) -> str:
     byte_len = len(raw.encode("utf-8"))
     if byte_len > MAX_BUDGET_PAYLOAD_BYTES:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
             detail=(
                 f"Orçamento excede o limite máximo de {MAX_BUDGET_PAYLOAD_BYTES // (1024 * 1024)} MB "
                 f"({byte_len / (1024 * 1024):.2f} MB). Reduza anexos embutidos ou divida em obras menores."
@@ -768,7 +768,7 @@ def _finish_storage_check(db: Session, org_id: str, initial_bytes: int) -> None:
         db.rollback()
         limit_mb = MAX_ORG_STORAGE_BYTES / (1024 * 1024)
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
             detail=(
                 f"Limite de armazenamento na nuvem atingido para a empresa ({limit_mb:.1f} MB). "
                 "Sua cópia local continua preservada neste dispositivo. Remova backups antigos ou obras da lixeira para liberar espaço."
@@ -790,7 +790,7 @@ def enforce_org_storage_quota(
     if is_backup and usage["backups_bytes"] + incoming_bytes > max_backup_bytes:
         limit_mb = max_backup_bytes / (1024 * 1024)
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
             detail=(
                 f"Limite de armazenamento de backups na nuvem atingido ({limit_mb:.1f} MB por empresa). "
                 "Sua cópia local continua preservada neste dispositivo. Exclua backups antigos para liberar espaço."
@@ -799,7 +799,7 @@ def enforce_org_storage_quota(
     if usage["total_bytes"] + incoming_bytes > max_total_bytes:
         limit_mb = max_total_bytes / (1024 * 1024)
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
             detail=(
                 f"Limite de armazenamento na nuvem atingido para a empresa ({limit_mb:.1f} MB). "
                 "Sua cópia local continua preservada neste dispositivo. Remova backups antigos ou obras da lixeira para liberar espaço."
