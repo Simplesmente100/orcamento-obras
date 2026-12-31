@@ -276,6 +276,7 @@ export function normalizeMeasurementBulletin(
     notes,
     entries,
     entryNotes,
+    approvedSnapshot: safe.approvedSnapshot,
     status,
     submittedAt: typeof safe.submittedAt === "string" ? safe.submittedAt : null,
     submittedBy: typeof safe.submittedBy === "string" ? safe.submittedBy : null,
@@ -309,6 +310,83 @@ export function normalizeMeasurementsList(
 
 export function getMeasurementStatus(bulletin: MeasurementBulletin): MeasurementStatus {
   return isValidStatus(bulletin.status) ? bulletin.status : "DRAFT";
+}
+
+type ApprovedSnapshot = NonNullable<MeasurementBulletin["approvedSnapshot"]>;
+
+function snapshotLine(line: ComputedLineItem): ApprovedSnapshot[string] {
+  return {
+    item: { ...line.item },
+    stageId: line.stageId,
+    itemCodePath: line.itemCodePath,
+    contractedQty: line.item.quantity,
+    unitPriceWithBdi: (line.unitPriceWithBdi ?? new Decimal(0)).toString(),
+    contractedValue: line.totalWithBdi.toString(),
+  };
+}
+
+function lineFromSnapshot(s: ApprovedSnapshot[string]): ComputedLineItem {
+  const price = d(s.unitPriceWithBdi);
+  const total = d(s.contractedValue);
+  return {
+    item: { ...s.item, quantity: s.contractedQty },
+    stageId: s.stageId,
+    itemCodePath: s.itemCodePath,
+    grossUnitPrice: price,
+    discountPercent: new Decimal(0),
+    effectiveUnitPrice: price,
+    effectivePriceStatus: "AVAILABLE",
+    isManualPrice: false,
+    bdiRatePercent: new Decimal(0),
+    unitPriceWithBdi: price,
+    totalWithoutBdi: total,
+    bdiValue: new Decimal(0),
+    totalWithBdi: total,
+    weightPercent: new Decimal(0),
+  };
+}
+
+/** Apply approved contractual changes without modifying the original budget. */
+function measurementContractLines(budget: Budget, original: ComputedLineItem[]): ComputedLineItem[] {
+  const lines = new Map(original.map(line => [line.item.id, { ...line, item: { ...line.item } }]));
+  const stageIds = new Set(budget.stages.map(stage => stage.id));
+  for (const additive of budget.additives ?? []) {
+    if (additive.status !== "APROVADO") continue;
+    for (const change of additive.changes) {
+      const delta = d(change.deltaQuantity);
+      if (delta.isZero()) continue;
+      if (change.kind === "ALTERACAO") {
+        const line = change.itemId ? lines.get(change.itemId) : undefined;
+        if (!line) continue;
+        const oldQty = d(line.item.quantity);
+        const nextQty = oldQty.plus(delta);
+        if (nextQty.lt(0)) continue;
+        const nextValue = line.totalWithBdi.plus(delta.mul(d(change.unitPriceWithBdi))).toDecimalPlaces(2);
+        if (nextValue.lt(0)) continue;
+        line.item.quantity = nextQty.toString();
+        line.totalWithBdi = nextValue;
+        line.unitPriceWithBdi = nextQty.gt(0) ? nextValue.div(nextQty) : new Decimal(0);
+      } else if (change.kind === "ITEM_NOVO" && delta.gt(0) && stageIds.has(change.stageId)) {
+        const id = change.id;
+        if (lines.has(id)) continue;
+        const price = d(change.unitPriceWithBdi);
+        if (price.lt(0)) continue;
+        const total = delta.mul(price).toDecimalPlaces(2);
+        lines.set(id, lineFromSnapshot({
+          item: {
+            id, kind: "COMPOSICAO", source_key: "ADITIVO", reference_key: additive.date,
+            region: budget.uf, regime: budget.defaultRegime, code: change.code,
+            description: change.description, unit: change.unit, quantity: delta.toString(),
+            baseUnitPrice: price.toString(), manualUnitPrice: null, priceStatus: "AVAILABLE",
+            useDifferentiatedBdi: false,
+          },
+          stageId: change.stageId, itemCodePath: change.code,
+          contractedQty: delta.toString(), unitPriceWithBdi: price.toString(), contractedValue: total.toString(),
+        }));
+      }
+    }
+  }
+  return [...lines.values()];
 }
 
 export function isMeasurementEditable(bulletin: MeasurementBulletin): boolean {
@@ -358,6 +436,10 @@ export function calculateBulletin(
     includeCompositions: false,
   });
   const budgetSummary = engine.summary;
+  const contractLines = status === "APPROVED" && bulletin.approvedSnapshot
+    ? Object.values(bulletin.approvedSnapshot).map(lineFromSnapshot)
+    : measurementContractLines(budget, budgetSummary.flatItems);
+  const totalContracted = contractLines.reduce((sum, line) => sum.plus(line.totalWithBdi), new Decimal(0));
 
   let totalPrevious = new Decimal(0);
   let totalCurrent = new Decimal(0);
@@ -365,7 +447,7 @@ export function calculateBulletin(
   let totalBalance = new Decimal(0);
   const validationIssues: MeasurementValidationIssue[] = [];
 
-  const rows: MeasuredLineRow[] = budgetSummary.flatItems.map((computed) => {
+  const rows: MeasuredLineRow[] = contractLines.map((computed) => {
     const itemId = computed.item.id;
     const contractedQty = d(computed.item.quantity);
     let previousQty = new Decimal(0);
@@ -379,15 +461,15 @@ export function calculateBulletin(
     const balanceQty = contractedQty.minus(accumulatedQty);
 
     const unitPriceWithBdi = computed.unitPriceWithBdi ?? new Decimal(0);
-    const previousValue = previousQty
-      .mul(unitPriceWithBdi)
-      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const previousValue = previousApproved.reduce((sum, prev) => {
+      const price = prev.approvedSnapshot?.[itemId]?.unitPriceWithBdi;
+      return sum.plus(d(prev.entries[itemId] ?? "0").mul(price === undefined ? unitPriceWithBdi : d(price))
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP));
+    }, new Decimal(0));
     const currentValue = currentQty
       .mul(unitPriceWithBdi)
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-    const accumulatedValue = accumulatedQty
-      .mul(unitPriceWithBdi)
-      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const accumulatedValue = previousValue.plus(currentValue);
     const balanceValue = computed.totalWithBdi.minus(accumulatedValue);
 
     const executedPercent = contractedQty.gt(0)
@@ -499,16 +581,16 @@ export function calculateBulletin(
     });
   }
 
-  const executedPercent = budgetSummary.totalWithBdi.gt(0)
+  const executedPercent = totalContracted.gt(0)
     ? totalAccumulated
-        .div(budgetSummary.totalWithBdi)
+        .div(totalContracted)
         .mul(100)
         .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
     : new Decimal(0);
 
-  const periodPercent = budgetSummary.totalWithBdi.gt(0)
+  const periodPercent = totalContracted.gt(0)
     ? totalCurrent
-        .div(budgetSummary.totalWithBdi)
+        .div(totalContracted)
         .mul(100)
         .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
     : new Decimal(0);
@@ -520,7 +602,7 @@ export function calculateBulletin(
     status,
     rows,
     stageSummaries,
-    totalContracted: budgetSummary.totalWithBdi,
+    totalContracted,
     totalPrevious,
     totalCurrent,
     totalAccumulated,
@@ -553,7 +635,8 @@ export function calculateApprovedAccumulated(
   let totalApproved = new Decimal(0);
   let totalBalance = new Decimal(0);
 
-  for (const computed of engine.summary.flatItems) {
+  const contractLines = measurementContractLines(budget, engine.summary.flatItems);
+  for (const computed of contractLines) {
     const itemId = computed.item.id;
     const contractedQty = d(computed.item.quantity);
     let approvedQty = new Decimal(0);
@@ -562,9 +645,12 @@ export function calculateApprovedAccumulated(
     }
     const balanceQty = contractedQty.minus(approvedQty);
     const unitWithBdi = computed.unitPriceWithBdi ?? new Decimal(0);
-    const approvedValue = approvedQty
-      .mul(unitWithBdi)
-      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const approvedValue = approvedBulletins.reduce((sum, bulletin) => {
+      const frozenPrice = bulletin.approvedSnapshot?.[itemId]?.unitPriceWithBdi;
+      return sum.plus(d(bulletin.entries[itemId] ?? "0")
+        .mul(frozenPrice === undefined ? unitWithBdi : d(frozenPrice))
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP));
+    }, new Decimal(0));
     const executedPercent = contractedQty.gt(0)
       ? approvedQty.div(contractedQty).mul(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
       : new Decimal(0);
@@ -583,7 +669,7 @@ export function calculateApprovedAccumulated(
     };
   }
 
-  const totalContracted = engine.summary.totalWithBdi;
+  const totalContracted = contractLines.reduce((sum, line) => sum.plus(line.totalWithBdi), new Decimal(0));
   const executedPercent = totalContracted.gt(0)
     ? totalApproved.div(totalContracted).mul(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
     : new Decimal(0);
@@ -853,6 +939,7 @@ export function approveMeasurementBulletin(
     bulletin: {
       ...summary.bulletin,
       status: "APPROVED",
+      approvedSnapshot: Object.fromEntries(summary.rows.map(row => [row.computed.item.id, snapshotLine(row.computed)])),
       approvedAt: ts,
       approvedBy: actor,
       rejectedAt: null,

@@ -358,6 +358,15 @@ export interface MeasurementBulletin {
   responsible?: string;
   notes: string;
   entries: Record<string, string>; // itemId -> quantityMeasured in this bulletin
+  /** Contract quantities and prices captured at approval. Older bulletins may lack a snapshot. */
+  approvedSnapshot?: Record<string, {
+    item: BudgetLineItem;
+    stageId: string;
+    itemCodePath: string;
+    contractedQty: string;
+    unitPriceWithBdi: string;
+    contractedValue: string;
+  }>;
   entryNotes?: Record<string, string>; // itemId -> optional observation per item
   /** Status do fluxo de medição (legados sem status migram para APPROVED) */
   status?: MeasurementStatus;
