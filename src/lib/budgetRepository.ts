@@ -58,6 +58,8 @@ export interface BudgetSyncMeta {
   deletedAt: string | null;
   lastError: string | null;
   conflict: BudgetConflictRecord | null;
+  /** N8: há edição local ainda não confirmada pelo servidor (preservada ao excluir/restaurar). */
+  unsyncedEdit?: boolean;
 }
 
 export interface StoredBudgetRecord {
@@ -428,6 +430,10 @@ export async function saveBudgetRecord(
     deletedAt: options?.deletedAt !== undefined ? options.deletedAt : prevMeta.deletedAt,
     lastError: options?.lastError !== undefined ? options.lastError : prevMeta.lastError,
     conflict: options?.clearConflict ? null : prevMeta.conflict,
+    unsyncedEdit:
+      options?.markDirty === false
+        ? false
+        : true,
   };
   const record: StoredBudgetRecord = {
     id: budget.id,
@@ -490,6 +496,15 @@ export async function softDeleteBudgetLocal(
   const existing = await getBudgetRecord(id);
   if (!existing) return null;
   const now = deletedAtIso ?? new Date().toISOString();
+  // N8: lembra se havia edição local ainda não enviada antes da exclusão (a exclusão marca dirty=true).
+  const hadPendingUpsert =
+    options?.markDirty === false
+      ? false
+      : (await listOutboxOps()).some((op) => op.budgetId === id && op.kind === "upsert");
+  const unsyncedEdit =
+    options?.markDirty === false
+      ? (existing.meta.unsyncedEdit ?? false)
+      : Boolean(existing.meta.unsyncedEdit ?? existing.meta.dirty) || hadPendingUpsert || Boolean(existing.meta.conflict);
   const updated: StoredBudgetRecord = {
     ...existing,
     budget: { ...existing.budget, updatedAt: now },
@@ -497,6 +512,7 @@ export async function softDeleteBudgetLocal(
       ...existing.meta,
       deletedAt: now,
       dirty: options?.markDirty ?? true,
+      unsyncedEdit,
     },
   };
   await storePut("budgets", updated);
@@ -720,6 +736,138 @@ function orgArchiveKey(organizationId: string): string {
   return `org_local_archive:${organizationId}`;
 }
 
+const ACTIVE_LOCAL_USER_KEY = "active_local_user_id";
+const ANON_ARCHIVE_KEY = "anon_local_archive";
+
+function userOrgArchiveKey(userId: string, organizationId: string): string {
+  return `user_org_local_archive:${userId}:${organizationId}`;
+}
+
+export async function getActiveLocalUserId(): Promise<string | null> {
+  return getRepoMeta<string>(ACTIVE_LOCAL_USER_KEY);
+}
+
+async function setActiveLocalOwner(userId: string | null, organizationId: string | null): Promise<void> {
+  await setRepoMeta(ACTIVE_LOCAL_USER_KEY, userId);
+  await setRepoMeta(ACTIVE_LOCAL_ORG_KEY, organizationId);
+}
+
+function archiveHasUserContent(archive: OrgLocalArchive): boolean {
+  return archive.budgets.some(
+    (r) => !(r.meta.baseRevision === 0 && !r.meta.dirty && (r.budget.id === "budget-demo-residencia-140m2" || r.budget.name.includes("(Demo)")))
+  ) || archive.outbox.length > 0;
+}
+
+async function archiveCurrentUnderOwner(userId: string | null, organizationId: string | null): Promise<void> {
+  const current = await readActiveLocalArchive();
+  if (userId && organizationId) {
+    await setRepoMeta(userOrgArchiveKey(userId, organizationId), current);
+  } else if (organizationId) {
+    // legado
+    await setRepoMeta(orgArchiveKey(organizationId), current);
+  } else {
+    await setRepoMeta(ANON_ARCHIVE_KEY, current);
+  }
+}
+
+const EMPTY_ARCHIVE: OrgLocalArchive = { budgets: [], outbox: [], revisions: [], recovery: [] };
+
+async function loadArchiveForOwner(userId: string, organizationId: string): Promise<OrgLocalArchive> {
+  const own = await getRepoMeta<OrgLocalArchive>(userOrgArchiveKey(userId, organizationId));
+  if (own) return own;
+  const legacy = await getRepoMeta<OrgLocalArchive>(orgArchiveKey(organizationId));
+  if (legacy) {
+    await setRepoMeta(orgArchiveKey(organizationId), null);
+    return legacy;
+  }
+  return EMPTY_ARCHIVE;
+}
+
+export interface LocalSessionTransition {
+  needsAnonymousDecision: boolean;
+  anonymousCount: number;
+  changed: boolean;
+}
+
+export async function alignLocalDataForSession(
+  session: { userId: string; organizationId: string } | null
+): Promise<LocalSessionTransition> {
+  const activeOrg = await getActiveLocalOrganizationId();
+  const activeUser = await getActiveLocalUserId();
+
+  if (!session) {
+    if (!activeOrg && !activeUser) {
+      return { needsAnonymousDecision: false, anonymousCount: 0, changed: false };
+    }
+    await archiveCurrentUnderOwner(activeUser, activeOrg);
+    const anon = (await getRepoMeta<OrgLocalArchive>(ANON_ARCHIVE_KEY)) ?? EMPTY_ARCHIVE;
+    await replaceActiveLocalArchive(anon);
+    await setRepoMeta(ANON_ARCHIVE_KEY, null);
+    await setActiveLocalOwner(null, null);
+    return { needsAnonymousDecision: false, anonymousCount: 0, changed: true };
+  }
+
+  if (activeOrg === session.organizationId && (activeUser === session.userId || !activeUser)) {
+    if (activeUser !== session.userId) await setActiveLocalOwner(session.userId, session.organizationId);
+    return { needsAnonymousDecision: false, anonymousCount: 0, changed: false };
+  }
+
+  if (!activeOrg && !activeUser) {
+    const current = await readActiveLocalArchive();
+    if (archiveHasUserContent(current)) {
+      return {
+        needsAnonymousDecision: true,
+        anonymousCount: current.budgets.filter((r) => !r.meta.deletedAt).length,
+        changed: false,
+      };
+    }
+    const target = await loadArchiveForOwner(session.userId, session.organizationId);
+    await replaceActiveLocalArchive(target);
+    await setActiveLocalOwner(session.userId, session.organizationId);
+    return { needsAnonymousDecision: false, anonymousCount: 0, changed: true };
+  }
+
+  await archiveCurrentUnderOwner(activeUser, activeOrg);
+  const target = await loadArchiveForOwner(session.userId, session.organizationId);
+  await replaceActiveLocalArchive(target);
+  await setActiveLocalOwner(session.userId, session.organizationId);
+  return { needsAnonymousDecision: false, anonymousCount: 0, changed: true };
+}
+
+export async function resolveAnonymousLocalData(
+  session: { userId: string; organizationId: string },
+  sendToAccount: boolean
+): Promise<void> {
+  const target = await loadArchiveForOwner(session.userId, session.organizationId);
+  if (sendToAccount) {
+    const anon = await readActiveLocalArchive();
+    const ids = new Set(target.budgets.map((r) => r.id));
+    const merged: OrgLocalArchive = {
+      budgets: [...target.budgets, ...anon.budgets.filter((r) => !ids.has(r.id))],
+      outbox: [...target.outbox, ...anon.outbox.filter((op) => !ids.has(op.budgetId))],
+      revisions: [...target.revisions, ...anon.revisions.filter((r) => !ids.has(r.budgetId))],
+      recovery: target.recovery.length > 0 ? target.recovery : anon.recovery,
+    };
+    await replaceActiveLocalArchive(merged);
+  } else {
+    const anon = await readActiveLocalArchive();
+    await setRepoMeta(ANON_ARCHIVE_KEY, anon);
+    await replaceActiveLocalArchive(target);
+  }
+  await setActiveLocalOwner(session.userId, session.organizationId);
+}
+
+export async function localDataBelongsToSession(userId: string | null, organizationId: string | null): Promise<boolean> {
+  if (!organizationId) return true;
+  const activeOrg = await getActiveLocalOrganizationId();
+  const activeUser = await getActiveLocalUserId();
+  if (!activeOrg && !activeUser) return false;
+  if (activeOrg && activeOrg !== organizationId) return false;
+  if (activeUser && userId && activeUser !== userId) return false;
+  return true;
+}
+
+
 export async function getActiveLocalOrganizationId(): Promise<string | null> {
   return getRepoMeta<string>(ACTIVE_LOCAL_ORG_KEY);
 }
@@ -797,16 +945,77 @@ export async function swapLocalDataForOrganization(
     if (toOrganizationId) await setActiveLocalOrganizationId(toOrganizationId);
     return;
   }
-  const current = await readActiveLocalArchive();
-  await setRepoMeta(orgArchiveKey(fromOrganizationId), current);
-  const target = (await getRepoMeta<OrgLocalArchive>(orgArchiveKey(toOrganizationId))) ?? {
-    budgets: [],
-    outbox: [],
-    revisions: [],
-    recovery: [],
-  };
+  const activeUser = await getActiveLocalUserId();
+  await archiveCurrentUnderOwner(activeUser, fromOrganizationId);
+  const target = activeUser
+    ? await loadArchiveForOwner(activeUser, toOrganizationId)
+    : ((await getRepoMeta<OrgLocalArchive>(orgArchiveKey(toOrganizationId))) ?? EMPTY_ARCHIVE);
   await replaceActiveLocalArchive(target);
   await setActiveLocalOrganizationId(toOrganizationId);
+}
+
+/**
+ * N8: restaura a obra da lixeira preservando edição local ainda não enviada.
+ * - Guarda cópia do conteúdo local no histórico.
+ * - Se a exclusão ainda não foi enviada, cancela a exclusão pendente e agenda o envio do conteúdo local.
+ * - Se a exclusão já foi enviada, agenda a restauração; o motor mantém o conteúdo local e o reenvia depois.
+ */
+export async function restoreBudgetPreservingLocalEdits(id: string): Promise<StoredBudgetRecord | null> {
+  const before = await getBudgetRecord(id);
+  if (!before) return null;
+  const ops = await listOutboxOps();
+  const pendingUpsert = ops.some((op) => op.budgetId === id && op.kind === "upsert");
+  const hadLocalEdit =
+    Boolean(before.meta.deletedAt) &&
+    (before.meta.unsyncedEdit === true ||
+      pendingUpsert ||
+      (before.meta.unsyncedEdit === undefined && before.meta.dirty && before.meta.baseRevision === 0));
+  const preserve = hadLocalEdit && before.meta.syncEnabled;
+  if (preserve) {
+    await saveLocalRevision(before.budget, {
+      source: "PRE_RESTORE",
+      label: "Cópia local ao restaurar da lixeira",
+      notes: "Edição local ainda não enviada, preservada na restauração.",
+    });
+  }
+  const restored = await restoreBudgetLocal(id);
+  if (!restored) return null;
+  if (!restored.meta.syncEnabled) return restored;
+  if (preserve) {
+    const deletePending = ops.some((op) => op.budgetId === id && op.kind === "delete");
+    if (deletePending || restored.meta.baseRevision === 0) {
+      for (const op of ops) {
+        if (op.budgetId === id && op.kind === "delete") await storeDelete("outbox", op.id);
+      }
+      await enqueueOutboxOp({ budgetId: id, kind: "upsert", baseRevision: restored.meta.baseRevision });
+    } else {
+      await enqueueOutboxOp({ budgetId: id, kind: "restore", baseRevision: restored.meta.baseRevision });
+      await setRepoMeta(restoreKeepLocalKey(id), true);
+    }
+    const marked = await getBudgetRecord(id);
+    if (marked) {
+      await storePut("budgets", { ...marked, meta: { ...marked.meta, dirty: true, unsyncedEdit: true } });
+    }
+  } else {
+    await enqueueOutboxOp({
+      budgetId: id,
+      kind: restored.meta.baseRevision > 0 ? "restore" : "upsert",
+      baseRevision: restored.meta.baseRevision,
+    });
+  }
+  return getBudgetRecord(id);
+}
+
+function restoreKeepLocalKey(id: string): string {
+  return "restore_keep_local:" + id;
+}
+
+export async function shouldKeepLocalAfterRestore(id: string): Promise<boolean> {
+  return (await getRepoMeta<boolean>(restoreKeepLocalKey(id))) === true;
+}
+
+export async function clearKeepLocalAfterRestore(id: string): Promise<void> {
+  await setRepoMeta(restoreKeepLocalKey(id), false);
 }
 
 /** Utilitário exclusivo para isolamento de testes automatizados. */

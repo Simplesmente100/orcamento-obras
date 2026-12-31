@@ -605,6 +605,20 @@ def sync_budget_normalized_tables(db: Session, budget: CloudBudget) -> tuple[Dec
     return grand_direct.quantize(Decimal("0.0001")), grand_bdi.quantize(Decimal("0.0001"))
 
 
+
+def _budget_id_owned_by_other_org(db: Session, budget_id: str, org_id: str) -> bool:
+    """N6: um ID de orçamento já usado por outra organização não pode ser gravado nesta."""
+    return (
+        db.execute(
+            select(CloudBudget.id).where(
+                CloudBudget.id == budget_id,
+                CloudBudget.organization_id != org_id,
+            ).limit(1)
+        ).first()
+        is not None
+    )
+
+
 def _canonical_json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -1339,6 +1353,9 @@ def restore_server_backup(
             existing.updated_at = utcnow()
             sync_budget_normalized_tables(db, existing)
             updated_count += 1
+        elif _budget_id_owned_by_other_org(db, bid, ctx.organization.id):
+            skipped_count += 1
+            continue
         else:
             new_row = CloudBudget(
                 id=bid,
@@ -1452,6 +1469,8 @@ def create_budget(
     ).scalar_one_or_none()
     if existing is not None:
         raise HTTPException(status_code=409, detail="Já existe um orçamento com este identificador nesta organização.")
+    if body.id and _budget_id_owned_by_other_org(db, budget_id, ctx.organization.id):
+        raise HTTPException(status_code=409, detail="Este identificador de orçamento não pode ser usado nesta organização.")
 
     row = CloudBudget(
         id=budget_id,
@@ -1576,6 +1595,21 @@ def sync_budgets(
         base_rev = item.base_revision if item.base_revision is not None else item.version
         if existing is None:
             if not can_write:
+                continue
+            if _budget_id_owned_by_other_org(db, item.id, ctx.organization.id):
+                # N6: recusa gravar obra cujo ID pertence a outra organização, sem revelar dados dela.
+                conflicts.append(
+                    {
+                        "budget_id": item.id,
+                        "name": item.name,
+                        "code": "ID_OWNED_BY_OTHER_ORGANIZATION",
+                        "client_version": base_rev,
+                        "server_version": 0,
+                        "server_updated_at": utcnow().isoformat(),
+                        "server_updated_by": None,
+                        "server_budget": None,
+                    }
+                )
                 continue
             enforce_budget_quota(ctx.organization.plan_key, active_count)
             new_row = CloudBudget(
@@ -1756,6 +1790,8 @@ def upsert_budget(
     ).scalar_one_or_none()
 
     if row is None:
+        if _budget_id_owned_by_other_org(db, budget_id, ctx.organization.id):
+            raise HTTPException(status_code=409, detail="Este identificador de orçamento não pode ser usado nesta organização.")
         active_count = db.execute(
             select(func.count(CloudBudget.id)).where(
                 CloudBudget.organization_id == ctx.organization.id,

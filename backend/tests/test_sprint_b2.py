@@ -351,8 +351,15 @@ def test_b2_budgets_pagination_normalization_analytics_revisions_and_cross_org_p
         headers=h_b,
         json={"id": "obra-001", "name": "Hospital Beta", "uf": "SP", "payload": {"stages": []}},
     )
-    assert r_b.status_code == 201, r_b.text
-    assert r_b.json()["name"] == "Hospital Beta"
+    # N6: um ID já usado por outra organização é recusado (antes a PK composta permitia).
+    assert r_b.status_code == 409, r_b.text
+    r_b2 = client.post(
+        "/api/v1/budgets",
+        headers=h_b,
+        json={"id": "obra-001-beta", "name": "Hospital Beta", "uf": "SP", "payload": {"stages": []}},
+    )
+    assert r_b2.status_code == 201, r_b2.text
+    assert r_b2.json()["name"] == "Hospital Beta"
 
     # Segundo orçamento na Org A para testar paginação e busca
     r_a2 = client.post(

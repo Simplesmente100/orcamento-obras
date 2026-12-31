@@ -68,6 +68,9 @@ import { fromCloudBudgetPayload } from "../lib/budgetSyncContract";
 import { getDatasetKey } from "../lib/universalBaseImporter";
 import {
   getActiveLocalOrganizationId,
+  alignLocalDataForSession,
+  resolveAnonymousLocalData,
+  localDataBelongsToSession,
   localDataBelongsToOrganization,
   setActiveLocalOrganizationId,
   swapLocalDataForOrganization,
@@ -83,6 +86,7 @@ import {
   migrateLegacyBudgetsIfNeeded,
   purgeBudgetLocal,
   restoreBudgetLocal,
+  restoreBudgetPreservingLocalEdits,
   saveBudgetRecord,
   saveLocalRevision,
   saveRecoverySnapshot,
@@ -696,14 +700,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const restoreBudgetFromTrash = async (budgetId: string) => {
-    const rec = await restoreBudgetLocal(budgetId);
-    if (rec && rec.meta.syncEnabled) {
-      await enqueueOutboxOp({
-        budgetId,
-        kind: rec.meta.baseRevision > 0 ? "restore" : "upsert",
-        baseRevision: rec.meta.baseRevision,
-      });
-    }
+    // N8: preserva edição local pendente e agenda o envio correto (conteúdo local, não a versão antiga).
+    await restoreBudgetPreservingLocalEdits(budgetId);
     await refreshRepositoryState();
     if (saas.cloudSession && apiConfig.baseUrl && isOnline) {
       await processOutboxQueue({
@@ -1113,13 +1111,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const unsub = subscribeTabCloudSession(
       (incoming) => {
-        const previousOrg = cloudSessionRef.current?.organizationId ?? null;
+        const previous = cloudSessionRef.current;
+        const previousOrg = previous?.organizationId ?? null;
         const nextOrg = incoming?.organizationId ?? null;
         if (previousOrg && nextOrg && previousOrg !== nextOrg) {
           // B9: outra aba trocou de empresa. Descarta edições em memória da empresa anterior
           // (já gravadas no prepare) e recarrega os dados locais da empresa nova.
           dirtyQueueRef.current.clear();
           void refreshRepositoryState();
+        }
+        // N6: outra aba saiu, entrou com outra conta ou a sessão mudou de usuário.
+        if ((previous?.userId ?? null) !== (incoming?.userId ?? null) || previousOrg !== nextOrg) {
+          if (!incoming) dirtyQueueRef.current.clear();
+          void alignLocalDataWithSession(incoming).then(() => {
+            if (incoming && apiConfig.baseUrl) void runAutoSyncForSession(incoming);
+          });
         }
         setSaas((prev) => {
           if (incoming && prev.cloudSession?.accessToken === incoming.accessToken) return prev;
@@ -1153,6 +1159,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             planKey: fromTab.planKey,
             organizationName: fromTab.organizationName,
           }));
+          void alignLocalDataWithSession(fromTab);
           return;
         }
         if (!hasPersistedCloudSessionHint()) return;
@@ -1168,7 +1175,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               organizationName: refreshed.organizationName,
             }));
             broadcastCloudSessionUpdated(refreshed);
-            void runAutoSyncForSession(refreshed);
+            void alignLocalDataWithSession(refreshed).then(() => runAutoSyncForSession(refreshed));
           } catch {
             // Cookie ausente ou expirado — permanece no modo local com o último papel preservado (U-003).
           }
@@ -1214,19 +1221,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [apiConfig.baseUrl, refreshOrganizationsAndInvites, saas.cloudSession]);
 
   const setCloudSession = (session: CloudSession | null) => {
-    if (session?.organizationId) {
-      void (async () => {
-        const activeOrg = await getActiveLocalOrganizationId();
-        if (!activeOrg) {
-          await setActiveLocalOrganizationId(session.organizationId);
-          return;
-        }
-        if (activeOrg !== session.organizationId) {
-          await swapLocalDataForOrganization(activeOrg, session.organizationId);
-          await refreshRepositoryState();
-        }
-      })();
-    }
     setSaas((prev) => ({
       ...prev,
       cloudSession: session,
@@ -1277,9 +1271,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void fetchCloudMembers(apiConfig.baseUrl, session.accessToken)
         .then((members) => setTeamMembers(members))
         .catch(() => {});
-      // U-004: sincronizar imediatamente após entrar na nuvem para trazer as obras da equipe
-      void runAutoSyncForSession(session);
     }
+    // N6: separa os dados locais por usuário+empresa antes de qualquer sincronização.
+    void alignLocalDataWithSession(session).then((ready) => {
+      if (ready && session && apiConfig.baseUrl) {
+        // U-004: sincronizar imediatamente após entrar na nuvem para trazer as obras da equipe
+        void runAutoSyncForSession(session);
+      }
+    });
+  };
+
+  const localAlignChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const alignLocalDataWithSession = (session: CloudSession | null): Promise<boolean> => {
+    const run = async (): Promise<boolean> => {
+      if (!session && cloudSessionRef.current) {
+        // Sessão encerrada nesta aba: pede às outras abas que gravem edições pendentes e
+        // grava as desta aba, ainda pertencentes à conta anterior, antes de arquivar.
+        broadcastOrgSwitchPrepare();
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+        await persistDirtyQueueLocally();
+      }
+      const transition = await alignLocalDataForSession(
+        session ? { userId: session.userId, organizationId: session.organizationId } : null
+      );
+      let changed = transition.changed;
+      if (transition.needsAnonymousDecision && session) {
+        const count = transition.anonymousCount;
+        const send =
+          typeof window !== "undefined" &&
+          window.confirm(
+            `Há ${count} obra(s) criada(s) neste navegador sem login. Deseja enviá-las para a conta ${session.email} (${session.organizationName})?\n\nOK: enviar para esta conta.\nCancelar: manter separadas, sem enviar.`
+          );
+        await resolveAnonymousLocalData({ userId: session.userId, organizationId: session.organizationId }, Boolean(send));
+        changed = true;
+      }
+      if (changed) {
+        dirtyQueueRef.current.clear();
+        await refreshRepositoryState();
+      }
+      return true;
+    };
+    const next = localAlignChainRef.current.then(run, run);
+    localAlignChainRef.current = next.catch(() => undefined);
+    return next;
   };
 
   const persistDirtyQueueLocally = async () => {

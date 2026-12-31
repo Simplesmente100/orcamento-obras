@@ -14,6 +14,9 @@ import {
   saveBudgetRecord,
   saveLocalRevision,
   localDataBelongsToOrganization,
+  localDataBelongsToSession,
+  shouldKeepLocalAfterRestore,
+  clearKeepLocalAfterRestore,
   setBudgetConflict,
   softDeleteBudgetLocal,
   updateOutboxOp,
@@ -179,13 +182,26 @@ function organizationIdFromAccessToken(token: string): string | null {
   }
 }
 
+function userIdFromAccessToken(token: string): string | null {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return null;
+    const padded = part.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((part.length + 3) % 4);
+    const json = JSON.parse(atob(padded)) as { sub?: unknown };
+    return typeof json.sub === "string" && json.sub ? json.sub : null;
+  } catch {
+    return null;
+  }
+}
+
 async function tokenMatchesActiveLocalOrganization(token: string): Promise<boolean> {
   const orgId = organizationIdFromAccessToken(token);
   if (!orgId) return true;
-  return localDataBelongsToOrganization(orgId);
+  // N6: também exige que os dados locais sejam deste usuário; dados sem login não sobem sem decisão.
+  return localDataBelongsToSession(userIdFromAccessToken(token), orgId);
 }
 
-export async function processOutboxQueue(config: SyncContextConfig): Promise<ProcessOutboxResult> {
+async function processOutboxQueueUnlocked(config: SyncContextConfig): Promise<ProcessOutboxResult> {
   const isOnline = config.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const nowFn = config.now ?? (() => Date.now());
   const transport = config.transport ?? defaultSyncTransport;
@@ -288,6 +304,25 @@ export async function processOutboxQueue(config: SyncContextConfig): Promise<Pro
       } else if (op.kind === "restore") {
         const restored = await transport.restoreBudget(config.baseUrl, config.token, op.budgetId);
         const syncedAt = new Date().toISOString();
+        if (await shouldKeepLocalAfterRestore(op.budgetId)) {
+          // N8: a obra tinha edição local pendente; mantém o conteúdo local e reenvia em seguida.
+          await clearKeepLocalAfterRestore(op.budgetId);
+          const localNow = await getBudgetRecord(op.budgetId);
+          await removeOutboxOp(op.id);
+          if (localNow && !localNow.meta.deletedAt) {
+            await saveBudgetRecord(localNow.budget, {
+              markDirty: true,
+              baseRevision: restored.version,
+              lastSyncedAt: syncedAt,
+              deletedAt: null,
+              clearConflict: true,
+              lastError: null,
+            });
+            await enqueueOutboxOp({ budgetId: op.budgetId, kind: "upsert", baseRevision: restored.version });
+          }
+          processed += 1;
+          continue;
+        }
         const merged = fromCloudBudgetPayload(restored, syncedAt);
         await saveBudgetRecord(merged, {
           markDirty: false,
@@ -344,7 +379,7 @@ export interface FullSyncResult {
  * 3. Aplica tombstones recebidos do servidor;
  * 4. Atualiza orçamentos novos/atualizados da nuvem sem duplicação e registra conflitos.
  */
-export async function runFullBidirectionalSync(config: SyncContextConfig): Promise<FullSyncResult> {
+async function runFullBidirectionalSyncUnlocked(config: SyncContextConfig): Promise<FullSyncResult> {
   const isOnline = config.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const transport = config.transport ?? defaultSyncTransport;
 
@@ -374,7 +409,7 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
 
   const outboxRes = config.readOnly
     ? { processed: 0, succeeded: 0, conflicts: [] as BudgetConflictRecord[], failed: 0, remaining: 0, lastError: null }
-    : await processOutboxQueue(config);
+    : await processOutboxQueueUnlocked(config);
   const allRecords = await listAllBudgetRecords();
 
   const isUntouchedDemo = (r: (typeof allRecords)[number]) =>
@@ -552,6 +587,41 @@ export async function runFullBidirectionalSync(config: SyncContextConfig): Promi
   };
 }
 
+
+/**
+ * N7: um envio por vez, também entre abas (Web Locks quando disponível).
+ * O segundo envio só começa depois que o primeiro termina e usa a versão/baseRevision atual.
+ */
+const SYNC_LOCK_NAME = "orcaobras_sync_outbox_lock";
+let syncChain: Promise<unknown> = Promise.resolve();
+
+function withSyncLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = async (): Promise<T> => {
+    const locks =
+      typeof navigator !== "undefined"
+        ? (navigator as Navigator & {
+            locks?: { request: <R>(name: string, cb: () => Promise<R>) => Promise<R> };
+          }).locks
+        : undefined;
+    if (locks?.request) return await locks.request(SYNC_LOCK_NAME, fn);
+    return fn();
+  };
+  const next = syncChain.then(run, run);
+  syncChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+export async function processOutboxQueue(config: SyncContextConfig): Promise<ProcessOutboxResult> {
+  return withSyncLock(() => processOutboxQueueUnlocked(config));
+}
+
+export async function runFullBidirectionalSync(config: SyncContextConfig): Promise<FullSyncResult> {
+  return withSyncLock(() => runFullBidirectionalSyncUnlocked(config));
+}
+
 export type ConflictResolutionChoice = "keep_local" | "keep_server" | "duplicate_local";
 
 /**
@@ -560,7 +630,7 @@ export type ConflictResolutionChoice = "keep_local" | "keep_server" | "duplicate
  * - keep_server: arquiva cópia local nas revisões locais e aceita versão do servidor.
  * - duplicate_local: cria cópia local com novo UUID e aceita versão do servidor no ID original.
  */
-export async function resolveBudgetConflict(
+async function resolveBudgetConflictUnlocked(
   config: SyncContextConfig,
   budgetId: string,
   choice: ConflictResolutionChoice
@@ -572,9 +642,11 @@ export async function resolveBudgetConflict(
   }
 
   const conflict = rec.meta.conflict;
+  // N9: usa sempre o registro atual, que pode ter sido editado depois de o conflito ser detectado.
+  const currentLocalBudget = rec.budget ?? conflict.localBudget;
 
   if (choice === "keep_local") {
-    const res = await transport.upsert(config.baseUrl, config.token, conflict.localBudget, {
+    const res = await transport.upsert(config.baseUrl, config.token, currentLocalBudget, {
       baseRevision: conflict.serverRevision,
       idempotencyKey: `resolve-local-${generateStableUuid()}`,
       force: true,
@@ -596,7 +668,7 @@ export async function resolveBudgetConflict(
   }
 
   if (choice === "keep_server") {
-    await saveLocalRevision(conflict.localBudget, {
+    await saveLocalRevision(currentLocalBudget, {
       source: "CONFLICT_BACKUP",
       label: `Cópia local antes de aceitar servidor (v${conflict.serverRevision})`,
     });
@@ -614,7 +686,7 @@ export async function resolveBudgetConflict(
   // duplicate_local
   const now = new Date().toISOString();
   const copyBudget: Budget = {
-    ...structuredClone(conflict.localBudget),
+    ...structuredClone(currentLocalBudget),
     id: generateStableUuid(),
     name: `${conflict.localBudget.name} (Cópia de Conflito)`,
     cloudVersion: undefined,
@@ -664,4 +736,13 @@ export function deriveGlobalSyncStatus(input: {
   if (!input.hasCloudSession) return "saved_local";
   if (input.pendingCount > 0) return "saved_local";
   return input.hasSyncedAtLeastOnce ? "synced" : "saved_local";
+}
+
+/** N7/N9: resolver conflito também espera o envio em andamento, para ler o registro atual. */
+export async function resolveBudgetConflict(
+  config: SyncContextConfig,
+  budgetId: string,
+  choice: ConflictResolutionChoice
+): Promise<{ resolvedBudget: Budget; duplicatedBudget?: Budget }> {
+  return withSyncLock(() => resolveBudgetConflictUnlocked(config, budgetId, choice));
 }
