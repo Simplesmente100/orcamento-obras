@@ -49,26 +49,23 @@ export interface InccAdjustmentResult {
   adjustedTotal: Decimal;   // baseValue + adjustmentValue
 }
 
-/** Realistic FGV INCC-DI reference series (base 100 = ago/1994, realistic 2025-2026 trajectory) */
+/** BCB SGS 192 (INCC-DI), monthly rates compounded with Dec/2025 = 100.
+ * Source: https://api.bcb.gov.br/dados/serie/bcdata.sgs.192/dados
+ * These normalized levels share the same base. Do not mix with other index bases.
+ */
 export const DEFAULT_INCC_INDICES: InccIndexEntry[] = [
-  { month: "2025-07", label: "Jul/2025", value: "1152.40", series: "INCC-DI" },
-  { month: "2025-08", label: "Ago/2025", value: "1158.74", series: "INCC-DI" },
-  { month: "2025-09", label: "Set/2025", value: "1165.11", series: "INCC-DI" },
-  { month: "2025-10", label: "Out/2025", value: "1171.87", series: "INCC-DI" },
-  { month: "2025-11", label: "Nov/2025", value: "1177.26", series: "INCC-DI" },
-  { month: "2025-12", label: "Dez/2025", value: "1183.15", series: "INCC-DI" },
-  { month: "2026-01", label: "Jan/2026", value: "1191.43", series: "INCC-DI" },
-  { month: "2026-02", label: "Fev/2026", value: "1198.58", series: "INCC-DI" },
-  { month: "2026-03", label: "Mar/2026", value: "1205.17", series: "INCC-DI" },
-  { month: "2026-04", label: "Abr/2026", value: "1212.40", series: "INCC-DI" },
-  { month: "2026-05", label: "Mai/2026", value: "1220.28", series: "INCC-DI" },
-  { month: "2026-06", label: "Jun/2026", value: "1229.43", series: "INCC-DI" },
-  { month: "2026-07", label: "Jul/2026", value: "1237.42", series: "INCC-DI" },
-  { month: "2026-08", label: "Ago/2026", value: "1244.84", series: "INCC-DI" },
-  { month: "2026-09", label: "Set/2026", value: "1251.06", series: "INCC-DI" },
-  { month: "2026-10", label: "Out/2026", value: "1258.57", series: "INCC-DI" },
-  { month: "2026-11", label: "Nov/2026", value: "1265.49", series: "INCC-DI" },
-  { month: "2026-12", label: "Dez/2026", value: "1273.08", series: "INCC-DI" },
+  { month: "2025-12", label: "Dez/2025", value: "100.000000", series: "INCC-DI" },
+  { month: "2026-01", label: "Jan/2026", value: "100.720000", series: "INCC-DI" },
+  { month: "2026-02", label: "Fev/2026", value: "101.002016", series: "INCC-DI" },
+  { month: "2026-03", label: "Mar/2026", value: "101.547427", series: "INCC-DI" },
+  { month: "2026-04", label: "Abr/2026", value: "102.562901", series: "INCC-DI" },
+  { month: "2026-05", label: "Mai/2026", value: "103.465455", series: "INCC-DI" },
+  { month: "2026-06", label: "Jun/2026", value: "104.272485", series: "INCC-DI" },
+  { month: "2026-07", label: "Jul/2026", value: "104.908547", series: "INCC-DI" },
+  { month: "2026-08", label: "Ago/2026", value: "105.600944", series: "INCC-DI" },
+  { month: "2026-09", label: "Set/2026", value: "105.833266", series: "INCC-DI" },
+  { month: "2026-10", label: "Out/2026", value: "106.224849", series: "INCC-DI" },
+  { month: "2026-11", label: "Nov/2026", value: "106.426676", series: "INCC-DI" },
 ];
 
 /**
@@ -110,9 +107,11 @@ export function evaluateContractAdditives(
       }
     }
 
-    totalAdditions = totalAdditions.plus(addVal);
-    totalSuppressions = totalSuppressions.plus(supVal);
-    totalExtraDays += ta.extraDays || 0;
+    if (ta.status === "APROVADO") {
+      totalAdditions = totalAdditions.plus(addVal);
+      totalSuppressions = totalSuppressions.plus(supVal);
+      totalExtraDays += ta.extraDays || 0;
+    }
 
     const addPct = originalContractTotal.gt(0)
       ? addVal.div(originalContractTotal).times(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)

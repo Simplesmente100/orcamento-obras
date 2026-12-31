@@ -31,15 +31,15 @@ export const ContractAdditivesPanel: React.FC<{ mode: "aditivos" | "incc" }> = (
     () => activeBudget?.additives?.[0]?.id ?? null
   );
   const [calcBaseVal, setCalcBaseVal] = useState("100000");
-  const [calcI0, setCalcI0] = useState(() => activeBudget?.inccConfig?.baseIndex ?? "1191.43");
-  const [calcI1, setCalcI1] = useState("1273.08");
+  const [calcI0, setCalcI0] = useState(() => activeBudget?.inccConfig?.baseIndex ?? DEFAULT_INCC_INDICES[1].value);
+  const [calcI1, setCalcI1] = useState(DEFAULT_INCC_INDICES[DEFAULT_INCC_INDICES.length - 1].value);
   const [newIdxMonth, setNewIdxMonth] = useState("2027-01");
   const [newIdxValue, setNewIdxValue] = useState("");
 
   const additives = activeBudget?.additives ?? [];
   const inccConfig: InccConfig = activeBudget?.inccConfig ?? {
     baseMonth: "2026-01",
-    baseIndex: "1191.43",
+    baseIndex: DEFAULT_INCC_INDICES[1].value,
     series: "INCC-DI",
     indices: DEFAULT_INCC_INDICES,
     appliedBulletins: {},
@@ -448,8 +448,11 @@ export const ContractAdditivesPanel: React.FC<{ mode: "aditivos" | "incc" }> = (
         <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-4 space-y-3">
           <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
             <Calculator className="w-4 h-4 text-blue-600" />
-            Calculadora de Reajustamento INCC (FGV)
+            Calculadora de Reajustamento INCC-DI
           </h3>
+          <p className="text-[11px] text-slate-500">
+            Série padrão BCB 192, normalizada para dezembro de 2025 = 100. Use índices da mesma base.
+          </p>
           <div className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-2.5 font-mono">
             R = V × ((I₁ − I₀) / I₀) — aritmética exata Decimal.js
           </div>

@@ -47,6 +47,7 @@ import {
   formatNumber,
   formatPercent,
   normSearch,
+  parsePtBrDecimal,
   tryDecimal,
 } from "../lib/decimal";
 import { normalizePriceStatus } from "../lib/priceStatus";
@@ -372,8 +373,8 @@ export const PlanilhaView: React.FC = () => {
     let initial = "";
     if (field === "description") initial = item.description;
     else if (field === "unit") initial = item.unit;
-    else if (field === "quantity") initial = item.quantity;
-    else if (field === "manualUnitPrice") initial = item.manualUnitPrice ?? item.baseUnitPrice ?? "";
+    else if (field === "quantity") initial = item.quantity.replace(".", ",");
+    else if (field === "manualUnitPrice") initial = (item.manualUnitPrice ?? item.baseUnitPrice ?? "").replace(".", ",");
     setEditingCell({ stageId, itemId: item.id, field, value: initial });
   };
 
@@ -387,7 +388,7 @@ export const PlanilhaView: React.FC = () => {
     } else if (field === "unit" && trimmed) {
       updateItemField(stageId, itemId, { unit: trimmed.toUpperCase() });
     } else if (field === "quantity") {
-      const dec = tryDecimal(trimmed);
+      const dec = parsePtBrDecimal(trimmed);
       if (dec !== null && dec.gte(0)) {
         updateItemField(stageId, itemId, { quantity: dec.toFixed(Math.min(rounding.quantityDecimals, 4)) });
       }
@@ -406,7 +407,7 @@ export const PlanilhaView: React.FC = () => {
             });
           }
         } else {
-          const dec = tryDecimal(trimmed);
+          const dec = parsePtBrDecimal(trimmed);
           if (dec !== null && dec.gte(0)) {
             const formatted = dec.toFixed(rounding.unitPriceDecimals);
             if (formatted !== targetItem.manualUnitPrice) {

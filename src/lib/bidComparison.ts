@@ -59,7 +59,8 @@ export function getBidBaseStages(budget: Budget): BidStageBase[] {
         stageId: s.id,
         stageCode: comp?.codePath ?? "",
         stageName: s.name,
-        baseTotal: comp ? comp.subtotalWithBdi : new Decimal(0),
+        // The stage subtotal includes descendants. Compare only its own items.
+        baseTotal: comp ? comp.items.reduce((sum, item) => sum.plus(item.totalWithBdi), new Decimal(0)) : new Decimal(0),
       };
     });
 }

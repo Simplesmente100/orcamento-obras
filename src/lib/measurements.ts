@@ -233,8 +233,8 @@ export function normalizeMeasurementBulletin(
     }
   }
 
-  const isLegacy = !isValidStatus(safe.status);
-  const status: MeasurementStatus = isLegacy ? "APPROVED" : (safe.status as MeasurementStatus);
+  const isLegacy = safe.status === undefined || safe.status === null;
+  const status: MeasurementStatus = isLegacy ? "APPROVED" : isValidStatus(safe.status) ? safe.status : "DRAFT";
 
   const createdAt =
     typeof safe.createdAt === "string" && safe.createdAt
@@ -308,7 +308,7 @@ export function normalizeMeasurementsList(
 }
 
 export function getMeasurementStatus(bulletin: MeasurementBulletin): MeasurementStatus {
-  return isValidStatus(bulletin.status) ? bulletin.status : "APPROVED";
+  return isValidStatus(bulletin.status) ? bulletin.status : "DRAFT";
 }
 
 export function isMeasurementEditable(bulletin: MeasurementBulletin): boolean {

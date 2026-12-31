@@ -7,6 +7,18 @@ Decimal.set({
 
 export { Decimal };
 
+/** Parse an explicitly Brazilian form field. A dot is a thousands separator. */
+export function parsePtBrDecimal(value: string): Decimal | null {
+  const raw = value.trim().replace(/^R\$\s*/, "");
+  if (!/^[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?$/.test(raw)) return null;
+  try {
+    const parsed = new Decimal(raw.replace(/\./g, "").replace(",", "."));
+    return parsed.isFinite() ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function d(value: Decimal.Value | null | undefined, fallback = "0"): Decimal {
   if (value === null || value === undefined || value === "") {
     return new Decimal(fallback);

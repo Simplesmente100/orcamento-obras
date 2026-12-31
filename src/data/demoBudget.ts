@@ -624,11 +624,11 @@ export function createDemoBudget(): Budget {
     ],
     inccConfig: {
       baseMonth: "2026-01",
-      baseIndex: "1191.43",
+      baseIndex: DEFAULT_INCC_INDICES[1].value,
       series: "INCC-DI",
       indices: DEFAULT_INCC_INDICES,
       appliedBulletins: {
-        "bm-1": { targetMonth: "2026-12", targetIndex: "1273.08" },
+        "bm-1": { targetMonth: "2026-11", targetIndex: DEFAULT_INCC_INDICES[11].value },
       },
     },
     expenses: [
